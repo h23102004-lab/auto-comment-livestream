@@ -177,6 +177,7 @@ test('session: exp + revoke + logoutAll cutoff', () => {
   const tok = T.makeSession('admin@test.vn');
   const parsed = T.parseSession(tok, s);
   assert.equal(parsed.email, 'admin@test.vn');
+  assert.equal(parsed.exp - parsed.iat, 12 * 3600e3, 'phiên 12 giờ (patch Claude P0)');
   assert.equal(T.parseSession(tok, s, Date.now() + 31 * 86400e3), null, 'hết hạn');
   s.revokedSessions[parsed.jti] = parsed.exp;
   assert.equal(T.parseSession(tok, s), null, 'đã revoke');
