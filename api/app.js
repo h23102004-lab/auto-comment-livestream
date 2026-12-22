@@ -6,7 +6,7 @@ if (process.env.ADMIN_EMAIL) ACCOUNTS[process.env.ADMIN_EMAIL.toLowerCase()] = '
 if (process.env.USER2_EMAIL) ACCOUNTS[process.env.USER2_EMAIL.toLowerCase()] = 'user';
 const id = () => crypto.randomUUID();
 const now = () => Date.now();
-const SESSION_MS = 30 * 24 * 3600e3;
+const SESSION_MS = 12 * 3600e3; // phiên 12 giờ (patch Claude P0)
 const MAX_ATTEMPTS = 3;
 const CLAIM_LEASE_MS = 5 * 60e3;      // dispatching quá hạn này coi như crash -> thu hồi
 const WORKER_LEASE_MS = 2 * 60e3;     // lease cho worker TikTok pull
@@ -38,8 +38,8 @@ let chain = Promise.resolve();
 function withLock(fn) { const run = chain.then(fn, fn); chain = run.then(() => {}, () => {}); return run; }
 
 /* ---------- crypto: token AES-GCM, mật khẩu scrypt, session exp+revoke ---------- */
-const authSecret = () => process.env.AUTH_SECRET || process.env.TOKEN_ENC_KEY || '';
-const encKey = () => crypto.createHash('sha256').update(process.env.TOKEN_ENC_KEY || process.env.AUTH_SECRET || '').digest();
+const authSecret = () => process.env.AUTH_SECRET || process.env.TOKEN_KEY || process.env.TOKEN_ENC_KEY || '';
+const encKey = () => crypto.createHash('sha256').update(process.env.TOKEN_KEY || process.env.TOKEN_ENC_KEY || process.env.AUTH_SECRET || '').digest();
 const isEncrypted = t => typeof t === 'string' && t.startsWith('enc:v1:');
 function encryptToken(plain) {
   if (!plain) return '';
@@ -52,12 +52,18 @@ function encryptToken(plain) {
 function decryptToken(stored) {
   if (!stored) return '';
   if (!isEncrypted(stored)) return String(stored); // plaintext cũ, sẽ migrate khi normalizeState
-  try {
-    const [, , iv, tag, ct] = stored.split(':');
-    const d = crypto.createDecipheriv('aes-256-gcm', encKey(), Buffer.from(iv, 'base64url'));
-    d.setAuthTag(Buffer.from(tag, 'base64url'));
-    return Buffer.concat([d.update(Buffer.from(ct, 'base64url')), d.final()]).toString('utf8');
-  } catch { return ''; }
+  const [, , iv, tag, ct] = stored.split(':');
+  // Thử TOKEN_KEY mới trước, rồi khóa cũ: thêm TOKEN_KEY không làm mất token đã mã hoá bằng khóa cũ
+  const secrets = [...new Set([process.env.TOKEN_KEY, process.env.TOKEN_ENC_KEY, process.env.AUTH_SECRET].filter(Boolean))];
+  for (const secret of secrets) {
+    try {
+      const key = crypto.createHash('sha256').update(secret).digest();
+      const d = crypto.createDecipheriv('aes-256-gcm', key, Buffer.from(iv, 'base64url'));
+      d.setAuthTag(Buffer.from(tag, 'base64url'));
+      return Buffer.concat([d.update(Buffer.from(ct, 'base64url')), d.final()]).toString('utf8');
+    } catch { /* thử khóa tiếp */ }
+  }
+  return '';
 }
 function hashPassword(p) {
   const salt = crypto.randomBytes(16);
@@ -129,7 +135,7 @@ function ruleVariants(r) {
   return v.length ? v : [String(r?.toText || '')].filter(Boolean);
 }
 function pruneStream(st, at = now()) {
-  // queue: pending quá 24h -> failed (hết hạn); terminal giữ tối đa 300 và 7 ngày; tổng cap 600
+  // queue: pending quá 24h -> failed (hết hạn); terminal giữ tối đa 200 và 7 ngày; tổng cap 600
   for (const q of st.queue) {
     if (q.status === 'dispatching' && q.claimedAt && q.claimedAt < at - CLAIM_LEASE_MS) {
       q.status = 'pending'; q.claimedAt = 0; q.error = 'Thu hồi claim quá hạn (có thể đã gửi, kiểm tra trước khi gửi lại)';
@@ -141,7 +147,7 @@ function pruneStream(st, at = now()) {
   }
   const live = st.queue.filter(q => q.status === 'pending' || q.status === 'dispatching');
   const terminal = st.queue.filter(q => q.status !== 'pending' && q.status !== 'dispatching')
-    .filter(q => (q.sentAt || q.failedAt || q.createdAt || 0) > at - 7 * 24 * 3600e3).slice(-300);
+    .filter(q => (q.sentAt || q.failedAt || q.createdAt || 0) > at - 7 * 24 * 3600e3).slice(-200); // giữ 200 mục đã xử lý (patch Claude đợt 2)
   st.queue = [...terminal, ...live].sort((x, y) => (x.createdAt || 0) - (y.createdAt || 0)).slice(-600);
   st.transcripts = (st.transcripts || []).slice(0, 100)
     .map(t => ({ ...t, text: String(t.text || '').slice(0, 2000) }));
@@ -572,6 +578,8 @@ async function runHandler(req, res) {
       if (!ACCOUNTS[email]) return failLogin(403, 'Email chưa được cấp tài khoản');
       let dirty = migrated;
       if (!s.users[email]?.hash) {
+        // Mã kích hoạt đặt mật khẩu lần đầu (patch Claude P0): chỉ bắt buộc khi SETUP_CODE đã cấu hình
+        if (process.env.SETUP_CODE && !safeEq(b.setupCode, process.env.SETUP_CODE)) return failLogin(403, 'Mã kích hoạt chưa đúng');
         if (!b.password || b.password.length < 6) return send(400, { error: 'Lần đầu: tự đặt mật khẩu từ 6 ký tự' });
         s.users[email] = { hash: hashPassword(b.password), createdAt: now() };
         ws(s, email); dirty = true;
@@ -583,7 +591,7 @@ async function runHandler(req, res) {
       if (s.loginAttempts[key]) { delete s.loginAttempts[key]; dirty = true; }
       if (dirty) await save(s);
       return send(200, { ok: true, email }, {
-        'Set-Cookie': `session=${encodeURIComponent(makeSession(email))}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=2592000`,
+        'Set-Cookie': `session=${encodeURIComponent(makeSession(email))}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=43200`,
       });
     }
 
