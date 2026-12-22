@@ -1,1 +1,1 @@
-{"functions":{"api/app.js":{"maxDuration":60}},"headers":[{"headers":[{"key":"Cache-Control","value":"no-store"}],"source":"/"}]}
+{"crons": [{"path": "/api/app?cron=dispatchDue", "schedule": "0 0 * * *"}], "functions": {"api/app.js": {"maxDuration": 60}}, "headers": [{"headers": [{"key": "Cache-Control", "value": "no-store"}], "source": "/"}]}

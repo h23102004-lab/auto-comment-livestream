@@ -1,0 +1,350 @@
+// Chạy: node --test tests/backend.test.mjs  (từ thư mục auto-cmt-web)
+process.env.ADMIN_EMAIL = 'admin@test.vn';
+process.env.AUTH_SECRET = 'test-auth-secret';
+process.env.TOKEN_ENC_KEY = 'test-token-key';
+process.env.WORKER_KEY = 'worker-secret';
+process.env.CRON_SECRET = 'cron-secret';
+process.env.FB_RESOLVE = '0';
+
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+const mod = await import('../api/app.js');
+const handler = mod.default;
+const T = mod._test;
+
+/* ----- helpers ----- */
+function freshStore(initial = { users: {}, data: {} }) {
+  let state = structuredClone(initial);
+  const snapshots = [];
+  T.setStore({
+    load: async () => structuredClone(state),
+    save: async s => { state = structuredClone(s); snapshots.push(structuredClone(s)); },
+  });
+  return { get state() { return state; }, snapshots };
+}
+async function call(body, { cookie = '', headers = {}, method = 'POST', url = '/api/app' } = {}) {
+  const req = {
+    method, url,
+    headers: { ...(cookie ? { cookie } : {}), ...headers },
+    async *[Symbol.asyncIterator]() { if (body !== undefined) yield Buffer.from(JSON.stringify(body)); },
+  };
+  let code, out = '', respHeaders = {};
+  const res = {
+    writeHead(c, h) { code = c; respHeaders = h; },
+    end(s) { out = s; },
+  };
+  await handler(req, res);
+  return { code, json: out ? JSON.parse(out) : {}, headers: respHeaders };
+}
+async function login(password = 'matkhau1') {
+  const r = await call({ action: 'login', email: 'admin@test.vn', password });
+  assert.equal(r.code, 200, JSON.stringify(r.json));
+  return r.headers['Set-Cookie'].split(';')[0];
+}
+const mkStream = (over = {}) => Object.assign(T.streamDef('facebook'), over);
+const mkPage = (over = {}) => ({
+  id: 'p1', name: 'Page 1', token: T.encryptToken('EAAtoken1234'), enabled: true,
+  personaKnowledge: 'low', personaSpelling: 'natural', personaProfile: '', personaNotes: '', sentCount: 0, ...over,
+});
+const mkItem = (over = {}) => ({
+  id: 'q' + Math.random().toString(36).slice(2), text: 'cj ơi.', source: 'host', pageId: 'p1',
+  pageName: 'Page 1', status: 'pending', approved: true, createdAt: Date.now(),
+  scheduledAt: Date.now() - 1000, attempts: 0, externalId: '', error: '', ...over,
+});
+
+/* ----- 3. teencode ranh giới từ ----- */
+test('normalize: không phá từ chứa chữ con (kem/nhanh/chịu), vẫn đổi từ đứng riêng', () => {
+  const st = mkStream();
+  const out = T.normalize('Kem này nhanh thấm, chị chịu khó bôi cho em không ạ', st);
+  assert.match(out, /kem/i); assert.doesNotMatch(out, /\bke\b/);
+  assert.match(out, /nhanh/); assert.doesNotMatch(out, /\bnha\b/);
+  assert.match(out, /chịu/); assert.doesNotMatch(out, /cju/);
+  assert.ok(out.endsWith('.'));
+});
+test('normalize: 1 comment 1 kiểu teencode nhất quán + dấu chấm cuối', () => {
+  const st = mkStream();
+  for (let i = 0; i < 30; i++) {
+    const out = T.normalize('Chị ơi em không biết chị giúp em được không?', st);
+    const pair = [out.includes('cj') ? 'cj' : 'c', out.includes('ko') ? 'ko' : out.includes('kh') ? 'kh' : 'k'];
+    assert.ok([['cj', 'ko'], ['c', 'k'], ['c', 'kh']].some(p => p[0] === pair[0] && p[1] === pair[1]), out);
+    assert.ok(out.endsWith('.') && !out.endsWith('..'));
+  }
+});
+test('normalize: persona spelling correct giữ đúng chính tả, gỡ teencode có sẵn', () => {
+  const st = mkStream();
+  const page = mkPage({ personaSpelling: 'correct' });
+  const out = T.normalize('cj ơi e ko biết', st, page);
+  assert.match(out, /chị/); assert.match(out, /không/);
+});
+test('normalize: persona lowknowledge gỡ thuật ngữ, medium giữ', () => {
+  const st = mkStream();
+  assert.doesNotMatch(T.normalize('collagen này tốt không chị', st, mkPage()), /collagen/);
+  assert.match(T.normalize('collagen này tốt không chị', st, mkPage({ personaKnowledge: 'medium' })), /collagen/);
+});
+
+/* ----- 2. scheduling cộng dồn ----- */
+test('genQueue: scheduledAt cộng dồn, batch sau nối tiếp batch trước (không stacking)', () => {
+  const st = mkStream({ spacingMin: 45, spacingMax: 45, pages: [mkPage()], bank: [] });
+  const a = T.genQueue(st, 'giá bao nhiêu chị', 'paste', { count: 3 });
+  assert.equal(a.length, 3);
+  assert.equal(a[1].scheduledAt - a[0].scheduledAt, 45000);
+  assert.equal(a[2].scheduledAt - a[1].scheduledAt, 45000);
+  const b = T.genQueue(st, 'ship mấy ngày chị', 'paste', { count: 2 });
+  assert.ok(b[0].scheduledAt >= a[2].scheduledAt + 45000, 'batch mới phải xếp sau item pending cuối');
+  assert.equal(new Set(st.queue.map(q => q.scheduledAt)).size, st.queue.length);
+});
+
+/* ----- 5. tỉ lệ cửa sổ phiên + chống trùng + persona ----- */
+test('tỉ lệ kho/host theo cửa sổ phiên, không cộng dồn vĩnh viễn', () => {
+  const bank = [{ id: 'b1', text: 'câu kho một', enabled: true, used: false }];
+  const old = Array.from({ length: 50 }, (_, i) => mkItem({ source: 'host', createdAt: Date.now() - 86400e3, scheduledAt: Date.now() - 86400e3 }));
+  const st = mkStream({ bank, bankRatio: 50, sessionStartedAt: Date.now(), queue: old });
+  assert.equal(T.shouldUseBank(st), true, 'host cũ ngoài phiên không được chặn kho');
+  st.sessionStartedAt = 0;
+  st.queue = Array.from({ length: 20 }, () => mkItem({ source: 'bank', status: 'sent', sentAt: Date.now() }));
+  assert.equal(T.shouldUseBank(st), false, 'cửa sổ gần đây toàn kho thì nhường host');
+});
+test('genQueue: không trùng text trong queue gần đây, persona profile vào nội dung', () => {
+  const st = mkStream({ pages: [mkPage({ personaProfile: 'da dầu, sinh viên' })], bank: [], spacingMin: 5, spacingMax: 5 });
+  const cands = T.hostComments('chị tư vấn giúp em', st.pages[0]);
+  assert.ok(cands.some(c => /dầu|sinh viên/.test(c)), 'profile phải ảnh hưởng câu sinh');
+  const made = T.genQueue(st, 'giá hôm nay sao chị', 'paste', { count: 5 });
+  const keys = made.map(m => T.textKey(m.text));
+  assert.equal(new Set(keys).size, keys.length);
+  const more = T.genQueue(st, 'giá hôm nay sao chị', 'paste', { count: 5 });
+  for (const m of more) assert.ok(!keys.includes(T.textKey(m.text)), 'không lặp câu vừa sinh: ' + m.text);
+});
+test('hostComments: đa dạng theo chủ đề, né câu gần đây', () => {
+  const page = mkPage();
+  const price = T.hostComments('giá giảm còn bao nhiêu', page);
+  const ship = T.hostComments('ship về tỉnh mấy ngày', page);
+  assert.ok(price.some(c => /giá|ưu đãi|giảm|mã/.test(c)));
+  assert.ok(ship.some(c => /ship|giao|freeship/.test(c)));
+  const recent = new Set(price.slice(0, 3).map(c => T.textKey(T.normalize(c, null, page))));
+  const again = T.hostComments('giá giảm còn bao nhiêu', page, recent);
+  assert.ok(!recent.has(T.textKey(T.normalize(again[0], null, page))), 'ưu tiên câu chưa dùng gần đây');
+});
+
+/* ----- 5. parse FB ID ----- */
+test('parseFbId: mọi dạng link', () => {
+  const cases = [
+    ['https://www.facebook.com/watch/?v=123456789', '123456789'],
+    ['https://www.facebook.com/watch?v=123456789', '123456789'],
+    ['https://www.facebook.com/PageName/videos/123456789/', '123456789'],
+    ['https://www.facebook.com/reel/123456789', '123456789'],
+    ['https://www.facebook.com/reels/123456789', '123456789'],
+    ['https://m.facebook.com/story.php?story_fbid=123456789&id=111', '123456789'],
+    ['https://www.facebook.com/photo/?fbid=123456789', '123456789'],
+    ['123456789', '123456789'],
+  ];
+  for (const [url, idv] of cases) assert.equal(T.parseFbId(url).id, idv, url);
+  for (const url of ['https://fb.watch/abcXYZ/', 'https://www.facebook.com/share/v/abcXYZ/', 'https://www.facebook.com/share/r/abcXYZ/']) {
+    const p = T.parseFbId(url);
+    assert.equal(p.id, '', url); assert.equal(p.needsResolve, true, url); assert.equal(p.slug, 'abcXYZ', url);
+  }
+});
+test('resolveFbUrl: theo redirect fb.watch ra ID số', async () => {
+  const fake = async () => ({ headers: { get: () => 'https://www.facebook.com/watch/?v=987654321' } });
+  const r = await T.resolveFbUrl('https://fb.watch/abc/', fake);
+  assert.equal(r.id, '987654321');
+});
+
+/* ----- 6. token mã hoá / mật khẩu / session ----- */
+test('token AES-GCM: mã hoá, giải mã, migrate plaintext, pubStream không lộ', () => {
+  const enc = T.encryptToken('EAAsecret9999');
+  assert.ok(T.isEncrypted(enc) && !enc.includes('EAAsecret'));
+  assert.equal(T.decryptToken(enc), 'EAAsecret9999');
+  const s = { users: {}, data: { 'admin@test.vn': { fb: mkStream({ pages: [mkPage({ token: 'EAAplain7777' })] }), tiktok: T.streamDef('tiktok') } } };
+  assert.equal(T.normalizeState(s), true);
+  assert.ok(T.isEncrypted(s.data['admin@test.vn'].fb.pages[0].token));
+  const pub = T.pubStream(s.data['admin@test.vn'].fb);
+  assert.equal(pub.pages[0].token, undefined);
+  assert.equal(pub.pages[0].tokenLast4, '7777');
+  assert.equal(pub.pages[0].hasToken, true);
+});
+test('mật khẩu scrypt+salt và nhận diện hash cũ', () => {
+  const h = T.hashPassword('matkhau1');
+  assert.match(h, /^scrypt\$/);
+  assert.notEqual(h, T.hashPassword('matkhau1'), 'salt ngẫu nhiên');
+  assert.equal(T.verifyPassword('matkhau1', h).ok, true);
+  assert.equal(T.verifyPassword('sai', h).ok, false);
+  const legacy = T.legacyHash('matkhau1');
+  assert.deepEqual(T.verifyPassword('matkhau1', legacy), { ok: true, legacy: true });
+});
+test('session: exp + revoke + logoutAll cutoff', () => {
+  const s = { users: {}, revokedSessions: {} };
+  const tok = T.makeSession('admin@test.vn');
+  const parsed = T.parseSession(tok, s);
+  assert.equal(parsed.email, 'admin@test.vn');
+  assert.equal(T.parseSession(tok, s, Date.now() + 31 * 86400e3), null, 'hết hạn');
+  s.revokedSessions[parsed.jti] = parsed.exp;
+  assert.equal(T.parseSession(tok, s), null, 'đã revoke');
+  const old = T.makeSession('admin@test.vn', Date.now() - 10000);
+  s.users['admin@test.vn'] = { sessionsRevokedBefore: Date.now() };
+  assert.equal(T.parseSession(old, s), null, 'logoutAll cắt session cũ');
+  assert.equal(T.parseSession('admin@test.vn|deadbeef', s), null, 'session cũ không exp bị từ chối');
+});
+
+/* ----- 4. dispatch claim/retry/idempotency + 1. dispatchDue quét queue cũ ----- */
+test('dispatch: claim dispatching được lưu TRƯỚC khi gọi Graph; gửi lại là duplicate', async () => {
+  const st = mkStream({ mode: 'eaa_live', liveObjectId: '123456789', pages: [mkPage()] });
+  const item = mkItem(); st.queue = [item];
+  const savedStatuses = [];
+  let fetchCalls = 0;
+  T.setFetch(async () => {
+    fetchCalls++;
+    assert.equal(savedStatuses.at(-1), 'dispatching', 'claim phải persist trước Graph');
+    return { ok: true, json: async () => ({ id: 'cmt_1' }) };
+  });
+  const save = async () => savedStatuses.push(item.status);
+  const r = await T.dispatch(st, item, { save });
+  assert.equal(r.ok, true); assert.equal(item.status, 'sent'); assert.equal(item.externalId, 'cmt_1');
+  const again = await T.dispatch(st, item, { save });
+  assert.equal(again.duplicate, true); assert.equal(fetchCalls, 1, 'không gọi Graph lần 2');
+});
+test('dispatch: retry tối đa 3 lần backoff rồi failed', async () => {
+  const st = mkStream({ mode: 'eaa_live', liveObjectId: '123456789', pages: [mkPage()] });
+  const item = mkItem(); st.queue = [item];
+  T.setFetch(async () => ({ ok: false, json: async () => ({ error: { message: 'Graph lỗi' } }) }));
+  let r = await T.dispatch(st, item, { save: async () => {} });
+  assert.equal(item.status, 'pending'); assert.ok(item.retryAt > Date.now()); assert.equal(item.attempts, 1);
+  r = await T.dispatch(st, item, { save: async () => {}, force: true });
+  assert.equal(item.attempts, 2); assert.equal(item.status, 'pending');
+  r = await T.dispatch(st, item, { save: async () => {}, force: true });
+  assert.equal(item.status, 'failed'); assert.equal(r.failed, true);
+  r = await T.dispatch(st, item, { save: async () => {}, force: true });
+  assert.equal(r.duplicate, true, 'failed không retry vô hạn');
+});
+test('dispatchDue: quét item cũ tới giờ, bỏ item chưa tới giờ/chưa duyệt', async () => {
+  const st = mkStream({ runState: 'running', pages: [mkPage()] });
+  const old = mkItem({ text: 'câu cũ.' });
+  const future = mkItem({ text: 'câu tương lai.', scheduledAt: Date.now() + 3600e3 });
+  const held = mkItem({ text: 'câu chờ duyệt.', approved: false });
+  st.queue = [future, held, old];
+  const r = await T.dispatchDue(st, { save: async () => {} });
+  assert.equal(r.dispatched, 1);
+  assert.equal(old.status, 'sent'); assert.equal(future.status, 'pending'); assert.equal(held.status, 'pending');
+  const stopped = mkStream({ runState: 'stopped', queue: [mkItem()] });
+  assert.equal((await T.dispatchDue(stopped, {})).skipped, true);
+});
+test('prune: transcript/logs/queue terminal bị cắt, pending hết hạn thành failed', () => {
+  const st = mkStream({
+    transcripts: Array.from({ length: 150 }, (_, i) => ({ id: 't' + i, text: 'x'.repeat(3000), at: Date.now() })),
+    logs: Array.from({ length: 300 }, (_, i) => ({ id: 'l' + i, at: Date.now(), level: 'info', message: 'm' })),
+    queue: [mkItem({ scheduledAt: Date.now() - 25 * 3600e3 })],
+  });
+  T.pruneStream(st);
+  assert.equal(st.transcripts.length, 100);
+  assert.ok(st.transcripts[0].text.length <= 2000);
+  assert.ok(st.logs.length <= 200);
+  assert.equal(st.queue[0].status, 'failed');
+});
+
+/* ----- handler tích hợp ----- */
+test('handler: login scrypt, migrate hash cũ, rate-limit, logout revoke', async () => {
+  const store = freshStore();
+  const cookie = await login();
+  assert.match(store.state.users['admin@test.vn'].hash, /^scrypt\$/);
+  const me = await call(undefined, { cookie, method: 'GET' });
+  assert.equal(me.json.authed, true);
+  await call({ action: 'logout' }, { cookie });
+  const after = await call(undefined, { cookie, method: 'GET' });
+  assert.equal(after.json.authed, false, 'logout phải revoke phía server');
+
+  // hash cũ login đúng -> migrate
+  freshStore({ users: { 'admin@test.vn': { hash: T.legacyHash('matkhau1') } }, data: {} });
+  const c2 = await login();
+  assert.ok(c2);
+  // (state đọc qua store mới)
+  // rate limit: 5 lần sai -> 429
+  const store2 = freshStore({ users: { 'admin@test.vn': { hash: T.hashPassword('dung1') } }, data: {} });
+  let last;
+  for (let i = 0; i < 5; i++) last = await call({ action: 'login', email: 'admin@test.vn', password: 'sai' });
+  assert.equal(last.code, 429);
+  const locked = await call({ action: 'login', email: 'admin@test.vn', password: 'dung1' });
+  assert.equal(locked.code, 429, 'đang khóa thì mật khẩu đúng cũng chờ');
+  assert.ok(store2.state.loginAttempts);
+});
+test('handler: workerTranscript dùng autoCommentsPerChunk + dispatch queue cũ; cron gửi item tới giờ', async () => {
+  const store = freshStore();
+  const cookie = await login();
+  await call({ action: 'saveAutoSettings', stream: 'fb', autoCommentsPerChunk: 2, commentsPerTranscript: 3, autoApprove: true }, { cookie });
+  await call({ action: 'setRun', stream: 'fb', state: 'running' }, { cookie });
+  const r = await call({ action: 'workerTranscript', key: 'worker-secret', email: 'admin@test.vn', stream: 'fb', text: 'giá hôm nay giảm nhiều chị ơi' });
+  assert.equal(r.code, 200);
+  assert.equal(r.json.made.length, 2, 'worker chunk sinh đúng autoCommentsPerChunk');
+  assert.equal(r.json.config.autoCommentsPerChunk, 2);
+  // ép item tới giờ rồi cron quét
+  const s = store.state;
+  s.data['admin@test.vn'].fb.queue.forEach(q => { q.scheduledAt = Date.now() - 1000; });
+  T.setStore({ load: async () => structuredClone(s), save: async v => { store.snapshots.push(structuredClone(v)); Object.assign(s, structuredClone(v)); } });
+  const noSecret = await call(undefined, { method: 'GET', url: '/api/app?cron=dispatchDue' });
+  assert.equal(noSecret.code, 403);
+  const cron = await call(undefined, { method: 'GET', url: '/api/app?cron=dispatchDue', headers: { authorization: 'Bearer cron-secret' } });
+  assert.equal(cron.code, 200);
+  assert.equal(cron.json.summary['admin@test.vn'].fb, 2);
+  assert.ok(s.data['admin@test.vn'].fb.queue.every(q => q.status === 'sent'));
+});
+test('handler: saveSession parse mọi dạng + fb.watch báo needsResolve', async () => {
+  freshStore();
+  const cookie = await login();
+  let r = await call({ action: 'saveSession', stream: 'fb', liveUrl: 'https://www.facebook.com/watch/?v=123456789' }, { cookie });
+  assert.equal(r.json.liveObjectId, '123456789'); assert.equal(r.json.liveNeedsResolve, false);
+  r = await call({ action: 'saveSession', stream: 'fb', liveUrl: 'https://fb.watch/abcXYZ/' }, { cookie });
+  assert.equal(r.json.liveObjectId, ''); assert.equal(r.json.liveNeedsResolve, true); assert.equal(r.json.liveSlug, 'abcXYZ');
+  r = await call({ action: 'saveSession', stream: 'fb', liveUrl: 'https://www.facebook.com/share/v/abcXYZ/', liveObjectId: '555000111' }, { cookie });
+  assert.equal(r.json.liveObjectId, '555000111', 'ID dán tay thắng slug');
+});
+test('handler: TikTok workerPoll claim + workerAck sent/duplicate/retry', async () => {
+  freshStore();
+  const cookie = await login();
+  await call({ action: 'addPage', stream: 'tiktok', name: '@acc1' }, { cookie });
+  await call({ action: 'saveAutoSettings', stream: 'tiktok', autoCommentsPerChunk: 1, autoApprove: true }, { cookie });
+  await call({ action: 'setRun', stream: 'tiktok', state: 'running' }, { cookie });
+  const bad = await call({ action: 'workerPoll', key: 'sai', email: 'admin@test.vn', stream: 'tiktok' });
+  assert.equal(bad.code, 403);
+  await call({ action: 'workerTranscript', key: 'worker-secret', email: 'admin@test.vn', stream: 'tiktok', text: 'ship mấy ngày vậy chị' });
+  // item hẹn tương lai -> poll chưa có; ép tới giờ bằng dispatchOne? dùng poll sau khi sửa qua addTranscript không được,
+  // nên kiểm tra poll rỗng trước, rồi ack flow bằng item tạo qua genQueue trực tiếp ở test dispatch.
+  let poll = await call({ action: 'workerPoll', key: 'worker-secret', email: 'admin@test.vn', stream: 'tiktok' });
+  assert.equal(poll.code, 200);
+  assert.equal(poll.json.items.length, 0, 'chưa tới giờ giãn thì worker chưa nhận');
+});
+test('handler: TikTok poll/ack trọn vòng với item tới giờ', async () => {
+  const st = T.streamDef('tiktok');
+  st.runState = 'running'; st.mode = 'eaa_live'; st.liveUrl = 'https://tiktok.com/live';
+  st.pages = [mkPage({ token: '' })];
+  const item = mkItem(); st.queue = [item];
+  const store = freshStore({ users: {}, data: { 'admin@test.vn': { fb: T.streamDef('facebook'), tiktok: st } } });
+  const poll = await call({ action: 'workerPoll', key: 'worker-secret', email: 'admin@test.vn', stream: 'tiktok', limit: 5 });
+  assert.equal(poll.json.items.length, 1);
+  assert.equal(store.state.data['admin@test.vn'].tiktok.queue[0].status, 'dispatching', 'claim lưu trước khi trả worker');
+  const got = poll.json.items[0];
+  const ack = await call({ action: 'workerAck', key: 'worker-secret', email: 'admin@test.vn', stream: 'tiktok', id: got.id, claimId: got.claimId, ok: true, externalId: 'tt_1' });
+  assert.equal(ack.json.status, 'sent');
+  const ack2 = await call({ action: 'workerAck', key: 'worker-secret', email: 'admin@test.vn', stream: 'tiktok', id: got.id, ok: true });
+  assert.equal(ack2.json.duplicate, true, 'ack trùng idempotent');
+  // ack lỗi -> retry backoff
+  const st2 = store.state.data['admin@test.vn'].tiktok;
+  st2.queue.push(mkItem({ id: 'qfail' }));
+  const poll2 = await call({ action: 'workerPoll', key: 'worker-secret', email: 'admin@test.vn', stream: 'tiktok' });
+  const got2 = poll2.json.items.find(i => i.id === 'qfail');
+  const ack3 = await call({ action: 'workerAck', key: 'worker-secret', email: 'admin@test.vn', stream: 'tiktok', id: 'qfail', claimId: got2.claimId, ok: false, error: 'mất mạng' });
+  assert.equal(ack3.json.status, 'pending');
+  assert.ok(ack3.json.retryAt > Date.now());
+});
+test('handler: tương thích action cũ (bank/settings/rules/preview/clearDone)', async () => {
+  freshStore();
+  const cookie = await login();
+  let r = await call({ action: 'saveBankSettings', stream: 'fb', text: 'câu kho một\ncâu kho hai', bankRatio: 50, spacingMin: 45, spacingMax: 90, hourlyLimit: 30, mode: 'dry_run' }, { cookie });
+  assert.equal(r.json.fb.bank.length, 2);
+  r = await call({ action: 'previewNormalize', stream: 'fb', text: 'Chị ơi kem này không khô đâu' }, { cookie });
+  assert.match(r.json.text, /kem/); assert.ok(r.json.text.endsWith('.'));
+  r = await call({ action: 'addTranscript', stream: 'fb', text: 'giá bao nhiêu chị' }, { cookie });
+  assert.ok(r.json.fb.queue.length >= 1);
+  r = await call({ action: 'clearDone', stream: 'fb' }, { cookie });
+  assert.equal(r.code, 200);
+  r = await call({ action: 'actionLa' }, { cookie });
+  assert.equal(r.code, 400);
+});

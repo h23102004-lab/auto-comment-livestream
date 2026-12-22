@@ -1,312 +1,153 @@
 <!doctype html><html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Auto Comment Livestream</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;600;700;800&display=swap" rel="stylesheet">
 <style>
-*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:#eef2f7;color:#14213d}
-.layout{display:flex;min-height:100vh}
-aside{width:280px;background:#0b2a5b;color:#fff;padding:18px 14px;position:sticky;top:0;height:100vh;flex-shrink:0;overflow:auto;z-index:20}
-aside h1{font-size:20px;margin:0 0 4px}.sub{color:#bfdbfe;font-size:13px;margin-bottom:16px}
-.folder{margin:10px 0;border:1px solid #ffffff2b;border-radius:14px;overflow:hidden}
-.folderhead{width:100%;display:flex;align-items:center;gap:8px;background:#123a75;color:#fff;border:0;padding:12px;cursor:pointer;font:inherit;font-weight:800;text-align:left}
-.folderhead .chev{margin-left:auto}.folderbody{padding:6px}.folderbody[hidden]{display:none}
-.navbtn{display:block;width:100%;text-align:left;background:transparent;color:#fff;border:0;padding:9px 11px;border-radius:10px;cursor:pointer;font:inherit}
-.navbtn small{display:block;color:#bfdbfe;font-size:12px}.navbtn.on{background:#f97316;font-weight:700}.navbtn:hover{background:#1e3a6e}.navbtn.on:hover{background:#f97316}
-.badge{background:#f97316;color:#fff;border-radius:999px;padding:1px 8px;font-size:12px;font-weight:800}
-main{flex:1;max-width:980px;margin:0 auto;padding:20px 16px 60px;width:100%;min-width:0}
-.card{background:#fff;border-radius:16px;padding:18px;margin:14px 0;box-shadow:0 2px 12px #0b2a5b14}
-input,textarea,select,button{font:inherit;padding:10px 12px;border:1px solid #cbd5e1;border-radius:10px;background:#fff;max-width:100%}
-button{background:#f97316;color:#fff;border:0;cursor:pointer;font-weight:700}button.alt{background:#0b2a5b}button.red{background:#dc2626}button.ghost{background:#dbeafe;color:#0b2a5b}button.sm{padding:5px 9px;font-size:13px}
-.row{display:flex;gap:8px;flex-wrap:wrap}.row>*{flex:1;min-width:130px}
-.muted{color:#64748b;font-size:14px}.item{border-top:1px solid #e2e8f0;padding:9px 0;font-size:14px;overflow-wrap:anywhere}
-label{font-size:14px;font-weight:600;display:block;margin:10px 0 6px}
-.streams{display:grid;grid-template-columns:1fr 1fr;gap:14px}.streamcard{cursor:pointer;border:2px solid transparent}.streamcard.on{border-color:#f97316}
-.pill{display:inline-block;padding:2px 10px;border-radius:999px;font-size:12px;font-weight:700;background:#dbeafe;color:#0b2a5b}
-.pill.run{background:#dcfce7;color:#166534}.pill.stop{background:#fee2e2;color:#991b1b}.pill.wait{background:#fef9c3;color:#854d0e}
-.stats{display:grid;grid-template-columns:repeat(4,1fr);gap:10px}.stat{background:#f1f5f9;border-radius:12px;padding:12px}.stat b{font-size:22px;display:block}
-.stepwrap{position:relative;margin-left:22px;padding-left:34px}
-.stepwrap:before{content:"";position:absolute;left:13px;top:10px;bottom:10px;width:3px;background:linear-gradient(#f97316,#0b2a5b);border-radius:3px}
-.step{position:relative}.step .num{position:absolute;left:-56px;top:16px;width:30px;height:30px;border-radius:50%;background:#f97316;color:#fff;font-weight:800;display:flex;align-items:center;justify-content:center;z-index:1}
-.step h3{margin:0 0 6px}.next{margin-top:12px}.connect{color:#475569;font-size:13px;background:#f8fafc;border-left:3px solid #f97316;padding:8px 10px;border-radius:8px}
-details{margin-top:12px}summary{cursor:pointer;color:#0b2a5b;font-weight:600;font-size:14px}
-.log-error{color:#b91c1c}.log-ok{color:#166534}.log-warn{color:#854d0e}
-#menuBtn{display:none;position:fixed;top:12px;left:12px;z-index:30}
-@media(max-width:760px){aside{position:fixed;left:0;transform:translateX(-105%);transition:.2s}aside.open{transform:none;box-shadow:0 0 40px #0008}
-#menuBtn{display:block}.streams{grid-template-columns:1fr}.stats{grid-template-columns:1fr 1fr}.stepwrap{margin-left:8px;padding-left:30px}.step .num{left:-48px}main{padding-top:60px}}
-
-/* ===== Trang đăng nhập ===== */
-#login{position:fixed;inset:0;z-index:50;display:flex;align-items:center;justify-content:center;padding:20px;margin:0;max-width:none;border-radius:0;box-shadow:none;
-background:radial-gradient(720px 460px at 12% 8%,#f9731633,transparent 60%),radial-gradient(820px 560px at 88% 92%,#2563eb40,transparent 62%),linear-gradient(140deg,#071d42,#0b2a5b 55%,#123a75)}
-#login[hidden]{display:none!important}
-.logincard{display:grid;grid-template-columns:1.05fr .95fr;width:min(960px,100%);background:#fff;border-radius:26px;overflow:hidden;box-shadow:0 30px 80px #0009,0 4px 18px #0006;animation:loginIn .45s ease both}
-@keyframes loginIn{from{opacity:0;transform:translateY(14px)}to{opacity:1;transform:none}}
-@media(prefers-reduced-motion:reduce){.logincard{animation:none}.livedot{animation:none}}
-.loginbrand{position:relative;color:#fff;padding:44px 40px;background:linear-gradient(160deg,#123a75,#0b2a5b 60%,#071d42);overflow:hidden}
-.loginbrand:before{content:"";position:absolute;width:340px;height:340px;border-radius:50%;right:-140px;top:-140px;background:radial-gradient(circle,#f9731655,transparent 68%)}
-.loginbrand:after{content:"";position:absolute;width:260px;height:260px;border-radius:50%;left:-110px;bottom:-120px;background:radial-gradient(circle,#38bdf844,transparent 68%)}
-.loginbrand>*{position:relative;z-index:1}
-.logo{display:flex;align-items:center;gap:12px;font-weight:800;font-size:15px;letter-spacing:.02em}
-.logomark{width:44px;height:44px;border-radius:14px;background:linear-gradient(140deg,#fb923c,#f97316);display:flex;align-items:center;justify-content:center;box-shadow:0 10px 24px #f9731666;flex-shrink:0}
-.livebadge{display:inline-flex;align-items:center;gap:7px;margin-top:34px;padding:5px 12px;border:1px solid #ffffff38;border-radius:999px;font-size:12px;font-weight:800;letter-spacing:.14em;color:#fed7aa;background:#ffffff14}
-.livedot{width:8px;height:8px;border-radius:50%;background:#f97316;animation:pulse 1.6s infinite}
-@keyframes pulse{0%{box-shadow:0 0 0 0 #f9731688}70%{box-shadow:0 0 0 8px #f9731600}100%{box-shadow:0 0 0 0 #f9731600}}
-.loginbrand h2{font-size:34px;line-height:1.18;margin:16px 0 12px;letter-spacing:-.01em}
-.loginbrand h2 span{color:#fb923c}
-.loginbrand p{color:#bfdbfe;line-height:1.65;margin:0;font-size:15px}
-.loginfeats{list-style:none;padding:0;margin:28px 0 0;display:grid;gap:14px;font-size:14.5px}
-.loginfeats li{display:flex;gap:11px;align-items:flex-start;line-height:1.5;color:#e2e8f0}
-.loginfeats .tick{flex-shrink:0;width:22px;height:22px;border-radius:50%;background:#f97316;color:#fff;display:flex;align-items:center;justify-content:center;font-size:12px;font-weight:800;margin-top:1px}
-.loginfeats b{color:#fff}
-.loginform{padding:44px 40px;display:flex;flex-direction:column;justify-content:center}
-.loginform h2{margin:0 0 6px;font-size:26px;color:#0b2a5b}
-.loginform .formsub{margin:0 0 8px;color:#64748b;font-size:14.5px;line-height:1.55}
-.loginform label{margin:16px 0 7px;color:#334155}
-.field{position:relative}
-.field input{width:100%;height:52px;padding:13px 76px 13px 14px;border:1.5px solid #cbd5e1;border-radius:13px;font-size:15px;transition:border-color .15s,box-shadow .15s;background:#f8fafc}
-.field input:focus{outline:none;border-color:#f97316;background:#fff;box-shadow:0 0 0 4px #f9731626}
-.field input::placeholder{color:#94a3b8}
-button.showpass{position:absolute;z-index:3;right:6px;top:50%;transform:translateY(-50%);width:58px;height:38px;min-width:58px;min-height:38px;max-width:58px;max-height:38px;margin:0;padding:0;background:#fff;color:#64748b;border:0;box-shadow:none;font-size:13px;line-height:38px;font-weight:700;text-align:center;cursor:pointer;border-radius:9px;pointer-events:auto;touch-action:manipulation;-webkit-tap-highlight-color:transparent;transition:color .15s,background-color .15s}
-button.showpass:hover,button.showpass:focus,button.showpass:focus-visible,button.showpass:active{transform:translateY(-50%);width:58px;height:38px;margin:0;padding:0;box-shadow:none;color:#0b2a5b;background:#eef2f7}
-button.showpass:focus-visible{outline:2px solid #f97316;outline-offset:-2px}
-#loginBtn{width:100%;margin-top:24px;padding:14px;border-radius:13px;font-size:16px;background:linear-gradient(140deg,#fb923c,#f97316);box-shadow:0 12px 26px #f973164d;transition:transform .15s,box-shadow .15s,opacity .15s}
-#loginBtn:hover:not(:disabled){transform:translateY(-1px);box-shadow:0 16px 32px #f9731659}
-#loginBtn:disabled{opacity:.65;cursor:wait}
-#lerr{display:none;margin:16px 0 0;padding:11px 14px;border-radius:11px;background:#fef2f2;border:1px solid #fecaca;color:#b91c1c;font-size:14px;line-height:1.5}
-#lerr.show{display:block}
-.loginfoot{margin-top:26px;padding-top:18px;border-top:1px solid #eef2f7;color:#94a3b8;font-size:13px;text-align:center}
-@media(max-width:760px){#login{padding:14px;align-items:flex-start;overflow:auto}
-.logincard{grid-template-columns:1fr;border-radius:20px}
-.loginbrand{padding:28px 24px 24px}.loginbrand h2{font-size:25px;margin-top:12px}.livebadge{margin-top:20px}
-.loginfeats{display:none}.loginform{padding:28px 24px 30px}}
-
-/* ===== UI trong tool — đồng bộ trang đăng nhập ===== */
-body{background:radial-gradient(900px 520px at 92% -8%,#f9731618,transparent 60%),radial-gradient(760px 520px at -10% 108%,#2563eb14,transparent 60%),#eef2f7;color:#14213d}
-aside{background:linear-gradient(175deg,#123a75,#0b2a5b 55%,#071d42);padding:22px 16px;box-shadow:8px 0 32px #0b2a5b26}
-aside::-webkit-scrollbar{width:6px}aside::-webkit-scrollbar-thumb{background:#ffffff33;border-radius:99px}
-.sidelogo{display:flex;align-items:center;gap:11px;font-weight:800;font-size:16.5px;line-height:1.25}
-.sidelogo .logomark{width:40px;height:40px;border-radius:13px}
-aside .sub{margin:12px 2px 18px;color:#93c5fd;overflow-wrap:anywhere}
-.folder{border-color:#ffffff24;border-radius:16px;background:#ffffff0d;margin:12px 0}
-.folderhead{background:#ffffff14;padding:13px 14px;transition:background .15s;font-size:15px;white-space:nowrap}
-.folderhead .pill{white-space:nowrap;font-size:11px;padding:3px 9px}
-.folderhead:hover{background:#ffffff22}
-.folderbody{padding:7px}
-.navbtn{border-radius:12px;padding:10px 12px;transition:background .15s,transform .15s}
-.navbtn:hover{background:#ffffff1c}
-.navbtn.on{background:linear-gradient(140deg,#fb923c,#f97316);box-shadow:0 8px 20px #f973164d}
-.navbtn.on:hover{background:linear-gradient(140deg,#fb923c,#f97316)}
-.badge{box-shadow:0 4px 12px #f9731666}
-main{max-width:1080px;margin:0 auto;padding:26px 22px 70px}aside{width:252px}
-.hero{position:relative;overflow:hidden;border-radius:24px;padding:30px 32px;color:#fff;margin-bottom:16px;
-background:radial-gradient(420px 240px at 96% -30%,#f9731655,transparent 65%),linear-gradient(140deg,#123a75,#0b2a5b 60%,#071d42);box-shadow:0 20px 44px #0b2a5b33}
-.hero h2{margin:0 0 8px;font-size:28px;letter-spacing:-.01em}
-.hero p{margin:0;color:#bfdbfe;line-height:1.65;max-width:640px;font-size:15px}
-.hero .livebadge{margin:0 0 16px}
-.card{border:1px solid #e2e8f0;border-radius:20px;padding:22px;box-shadow:0 8px 28px #0b2a5b12;margin:16px 0}
-.card h3{color:#0b2a5b;font-size:18px}
-.card h4{color:#0b2a5b;margin:20px 0 8px}
-.streamcard{transition:transform .15s,box-shadow .15s,border-color .15s}
-.streamcard:hover{transform:translateY(-2px);box-shadow:0 16px 36px #0b2a5b1f}
-.streamcard.on{border-color:#f97316;box-shadow:0 14px 34px #f9731626}
-.streamcard b{font-size:17px;color:#0b2a5b}
-input,textarea,select{border:1.5px solid #cbd5e1;border-radius:12px;background:#f8fafc;transition:border-color .15s,box-shadow .15s,background .15s}
-input:focus,textarea:focus,select:focus{outline:none;border-color:#f97316;background:#fff;box-shadow:0 0 0 4px #f9731622}
-button{border-radius:12px;background:linear-gradient(140deg,#fb923c,#f97316);box-shadow:0 8px 20px #f9731638;transition:transform .15s,box-shadow .15s,opacity .15s}
-button:hover{transform:translateY(-1px);box-shadow:0 12px 26px #f9731647}
-button.alt{background:linear-gradient(140deg,#16407f,#0b2a5b);box-shadow:0 8px 20px #0b2a5b30}
-button.red{background:linear-gradient(140deg,#ef4444,#dc2626);box-shadow:0 8px 20px #dc262633}
-button.ghost{background:#fff7ed;color:#c2410c;border:1.5px solid #fed7aa;box-shadow:none}
-button.ghost:hover{background:#ffedd5}
-button.sm{border-radius:9px;box-shadow:none;margin:3px 2px 0 0}
-label{color:#334155}
-.muted{line-height:1.6}
-.item{border-top:1px solid #eef2f7;padding:11px 2px;line-height:1.6}
-.pill{padding:3px 11px;letter-spacing:.01em}
-.stats{gap:12px}
-.stat{background:linear-gradient(150deg,#f8fafc,#eef4ff);border:1px solid #e2e8f0;border-radius:16px;padding:15px}
-.stat b{color:#0b2a5b;font-size:24px}
-.stepwrap{margin-left:24px;padding-left:38px}
-.stepwrap:before{background:linear-gradient(#fb923c,#f97316 30%,#0b2a5b);width:4px}
-.step .num{left:-61px;top:20px;width:34px;height:34px;background:linear-gradient(140deg,#fb923c,#f97316);box-shadow:0 8px 20px #f9731655,0 0 0 5px #fff3e8}
-.connect{background:#fff7ed;border-left:4px solid #f97316;border-radius:10px;padding:11px 13px;line-height:1.6}
-hr{border:0;border-top:1px solid #eef2f7;margin:20px 0}
-details{background:#f8fafc;border:1px solid #eef2f7;border-radius:14px;padding:13px 15px}
-input[type=range]{accent-color:#f97316;padding:0;border:0;background:transparent;box-shadow:none}
-input[type=checkbox]{accent-color:#f97316}
-#menuBtn{border-radius:12px;box-shadow:0 10px 24px #f9731655}
-@media(max-width:760px){main{padding:64px 14px 56px}.hero{padding:24px 22px;border-radius:20px}.hero h2{font-size:23px}
-.card{padding:18px;border-radius:17px}.stepwrap{margin-left:8px;padding-left:32px}.step .num{left:-50px;width:30px;height:30px}}
-@media(prefers-reduced-motion:reduce){button,.streamcard,.navbtn{transition:none}}
-
-/* ===== Bảng + folder lồng click (như không gian) ===== */
-.tblwrap{overflow:auto;border:1px solid #e2e8f0;border-radius:14px;margin:12px 0;max-height:460px;background:#fff}
-.tblwrap.tall{max-height:560px}
-table.tbl{width:100%;border-collapse:separate;border-spacing:0;font-size:13.5px;min-width:560px}
-table.tbl th{position:sticky;top:0;z-index:1;background:#0b2a5b;color:#fff;text-align:left;padding:10px 12px;font-size:12px;letter-spacing:.04em;text-transform:uppercase;white-space:nowrap}
-table.tbl th:first-child{border-top-left-radius:13px}table.tbl th:last-child{border-top-right-radius:13px}
-table.tbl td{padding:9px 12px;border-top:1px solid #eef2f7;vertical-align:top;line-height:1.55;overflow-wrap:anywhere}
-table.tbl tbody tr:nth-child(even){background:#f8fafc}
-table.tbl tbody tr:hover{background:#fff7ed}
-table.tbl td.num,table.tbl th.num{text-align:center;white-space:nowrap}
-table.tbl td.act{white-space:nowrap}table.tbl td.act button{margin:0 2px 4px 0}
-table.tbl td.empty{text-align:center;color:#64748b;padding:20px}
-.st{display:inline-block;min-width:34px;text-align:center;line-height:1.5;padding:2px 9px;border-radius:999px;font-size:11.5px;font-weight:800;white-space:nowrap;background:#dbeafe;color:#0b2a5b}
-.st.ok{background:#dcfce7;color:#166534}.st.wait{background:#fef9c3;color:#854d0e}.st.off{background:#f1f5f9;color:#64748b}.st.err{background:#fee2e2;color:#991b1b}.st.src{background:#ffedd5;color:#c2410c}
-.tblcap{display:flex;align-items:center;gap:8px;margin:16px 0 0;font-weight:800;color:#0b2a5b;font-size:14.5px}
-.tblcap .count{background:#ffedd5;color:#c2410c;border-radius:999px;padding:1px 9px;font-size:12px}
-/* folder lồng: luồng > workflow > bước > mục con */
-.subfolder{margin:4px 0 4px 10px;border-left:2px solid #ffffff2e;padding-left:6px}
-.subhead{width:100%;display:flex;align-items:center;gap:7px;background:transparent;color:#e2e8f0;border:0;padding:8px 9px;border-radius:10px;cursor:pointer;font:inherit;font-size:13.5px;font-weight:700;text-align:left;box-shadow:none}
-.subhead:hover{background:#ffffff1c;transform:none;box-shadow:none}
-.subhead .chev{margin-left:auto;color:#93c5fd;font-size:12px}
-.subhead.on{background:linear-gradient(140deg,#fb923c,#f97316);color:#fff}
-.subbody{margin:2px 0 6px 14px;border-left:2px dashed #ffffff30;padding-left:6px}
-.subbody[hidden]{display:none}
-.leaf{display:block;width:100%;text-align:left;background:transparent;color:#bfdbfe;border:0;padding:6px 9px;border-radius:8px;cursor:pointer;font:inherit;font-size:13px;box-shadow:none}
-.leaf:hover{background:#ffffff1c;color:#fff;transform:none;box-shadow:none}
-.leaf:before{content:"› ";color:#fb923c;font-weight:800}
-/* mục con lồng trong thẻ bước */
-details.subsec{background:#fff;border:1px solid #e2e8f0;border-radius:16px;padding:0;margin:14px 0;overflow:hidden}
-details.subsec>summary{list-style:none;cursor:pointer;padding:14px 16px;font-weight:800;color:#0b2a5b;font-size:15px;display:flex;align-items:center;gap:9px;background:linear-gradient(150deg,#f8fafc,#fff7ed)}
-details.subsec>summary::-webkit-details-marker{display:none}
-details.subsec>summary .n{background:#0b2a5b;color:#fff;border-radius:8px;padding:2px 8px;font-size:12px}
-details.subsec>summary .chev{margin-left:auto;color:#f97316;transition:transform .15s}
-details.subsec[open]>summary .chev{transform:rotate(90deg)}
-details.subsec>.subin{padding:6px 16px 16px;border-top:1px solid #eef2f7}
-@media(max-width:760px){table.tbl{min-width:520px;font-size:13px}.tblwrap{max-height:420px}}
-
-details.qfolder{background:#f8fafc;border:1px solid #e2e8f0;border-radius:14px;margin:10px 0 10px 14px;overflow:hidden}
-details.qfolder>summary{list-style:none;cursor:pointer;padding:12px 14px;font-weight:800;color:#0b2a5b;font-size:14.5px;display:flex;align-items:center;gap:9px}
-details.qfolder>summary::-webkit-details-marker{display:none}
-details.qfolder>summary .chev{margin-left:auto;color:#f97316;transition:transform .15s}
-details.qfolder[open]>summary .chev{transform:rotate(90deg)}
-details.qfolder>.subin{padding:2px 14px 14px;border-top:1px solid #eef2f7;background:#fff}
-details.qfolder .count{background:#ffedd5;color:#c2410c;border-radius:999px;padding:1px 9px;font-size:12px}
-
-/* ===== Modal sửa (thay prompt trình duyệt) ===== */
-.editmodal{position:fixed;inset:0;z-index:80;display:flex;align-items:center;justify-content:center;padding:18px;background:#071d42b8;backdrop-filter:blur(3px)}
-.editmodal[hidden]{display:none!important}
-.editcard{width:min(520px,100%);background:#fff;border-radius:22px;overflow:hidden;box-shadow:0 30px 80px #0009;animation:loginIn .25s ease both}
-.edithead{display:flex;align-items:flex-start;gap:12px;padding:22px 24px 16px;background:linear-gradient(150deg,#123a75,#0b2a5b);color:#fff}
-.edithead h3{margin:0;font-size:19px}.edithead p{margin:5px 0 0;color:#bfdbfe;font-size:13.5px;line-height:1.55}
-.editclose{margin-left:auto;flex-shrink:0;width:36px;height:36px;padding:0;border-radius:11px;background:#ffffff1f;color:#fff;box-shadow:none;font-size:16px;line-height:1}
-.editclose:hover{background:#ffffff33;transform:none;box-shadow:none}
-.editbody{padding:20px 24px 6px}
-.editgrid{display:grid;grid-template-columns:1fr auto 1fr;gap:10px;align-items:end}
-.editgrid .arrow{padding-bottom:13px;color:#f97316;font-weight:800;font-size:18px}
-.editbody label{margin:0 0 7px}
-.editbody input[type=text],.editbody textarea{width:100%;padding:12px 14px;font-size:15px}
-.editpreview{margin:16px 0 4px;padding:12px 14px;border-radius:13px;background:#fff7ed;border:1px solid #fed7aa;color:#7c2d12;font-size:14.5px;display:flex;align-items:center;gap:9px;flex-wrap:wrap}
-.editpreview b{color:#c2410c}.editpreview .arrow{color:#f97316;font-weight:800}
-.editcheck{display:flex;align-items:center;gap:9px;margin:16px 0 6px;font-weight:600;font-size:14.5px;color:#334155;cursor:pointer}
-.editcheck input{width:18px;height:18px}
-#editErr{display:none;margin:14px 24px 0;padding:11px 14px;border-radius:11px;background:#fef2f2;border:1px solid #fecaca;color:#b91c1c;font-size:14px;line-height:1.5}
-#editErr.show{display:block}
-.editactions{display:flex;gap:10px;justify-content:flex-end;padding:18px 24px 24px}
-.editactions button{padding:12px 20px}
-.editactions .cancel{background:#eef2f7;color:#0b2a5b;box-shadow:none}
-.editactions .cancel:hover{background:#e2e8f0}
-@media(max-width:560px){.editgrid{grid-template-columns:1fr}.editgrid .arrow{padding:0;text-align:center;transform:rotate(90deg)}
-.edithead,.editbody{padding-left:18px;padding-right:18px}.editactions{padding:16px 18px 20px}.editactions button{flex:1}}
-@media(prefers-reduced-motion:reduce){.editcard{animation:none}}
-
-/* ===== Giao diện như không gian livestream-comment-studio ===== */
-body{background:#f7f9fc;color:#10233f;font-family:"Be Vietnam Pro",system-ui,-apple-system,"Segoe UI",sans-serif}
-aside{width:288px;background:#0b2e5f;padding:0 10px 16px;box-shadow:none}
-.sidelogo{padding:16px 8px 10px;font-size:14px}
-.sidelogo .logomark{width:40px;height:40px;border-radius:12px;background:#fff;box-shadow:none}
-.sidelogo .logomark svg path{fill:#0b2e5f}.sidelogo .logomark svg circle{fill:#ff6a00}
-aside .sub{margin:0 8px 12px;color:#ffffff99;font-size:11px;font-weight:600}
-#navOverview{background:transparent;color:#ffffffe6;border-radius:12px;padding:11px 12px;font-size:14px}
-#navOverview:hover{background:#ffffff1a}
-#navOverview small{color:#ffffff8c}
-.folder{border:1px solid #ffffff26;background:#ffffff0a;border-radius:16px;padding:6px;margin:12px 0}
-.folderhead{background:transparent;padding:10px 8px;font-size:14px;border-radius:12px}
-.folderhead:hover{background:#ffffff1a}
-.folderbody{padding:2px 0 2px 12px;border-left:1px solid #ffffff26;margin-left:14px}
-.navbtn{border-radius:12px;padding:9px 12px;font-size:14px;color:#ffffffe6}
-.navbtn small{color:#ffffff8c;font-size:11px;margin-top:1px}
-.navbtn:hover{background:#ffffff1a}
-.navbtn.on{background:#fff;color:#0b2e5f;font-weight:700;box-shadow:none}
-.navbtn.on small{color:#46648c}
-.navbtn.on:hover{background:#fff}
-.badge{background:#ff6a00;box-shadow:none}
-.pill{background:#e8eef7;color:#0b2e5f}
-main{max-width:1400px;padding:18px 20px 64px}
-.hero{background:#071f42;border-radius:16px;padding:18px 20px;box-shadow:0 10px 30px #071f4259;margin-bottom:14px}
-.hero h2{font-size:19px;margin:0 0 5px}
-.hero p{color:#ffffffb3;font-size:13.5px;max-width:none}
-.hero .livebadge{margin:0 0 10px;border-color:#ffffff38;background:#ffffff14;color:#ffb27a}
-.livedot{background:#ff5c5c}
-.card{background:#fff;border:1px solid #c7d3e6;border-radius:16px;padding:16px;box-shadow:0 1px 3px #0b2e5f14;margin:14px 0}
-.card h3{color:#0b2e5f;font-size:15px}
-.card h4{color:#0b2e5f}
-.streamcard{border:1px solid #c7d3e6;box-shadow:0 1px 3px #0b2e5f14}
-.streamcard:hover{transform:none;box-shadow:0 1px 3px #0b2e5f14}
-.streamcard.on{border-color:#ff6a00;box-shadow:0 0 0 1px #ff6a00}
-.streamcard b{color:#0b2e5f;font-size:16px}
-.stats{gap:8px}
-.stat{background:#e8eef7;border:0;border-radius:10px;padding:10px 6px;text-align:center;font-size:12px;color:#5b6d8a;font-weight:600}
-.stat b{color:#10233f;font-size:17px;font-family:ui-monospace,monospace}
-input,textarea,select{border:1px solid #c7d3e6;border-radius:12px;background:#fff;font-size:14px;padding:9px 12px}
-input:focus,textarea:focus,select:focus{border-color:#0b2e5f;box-shadow:none;background:#fff}
-label{font-size:12px;color:#5b6d8a;margin:10px 0 5px}
-button{background:#ff6a00;border-radius:12px;box-shadow:0 4px 14px #ff6a004d;font-size:14px;padding:9px 16px}
-button:hover{transform:none;box-shadow:0 4px 14px #ff6a004d}
+*{box-sizing:border-box}
+html,body{overflow-x:clip;max-width:100%}
+body{margin:0;background:#f7f9fc;color:#10233f;font-family:"Be Vietnam Pro",system-ui,-apple-system,"Segoe UI",sans-serif}
+button,input,textarea,select{font:inherit}
+button{background:#ff6a00;color:#fff;border:0;border-radius:12px;box-shadow:0 4px 14px #ff6a004d;cursor:pointer;font-weight:700;font-size:14px;padding:9px 16px}
 button.alt{background:#0b2e5f;box-shadow:none}
 button.red{background:#d92d20;box-shadow:none}
-button.ghost{background:#fff;color:#0b2e5f;border:1px solid #c7d3e6}
+button.ghost{background:#fff;color:#0b2e5f;border:1px solid #c7d3e6;box-shadow:none}
 button.ghost:hover{background:#e8eef7}
-button.sm{border-radius:8px;padding:5px 9px;font-size:12.5px}
-.muted{color:#5b6d8a}
-.stepwrap{margin-left:6px;padding-left:0}
-.stepwrap:before{display:none}
-.step{padding:0;overflow:hidden}
-.step>.num{position:static;width:auto;height:auto;border-radius:999px;background:#ff6a00;box-shadow:none;font-size:11px;padding:3px 9px;display:inline-flex;margin:12px 0 0 16px}
-.step>h3{margin:6px 16px 0;padding:0 0 12px;border-bottom:1px solid #c7d3e6;background:#fff}
-.step>*:not(.num):not(h3){margin-left:16px;margin-right:16px}
-.step>.connect{margin-top:14px}
-.step>details.subsec,.step>details.qfolder{margin-left:16px;margin-right:16px}
-.step>.tblcap,.step>.tblwrap{margin-left:16px;margin-right:16px}
-.step>.row{margin-bottom:16px}
-.connect{background:#e8eef7;border-left:0;color:#10233f;font-size:13.5px;border-radius:10px}
-details.subsec{border:1px solid #c7d3e6;border-radius:14px}
-details.subsec>summary{background:#e8eef7;color:#0b2e5f;font-size:14px;padding:11px 14px;border-bottom:1px solid #c7d3e6}
-details.subsec>summary .n{background:#0b2e5f;border-radius:7px}
-details.subsec>summary .chev{color:#ff6a00}
-details.qfolder{border:1px solid #c7d3e6;background:#fff}
-details.qfolder>summary{color:#0b2e5f;background:#e8eef7}
-.tblwrap{border:1px solid #c7d3e6;border-radius:12px}
-table.tbl th{background:#e8eef7;color:#0b2e5f;border-bottom:1px solid #c7d3e6}
-table.tbl td{border-top:1px solid #e8eef7}
+button.sm{border-radius:8px;padding:5px 9px;font-size:12.5px;box-shadow:none;margin:0 2px 4px 0}
+button:disabled{opacity:.45;cursor:not-allowed}
+input,textarea,select{padding:9px 12px;border:1px solid #c7d3e6;border-radius:12px;background:#fff;font-size:14px;max-width:100%}
+input:focus,textarea:focus,select:focus{outline:none;border-color:#0b2e5f}
+input[type=range]{accent-color:#ff6a00;padding:0;border:0;background:transparent}
+input[type=checkbox]{accent-color:#ff6a00;width:17px;height:17px;vertical-align:middle}
+label{font-size:12px;font-weight:600;color:#5b6d8a;display:block;margin:10px 0 5px}
+hr{border:0;border-top:1px solid #e8eef7;margin:20px 0}
+.layout{display:flex;min-height:100vh}
+main{flex:1;min-width:0;width:100%;max-width:1400px;margin:0 auto;padding:18px 20px 64px}
+.card{background:#fff;border:1px solid #c7d3e6;border-radius:16px;padding:16px;box-shadow:0 1px 3px #0b2e5f14;margin:14px 0}
+.card h3{color:#0b2e5f;font-size:15px}
+.card h4{color:#0b2e5f;margin:20px 0 8px}
+.row{display:flex;gap:8px;flex-wrap:wrap}.row>*{flex:1;min-width:130px}
+.muted{color:#5b6d8a;font-size:14px;line-height:1.6}
+.pill{display:inline-block;padding:3px 11px;border-radius:999px;font-size:12px;font-weight:700;background:#e8eef7;color:#0b2e5f;white-space:nowrap}
+.pill.run{background:#dcfce7;color:#166534}.pill.stop{background:#fee2e2;color:#991b1b}.pill.wait{background:#fef9c3;color:#854d0e}
+.badge{background:#ff6a00;color:#fff;border-radius:999px;padding:1px 8px;font-size:12px;font-weight:800}
+.st{display:inline-block;min-width:34px;text-align:center;line-height:1.5;padding:2px 9px;border-radius:999px;font-size:11.5px;font-weight:800;white-space:nowrap;background:#e8eef7;color:#0b2e5f}
+.st.ok{background:#dcfce7;color:#166534}.st.wait{background:#fef9c3;color:#854d0e}.st.off{background:#f1f5f9;color:#64748b}.st.err{background:#fee2e2;color:#991b1b}.st.src{background:#ffedd5;color:#c2410c}
+.log-error{color:#b91c1c}.log-ok{color:#166534}.log-warn{color:#854d0e}
+.screen[hidden]{display:none!important}
+/* Sidebar — điều hướng duy nhất */
+aside{width:288px;flex-shrink:0;background:#0b2e5f;color:#fff;padding:0 10px 16px;position:sticky;top:0;height:100vh;overflow:auto;z-index:20}
+aside::-webkit-scrollbar{width:6px}aside::-webkit-scrollbar-thumb{background:#ffffff33;border-radius:99px}
+.sidelogo{display:flex;align-items:center;gap:11px;font-weight:800;font-size:14px;line-height:1.25;padding:16px 8px 10px}
+.logomark{width:40px;height:40px;border-radius:12px;background:#fff;display:flex;align-items:center;justify-content:center;flex-shrink:0}
+.logomark svg path{fill:#0b2e5f}.logomark svg circle{fill:#ff6a00}
+aside .sub{margin:0 8px 12px;color:#ffffff99;font-size:11px;font-weight:600;overflow-wrap:anywhere}
+.navbtn{display:block;width:100%;text-align:left;background:transparent;color:#ffffffe6;border:0;border-radius:12px;padding:11px 12px;cursor:pointer;font-size:14px;box-shadow:none}
+.navbtn small{display:block;color:#ffffff8c;font-size:11px;margin-top:1px;font-weight:400}
+.navbtn:hover{background:#ffffff1a}
+.navbtn.on{background:#fff;color:#0b2e5f;font-weight:700}
+.navbtn.on small{color:#46648c}
+.folder{border:1px solid #ffffff26;background:#ffffff0a;border-radius:16px;padding:6px;margin:12px 0}
+.folderhead{width:100%;display:flex;align-items:center;gap:8px;background:transparent;color:#fff;border:0;padding:10px 8px;border-radius:12px;cursor:pointer;font-weight:800;text-align:left;font-size:14px;box-shadow:none;white-space:nowrap}
+.folderhead:hover{background:#ffffff1a}
+.folderhead.on{background:#fff;color:#0b2e5f}
+.folderhead.on .chev{color:#ff6a00}
+.folderhead .chev{margin-left:auto}
+.folderhead .pill{font-size:11px;padding:3px 9px}
+.folderbody{padding:2px 0 2px 12px;border-left:1px solid #ffffff26;margin-left:14px}
+.folderbody[hidden]{display:none}
+.folderbody .navbtn{padding:9px 12px}
+#logoutBtn{width:100%;margin-top:14px;background:#ffffff14;color:#fff;border:1px solid #ffffff38;box-shadow:none}
+#logoutBtn:hover{background:#ffffff26}
+#menuBtn{display:none;position:fixed;top:12px;left:12px;z-index:30}
+/* Hero + tổng quan */
+.hero{position:relative;overflow:hidden;background:#071f42;border-radius:16px;padding:18px 20px;color:#fff;box-shadow:0 10px 30px #071f4259;margin-bottom:14px}
+.hero h2{font-size:19px;margin:0 0 5px}
+.hero p{margin:0;color:#ffffffb3;font-size:13.5px;line-height:1.65}
+.livebadge{display:inline-flex;align-items:center;gap:7px;margin:0 0 10px;padding:5px 12px;border:1px solid #ffffff38;border-radius:999px;font-size:12px;font-weight:800;letter-spacing:.14em;color:#ffb27a;background:#ffffff14}
+.livedot{width:8px;height:8px;border-radius:50%;background:#ff5c5c;animation:pulse 1.6s infinite}
+@keyframes pulse{0%{box-shadow:0 0 0 0 #ff5c5c88}70%{box-shadow:0 0 0 8px #ff5c5c00}100%{box-shadow:0 0 0 0 #ff5c5c00}}
+.streams{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+.streamcard{cursor:pointer}
+.streamcard.on{border-color:#ff6a00;box-shadow:0 0 0 1px #ff6a00}
+.streamcard b{color:#0b2e5f;font-size:16px}
+/* Bảng */
+.tblwrap{overflow:auto;border:1px solid #c7d3e6;border-radius:12px;margin:12px 0;max-height:460px;background:#fff}
+table.tbl{width:100%;border-collapse:separate;border-spacing:0;font-size:13.5px;min-width:560px}
+table.tbl th{position:sticky;top:0;z-index:1;background:#e8eef7;color:#0b2e5f;border-bottom:1px solid #c7d3e6;text-align:left;padding:10px 12px;font-size:12px;letter-spacing:.04em;text-transform:uppercase;white-space:nowrap}
+table.tbl td{padding:9px 12px;border-top:1px solid #e8eef7;vertical-align:top;line-height:1.55;overflow-wrap:anywhere}
 table.tbl tbody tr:nth-child(even){background:#f7f9fc}
 table.tbl tbody tr:hover{background:#fff7ed}
-.tblcap{color:#0b2e5f}
-.tblcap .count,details.qfolder .count{background:#ff6a00;color:#fff}
-.st{background:#e8eef7;color:#0b2e5f}
-input[type=range]{accent-color:#ff6a00}
-input[type=checkbox]{accent-color:#ff6a00}
-#menuBtn{background:#ff6a00;box-shadow:0 4px 14px #ff6a004d}
-.edithead{background:#0b2e5f}
-.editcard{border-radius:16px}
-@media(max-width:760px){main{padding:60px 12px 52px}.stepwrap{margin-left:0;padding-left:0}.hero{padding:16px}}
-
-/* ===== Console kiểu phần mềm desktop: toolbar -> modal, bảng tài khoản/Page ===== */
+table.tbl td.num,table.tbl th.num{text-align:center;white-space:nowrap}
+table.tbl td.sel,table.tbl th.sel{text-align:center;width:42px}
+table.tbl td.act{white-space:nowrap}
+table.tbl td.empty{text-align:center;color:#64748b;padding:20px}
+.tblcap{display:flex;align-items:center;gap:8px;margin:16px 0 0;font-weight:800;color:#0b2e5f;font-size:14.5px;flex-wrap:wrap}
+.tblcap .count{background:#ff6a00;color:#fff;border-radius:999px;padding:1px 9px;font-size:12px}
+/* Console màn Chạy tool */
 .toolbar{position:sticky;top:0;z-index:15;display:flex;gap:8px;flex-wrap:wrap;align-items:center;background:#e8eef7;border:1px solid #c7d3e6;border-radius:14px;padding:10px;margin:0 0 12px}
 .toolbar .sp{flex:1}
 .tbtn{background:#fff;color:#0b2e5f;border:1px solid #c7d3e6;box-shadow:none;padding:9px 14px}
-.tbtn:hover{background:#fff7ed;box-shadow:none}
+.tbtn:hover{background:#fff7ed}
 .tbtn.on{background:#0b2e5f;color:#fff}
 .actionbar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:10px 0}
 .actionbar select{width:auto}
 .consolecard{padding:14px 16px}
 .consolecard .tblwrap{max-height:340px;margin:8px 0 4px}
-table.tbl td.sel,table.tbl th.sel{text-align:center;width:42px}
-table.tbl input[type=checkbox]{width:17px;height:17px;vertical-align:middle}
 .tabs{display:flex;gap:0;margin:16px 0 0;border-bottom:2px solid #c7d3e6}
 .tabs button{background:#e8eef7;color:#0b2e5f;border:1px solid #c7d3e6;border-bottom:0;border-radius:10px 10px 0 0;box-shadow:none;padding:9px 18px}
-.tabs button.on{background:#fff;color:#0b2e5f;font-weight:800;box-shadow:inset 0 3px 0 #ff6a00}
+.tabs button.on{background:#fff;font-weight:800;box-shadow:inset 0 3px 0 #ff6a00}
 .statusbar{display:flex;gap:14px;flex-wrap:wrap;align-items:center;background:#071f42;color:#dbeafe;border-radius:12px;padding:10px 14px;font-size:13px;margin-top:12px}
 .statusbar b{color:#fff}
-.cfgmodal{position:fixed;inset:0;z-index:85;display:flex;align-items:center;justify-content:center;padding:18px;background:#071d42b8}
-.cfgmodal[hidden]{display:none!important}
+.bulkbar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;background:#fff7ed;border:1px solid #fed7aa;border-radius:12px;padding:9px 12px;margin:10px 0;font-size:13.5px}
+.pager{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:10px 0;font-size:13.5px;color:#5b6d8a}
+/* Dashboard live — một chỗ duy nhất ở màn Chạy tool */
+.dashgrid{display:grid;grid-template-columns:repeat(2,1fr);gap:12px;margin:12px 0}
+.dashbox{background:#f7f9fc;border:1px solid #e8eef7;border-radius:12px;padding:12px 14px;font-size:14px;line-height:1.6;overflow-wrap:anywhere}
+.dashbox .cap{font-size:11px;font-weight:800;letter-spacing:.08em;text-transform:uppercase;color:#5b6d8a;margin-bottom:5px}
+.dashbox .cd{font-family:ui-monospace,monospace;font-weight:800;color:#c2410c;font-size:17px}
+.stats{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin:12px 0}
+.stat{background:#e8eef7;border-radius:10px;padding:10px 6px;text-align:center;font-size:12px;color:#5b6d8a;font-weight:600}
+.stat b{color:#10233f;font-size:17px;font-family:ui-monospace,monospace;display:block}
+/* Bước workflow */
+.step{padding:0;overflow:hidden}
+.step>.num{border-radius:999px;background:#ff6a00;color:#fff;font-size:11px;font-weight:800;padding:3px 9px;display:inline-flex;margin:12px 0 0 16px}
+.step>h3{margin:6px 16px 0;padding:0 0 12px;border-bottom:1px solid #c7d3e6}
+.step>*:not(.num):not(h3){margin-left:16px;margin-right:16px}
+.step>.connect{margin-top:14px}
+.step>.row{margin-bottom:16px}
+.connect{background:#e8eef7;color:#10233f;font-size:13.5px;border-radius:10px;padding:11px 13px;line-height:1.6}
+details.subsec{background:#fff;border:1px solid #c7d3e6;border-radius:14px;padding:0;margin:14px 16px;overflow:hidden}
+details.subsec>summary{list-style:none;cursor:pointer;padding:11px 14px;font-weight:800;color:#0b2e5f;font-size:14px;display:flex;align-items:center;gap:9px;background:#e8eef7;border-bottom:1px solid #c7d3e6}
+details.subsec>summary::-webkit-details-marker{display:none}
+details.subsec>summary .n{background:#0b2e5f;color:#fff;border-radius:7px;padding:2px 8px;font-size:12px}
+details.subsec>summary .chev{margin-left:auto;color:#ff6a00;transition:transform .15s}
+details.subsec[open]>summary .chev{transform:rotate(90deg)}
+details.subsec>.subin{padding:6px 16px 16px}
+.stepnav{display:flex;gap:10px;align-items:center;justify-content:space-between;flex-wrap:wrap;margin:16px 0}
+.stepnav .pos{color:#5b6d8a;font-size:13.5px;font-weight:600}
+/* Modal sửa / xác nhận / thông báo */
+.editmodal,.cfgmodal{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;padding:18px;background:#071d42b8}
+.editmodal{z-index:80}.cfgmodal{z-index:85}
+.editmodal[hidden],.cfgmodal[hidden]{display:none!important}
+.editcard{width:min(560px,100%);max-height:92vh;overflow:auto;background:#fff;border-radius:16px;box-shadow:0 30px 80px #0009}
+.edithead{display:flex;align-items:flex-start;gap:12px;padding:18px 22px 14px;background:#0b2e5f;color:#fff}
+.edithead h3{margin:0;font-size:18px}.edithead p{margin:5px 0 0;color:#bfdbfe;font-size:13.5px;line-height:1.55}
+.editclose{margin-left:auto;flex-shrink:0;width:36px;height:36px;padding:0;border-radius:11px;background:#ffffff1f;color:#fff;box-shadow:none;font-size:16px;line-height:1}
+.editclose:hover{background:#ffffff33}
+.editbody{padding:16px 22px 6px}
+.editbody input,.editbody textarea,.editbody select{width:100%}
+.editgrid{display:grid;grid-template-columns:1fr auto 1fr;gap:10px;align-items:end}
+.editgrid .arrow{padding-bottom:13px;color:#ff6a00;font-weight:800;font-size:18px}
+.editpreview{margin:16px 0 4px;padding:12px 14px;border-radius:13px;background:#fff7ed;border:1px solid #fed7aa;color:#7c2d12;font-size:14.5px;display:flex;align-items:center;gap:9px;flex-wrap:wrap}
+.editpreview .arrow{color:#ff6a00;font-weight:800}
+.editcheck{display:flex;align-items:center;gap:9px;margin:14px 0 6px;font-weight:600;font-size:14px;color:#334155;cursor:pointer}
+.editcheck input{width:18px;height:18px}
+#editErr{display:none;margin:14px 22px 0;padding:11px 14px;border-radius:11px;background:#fef2f2;border:1px solid #fecaca;color:#b91c1c;font-size:14px;line-height:1.5}
+#editErr.show{display:block}
+.editactions{display:flex;gap:10px;justify-content:flex-end;padding:18px 22px 22px}
+.editactions button{padding:12px 20px}
+.editactions .cancel{background:#e8eef7;color:#0b2e5f;box-shadow:none}
+#msgText{margin:0;font-size:15px;line-height:1.65;overflow-wrap:anywhere}
+/* Modal cấu hình kiểu MaxPage */
 .cfgcard{width:min(860px,100%);max-height:92vh;overflow:auto;background:#f7f9fc;border-radius:16px;box-shadow:0 30px 80px #0009}
 .cfghead{position:sticky;top:0;display:flex;align-items:center;gap:12px;padding:16px 20px;background:#0b2e5f;color:#fff;z-index:1}
 .cfghead h3{margin:0;font-size:17px}.cfghead p{margin:3px 0 0;color:#bfdbfe;font-size:13px}
@@ -317,48 +158,82 @@ table.tbl input[type=checkbox]{width:17px;height:17px;vertical-align:middle}
 .cfgbox.full{grid-column:1/-1}
 .cfgfoot{display:flex;gap:10px;justify-content:flex-end;padding:0 20px 20px}
 .cfgfoot .cancel{background:#e8eef7;color:#0b2e5f;box-shadow:none}
-@media(max-width:760px){.cfggrid{grid-template-columns:1fr}.toolbar{top:52px}.cfgbody{padding:14px}}
-/* ===== Tách màn riêng: Tổng quan / Chạy tool / FB / TikTok ===== */
-html,body{overflow-x:clip;max-width:100%}
-.screen[hidden]{display:none!important}
-.screentabs{position:sticky;top:0;z-index:16;display:flex;gap:8px;flex-wrap:wrap;background:#e8eef7;border:1px solid #c7d3e6;border-radius:14px;padding:8px;margin:0 0 14px}
-.screentabs button{flex:1 1 150px;background:#fff;color:#0b2e5f;border:1px solid #c7d3e6;box-shadow:none;text-align:left;padding:10px 14px}
-.screentabs button:hover{background:#fff7ed;box-shadow:none}
-.screentabs button.on{background:#0b2e5f;color:#fff;border-color:#0b2e5f}
-.screentabs small{display:block;font-weight:400;opacity:.78;font-size:11.5px;margin-top:2px}
-.steptabs{display:flex;gap:8px;flex-wrap:wrap;margin:0 0 6px}
-.steptabs button{flex:1 1 160px;background:#fff;color:#0b2e5f;border:1px solid #c7d3e6;box-shadow:none;text-align:left;padding:10px 12px}
-.steptabs button:hover{background:#fff7ed;box-shadow:none}
-.steptabs button.on{background:#ff6a00;color:#fff;border-color:#ff6a00}
-.steptabs small{display:block;font-weight:400;opacity:.85;font-size:11.5px;margin-top:2px}
-#steps[data-step="1"] .step:not(#step1),#steps[data-step="2"] .step:not(#step2),#steps[data-step="3"] .step:not(#step3),#steps[data-step="4"] .step:not(#step4),#steps[data-step="5"] .step:not(#step5){display:none}
-.stepnav{display:flex;gap:10px;align-items:center;justify-content:space-between;flex-wrap:wrap;margin:16px 0}
-.stepnav .pos{color:#5b6d8a;font-size:13.5px;font-weight:600}
-button:disabled{opacity:.45;cursor:not-allowed}
-#navRun{background:transparent;color:#ffffffe6;border-radius:12px;padding:11px 12px;font-size:14px}
-#navRun:hover{background:#ffffff1a}
-#navRun small{color:#ffffff8c}
-#navOverview.on,#navRun.on{background:#fff;color:#0b2e5f;font-weight:700;box-shadow:none}
-#navOverview.on small,#navRun.on small{color:#46648c}
-.folderhead.on{background:#fff;color:#0b2e5f}
-.folderhead.on .chev{color:#ff6a00}
-@media(max-width:760px){.screentabs{top:54px}.screentabs button{flex:1 1 42%}.steptabs button{flex:1 1 42%}}
+#toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%) translateY(16px);z-index:95;background:#071f42;color:#fff;border-radius:12px;padding:12px 18px;font-size:14px;box-shadow:0 16px 40px #0007;opacity:0;pointer-events:none;transition:opacity .2s,transform .2s;max-width:min(560px,92vw);text-align:center}
+#toast.show{opacity:1;transform:translateX(-50%)}
+/* Đăng nhập */
+#login{position:fixed;inset:0;z-index:50;display:flex;align-items:center;justify-content:center;padding:20px;background:radial-gradient(720px 460px at 12% 8%,#ff6a0033,transparent 60%),radial-gradient(820px 560px at 88% 92%,#2563eb40,transparent 62%),linear-gradient(140deg,#071d42,#0b2e5f 55%,#123a75)}
+#login[hidden]{display:none!important}
+.logincard{display:grid;grid-template-columns:1.05fr .95fr;width:min(960px,100%);background:#fff;border-radius:26px;overflow:hidden;box-shadow:0 30px 80px #0009}
+.loginbrand{position:relative;color:#fff;padding:44px 40px;background:linear-gradient(160deg,#123a75,#0b2e5f 60%,#071d42);overflow:hidden}
+.loginbrand:before{content:"";position:absolute;width:340px;height:340px;border-radius:50%;right:-140px;top:-140px;background:radial-gradient(circle,#ff6a0055,transparent 68%)}
+.loginbrand:after{content:"";position:absolute;width:260px;height:260px;border-radius:50%;left:-110px;bottom:-120px;background:radial-gradient(circle,#38bdf844,transparent 68%)}
+.loginbrand>*{position:relative;z-index:1}
+.loginbrand .logomark{width:44px;height:44px;border-radius:14px}
+.logo{display:flex;align-items:center;gap:12px;font-weight:800;font-size:15px}
+.loginbrand .livebadge{margin-top:34px;color:#fed7aa}
+.loginbrand h2{font-size:34px;line-height:1.18;margin:16px 0 12px}
+.loginbrand h2 span{color:#fb923c}
+.loginbrand p{color:#bfdbfe;line-height:1.65;margin:0;font-size:15px}
+.loginfeats{list-style:none;padding:0;margin:28px 0 0;display:grid;gap:14px;font-size:14.5px}
+.loginfeats li{display:flex;gap:11px;align-items:flex-start;line-height:1.5;color:#e2e8f0}
+.loginfeats .tick{flex-shrink:0;width:22px;height:22px;border-radius:50%;background:#ff6a00;color:#fff;display:flex;align-items:center;justify-content:center;font-size:12px;font-weight:800;margin-top:1px}
+.loginfeats b{color:#fff}
+.loginform{padding:44px 40px;display:flex;flex-direction:column;justify-content:center}
+.loginform h2{margin:0 0 6px;font-size:26px;color:#0b2e5f}
+.formsub{margin:0 0 8px;color:#64748b;font-size:14.5px;line-height:1.55}
+.loginform label{margin:16px 0 7px;color:#334155;font-size:14px}
+.field{position:relative}
+.field input{width:100%;height:52px;padding:13px 76px 13px 14px;border-radius:13px;font-size:15px;background:#f8fafc}
+.field input:focus{border-color:#ff6a00;background:#fff;box-shadow:0 0 0 4px #ff6a0026}
+button.showpass{position:absolute;z-index:3;right:6px;top:50%;transform:translateY(-50%);width:58px;height:38px;margin:0;padding:0;background:#fff;color:#64748b;box-shadow:none;font-size:13px;line-height:38px;border-radius:9px}
+button.showpass:hover{color:#0b2e5f;background:#eef2f7}
+#loginBtn{width:100%;margin-top:24px;padding:14px;border-radius:13px;font-size:16px}
+#lerr{display:none;margin:16px 0 0;padding:11px 14px;border-radius:11px;background:#fef2f2;border:1px solid #fecaca;color:#b91c1c;font-size:14px;line-height:1.5}
+#lerr.show{display:block}
+.loginfoot{margin-top:26px;padding-top:18px;border-top:1px solid #eef2f7;color:#94a3b8;font-size:13px;text-align:center}
+@media(max-width:760px){
+ aside{position:fixed;left:0;transform:translateX(-105%);transition:transform .2s}
+ aside.open{transform:none;box-shadow:0 0 40px #0008}
+ #menuBtn{display:block}
+ main{padding:60px 12px 52px}
+ .streams,.dashgrid{grid-template-columns:1fr}
+ .stats{grid-template-columns:1fr 1fr}
+ .hero{padding:16px}
+ .cfggrid{grid-template-columns:1fr}
+ .toolbar{top:52px}
+ .cfgbody{padding:14px}
+ table.tbl{min-width:520px;font-size:13px}
+ .tblwrap{max-height:420px}
+ #login{padding:14px;align-items:flex-start;overflow:auto}
+ .logincard{grid-template-columns:1fr;border-radius:20px}
+ .loginbrand{padding:28px 24px 24px}.loginbrand h2{font-size:25px;margin-top:12px}
+ .loginbrand .livebadge{margin-top:20px}
+ .loginfeats{display:none}
+ .loginform{padding:28px 24px 30px}
+}
+@media(max-width:560px){
+ .editgrid{grid-template-columns:1fr}.editgrid .arrow{padding:0;text-align:center;transform:rotate(90deg)}
+ .editactions button{flex:1}
+}
+@media(prefers-reduced-motion:reduce){.livedot{animation:none}aside,#toast{transition:none}}
 </style></head><body>
 <button id="menuBtn" onclick="document.querySelector('aside').classList.toggle('open')">☰ Menu</button>
 <div class="layout">
 <aside>
-<div class="sidelogo"><span class="logomark"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M21 11.5a8.5 8.5 0 0 1-12.4 7.5L3 21l2-5.6A8.5 8.5 0 1 1 21 11.5Z" fill="#fff"/><circle cx="8.2" cy="11.5" r="1.35" fill="#f97316"/><circle cx="12" cy="11.5" r="1.35" fill="#f97316"/><circle cx="15.8" cy="11.5" r="1.35" fill="#f97316"/></svg></span><span>Auto Comment<br>Livestream</span></div><div class="sub" id="whoSide">Chưa đăng nhập</div>
+<div class="sidelogo"><span class="logomark"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M21 11.5a8.5 8.5 0 0 1-12.4 7.5L3 21l2-5.6A8.5 8.5 0 1 1 21 11.5Z"/><circle cx="8.2" cy="11.5" r="1.35"/><circle cx="12" cy="11.5" r="1.35"/><circle cx="15.8" cy="11.5" r="1.35"/></svg></span><span>Auto Comment<br>Livestream</span></div>
+<div class="sub" id="whoSide">Chưa đăng nhập</div>
 <button class="navbtn" id="navOverview" onclick="goScreen('overview')">▦ Tổng quan<small>So sánh 2 luồng</small></button>
-<button class="navbtn" id="navRun" onclick="goScreen('run')">▶ Chạy tool<small>Console · chạy/dừng · hàng đợi</small></button>
+<button class="navbtn" id="navRun" onclick="goScreen('run')">▶ Chạy tool<small>Dashboard live · chạy/dừng · hàng đợi</small></button>
 <div class="folder"><button class="folderhead" id="headFb" onclick="goScreen('fb')">f Auto cmt fb <span class="pill" id="sidePillFb"></span><span class="badge" id="badgeFb" hidden></span><span class="chev" id="chevFb">▸</span></button>
 <div class="folderbody" id="folderFb" hidden></div></div>
 <div class="folder"><button class="folderhead" id="headTt" onclick="goScreen('tiktok')">♪ Auto cmt tiktok <span class="pill" id="sidePillTt"></span><span class="badge" id="badgeTt" hidden></span><span class="chev" id="chevTt">▸</span></button>
 <div class="folderbody" id="folderTt" hidden></div></div>
+<button id="logoutBtn" hidden onclick="logout()">Đăng xuất</button>
 </aside>
 <main>
 <section id="login"><div class="logincard">
 <div class="loginbrand">
-<div class="logo"><span class="logomark"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M21 11.5a8.5 8.5 0 0 1-12.4 7.5L3 21l2-5.6A8.5 8.5 0 1 1 21 11.5Z" fill="#fff"/><circle cx="8.2" cy="11.5" r="1.35" fill="#f97316"/><circle cx="12" cy="11.5" r="1.35" fill="#f97316"/><circle cx="15.8" cy="11.5" r="1.35" fill="#f97316"/></svg></span>Auto Comment Livestream</div>
+<div class="logo"><span class="logomark"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M21 11.5a8.5 8.5 0 0 1-12.4 7.5L3 21l2-5.6A8.5 8.5 0 1 1 21 11.5Z"/><circle cx="8.2" cy="11.5" r="1.35"/><circle cx="12" cy="11.5" r="1.35"/><circle cx="15.8" cy="11.5" r="1.35"/></svg></span>Auto Comment Livestream</div>
 <span class="livebadge"><span class="livedot"></span>LIVE COMMENT</span>
 <h2>Comment livestream<br>tự động, <span>đúng nhịp host.</span></h2>
 <p>Hệ thống tự nghe host, sinh comment theo kho và theo nội dung đang nói, rồi gửi luân phiên theo giãn cách đã cài đặt.</p>
@@ -383,46 +258,51 @@ button:disabled{opacity:.45;cursor:not-allowed}
 </div></section>
 
 <section id="app" hidden>
-<nav class="screentabs" aria-label="Chuyển màn hình">
-<button id="tab-overview" onclick="goScreen('overview')">▦ Tổng quan<small>So sánh 2 luồng</small></button>
-<button id="tab-run" onclick="goScreen('run')">▶ Chạy tool<small>Console chạy/dừng</small></button>
-<button id="tab-fb" onclick="goScreen('fb')">f Auto cmt fb<small>Workflow 5 bước</small></button>
-<button id="tab-tiktok" onclick="goScreen('tiktok')">♪ Auto cmt tiktok<small>Workflow 5 bước</small></button>
-</nav>
 <div id="screen-overview" class="screen">
 <div class="hero"><span class="livebadge"><span class="livedot"></span>LIVE COMMENT</span>
 <h2>Tổng quan vận hành</h2>
-<p>Hai luồng chạy song song riêng biệt. Màn này chỉ để xem tổng quan — vận hành ở màn Chạy tool, cấu hình từng luồng ở màn Auto cmt fb / Auto cmt tiktok.</p></div>
+<p>Hai luồng chạy song song riêng biệt. Màn này chỉ để xem tổng quan — theo dõi live và vận hành ở màn Chạy tool, cấu hình từng bước ở màn Auto cmt fb / Auto cmt tiktok.</p></div>
 <div class="streams">
 <div class="card streamcard" id="cardfb" onclick="goScreen('fb')"><b>Auto cmt fb</b> <span class="pill" id="pillfb"></span><p class="muted" id="sumfb"></p><span class="pill">Mở màn FB →</span></div>
 <div class="card streamcard" id="cardtt" onclick="goScreen('tiktok')"><b>Auto cmt tiktok</b> <span class="pill" id="pilltt"></span><p class="muted" id="sumtt"></p><span class="pill">Mở màn TikTok →</span></div>
 </div>
 <div class="card"><div class="tblcap">Bảng so sánh 2 luồng</div><div class="tblwrap"><table class="tbl"><thead><tr><th>Luồng</th><th>Trạng thái</th><th>Chế độ</th><th class="num">Page/tài khoản</th><th class="num">Kho</th><th class="num">Tỉ lệ kho</th><th class="num">Chờ</th><th class="num">Đã gửi</th><th>Màn riêng</th></tr></thead><tbody id="streamTable"></tbody></table></div>
-<div class="row" style="margin-top:12px"><button onclick="goScreen('run')">▶ Mở màn Chạy tool</button><button class="alt" onclick="goScreen('fb')">Mở màn Auto cmt fb</button><button class="alt" onclick="goScreen('tiktok')">Mở màn Auto cmt tiktok</button></div></div>
+<div class="row" style="margin-top:12px"><button onclick="goScreen('run')">▶ Mở màn Chạy tool (dashboard live)</button></div></div>
 </div>
+
 <div id="screen-run" class="screen" hidden>
 <div class="hero"><span class="livebadge"><span class="livedot"></span>CHẠY TOOL</span>
 <h2>Chạy tool</h2>
-<p>Console vận hành: chọn luồng Auto cmt fb / Auto cmt tiktok trên thanh công cụ, cấu hình qua modal, chạy / tạm dừng / dừng khẩn cấp và theo dõi hàng đợi tại màn này.</p></div>
-<div id="consoleMax"></div>
-<div class="card"><b id="runstate"></b> <span class="muted" id="modeinfo"></span>
-<div class="stats" id="stats" style="margin:12px 0"></div>
-<div class="row">
-<button onclick="act({action:'setRun',state:'running',stream:cur})">▶ Chạy toàn bộ workflow auto</button>
-<button class="alt" onclick="act({action:'setRun',state:'paused',stream:cur})">Tạm dừng toàn bộ</button>
-<button class="red" onclick="act({action:'setRun',state:'stopped',stream:cur})">DỪNG KHẨN CẤP</button>
-</div><p class="muted">Mặc định auto xuyên suốt: Bước 2 nghe host → Bước 3 sinh comment → Bước 4 hàng đợi giãn 45–90 giây → Bước 5 gửi. Không cổng duyệt thủ công.</p></div>
+<p>Dashboard live và console vận hành tại một màn: trạng thái worker, transcript mới nhất, comment sắp gửi kèm đếm ngược, chạy / tạm dừng / dừng khẩn cấp và hàng đợi.</p></div>
+<div class="card" id="liveDash">
+<div class="tblcap" style="margin-top:0">Dashboard live · <span id="dashStream"></span> <span class="pill" id="dashState"></span></div>
+<div class="dashgrid">
+<div class="dashbox"><div class="cap">Worker nghe host</div><span id="dashWorker"></span><br><span class="muted" id="dashMode"></span></div>
+<div class="dashbox"><div class="cap">Transcript mới nhất</div><span id="dashTr"></span></div>
+<div class="dashbox"><div class="cap">Comment sắp gửi</div><span id="dashNext"></span></div>
+<div class="dashbox"><div class="cap">Đếm ngược tới lượt gửi</div><span class="cd" id="dashCd">—</span><br><span class="muted" id="dashQueue"></span></div>
 </div>
+<div class="stats" id="stats"></div>
+<div class="row">
+<button id="btnRun" onclick="act({action:'setRun',state:'running',stream:cur})">▶ Chạy toàn bộ workflow auto</button>
+<button class="alt" id="btnPause" onclick="act({action:'setRun',state:'paused',stream:cur})">Tạm dừng toàn bộ</button>
+<button class="red" id="btnStop" onclick="act({action:'setRun',state:'stopped',stream:cur})">DỪNG KHẨN CẤP</button>
+</div>
+<p class="muted">Mặc định auto xuyên suốt: nghe host → sinh comment trộn kho/host → hàng đợi giãn cách → gửi. Khi đang chạy, hệ thống tự gửi các comment tới giờ, không cần bấm thêm.</p>
+</div>
+<div id="consoleMax"></div>
+</div>
+
 <div id="screen-stream" class="screen" hidden>
 <div class="hero"><span class="livebadge"><span class="livedot"></span><span id="streamBadge">WORKFLOW</span></span>
 <h2 id="streamTitle"></h2>
 <p id="streamDesc"></p></div>
-<nav class="steptabs" id="stepTabs" aria-label="Chuyển bước"></nav>
-<div class="stepwrap" id="steps" data-step="1"></div>
+<div id="steps" data-step="1"></div>
 <div class="stepnav"><button class="ghost" id="prevStep" onclick="go(curStep-1)">← Bước trước</button><span class="pos" id="stepPos"></span><button id="nextStep" onclick="go(curStep+1)">Bước sau →</button></div>
 </div>
 </section>
 </main></div>
+
 <div id="editModal" class="editmodal" hidden role="dialog" aria-modal="true" aria-labelledby="editTitle">
 <div class="editcard">
 <div class="edithead"><div><h3 id="editTitle"></h3><p id="editSub"></p></div>
@@ -433,6 +313,15 @@ button:disabled{opacity:.45;cursor:not-allowed}
 <button type="button" id="editSaveBtn">Lưu thay đổi</button></div>
 </div></div>
 
+<div id="msgModal" class="editmodal" hidden role="dialog" aria-modal="true" aria-labelledby="msgTitle">
+<div class="editcard">
+<div class="edithead"><div><h3 id="msgTitle"></h3></div>
+<button type="button" class="editclose" id="msgClose" aria-label="Đóng">✕</button></div>
+<div class="editbody"><p id="msgText"></p></div>
+<div class="editactions"><button type="button" class="cancel" id="msgCancel">Huỷ</button>
+<button type="button" id="msgOk">Đồng ý</button></div>
+</div></div>
+
 <div id="cfgModal" class="cfgmodal" hidden role="dialog" aria-modal="true" aria-labelledby="cfgTitle">
 <div class="cfgcard">
 <div class="cfghead"><div><h3 id="cfgTitle"></h3><p id="cfgSub"></p></div>
@@ -441,93 +330,201 @@ button:disabled{opacity:.45;cursor:not-allowed}
 <div class="cfgfoot"><button type="button" class="cancel" id="cfgCancel">Đóng</button>
 <button type="button" id="cfgSave">Lưu</button></div>
 </div></div>
+<div id="toast" role="status"></div>
 <script>
-let cur='fb',DATA=null,openFolder='fb',curStep=1,screen='overview';const $=id=>document.getElementById(id);
+let cur='fb',DATA=null,curStep=1,screen='overview';const $=id=>document.getElementById(id);
 const SCREENS=['overview','run','fb','tiktok'];
 const STEP_LABELS=['','1 · Setup auto','2 · Tự nghe host (auto)','3 · Sinh comment kho/host','4 · Hàng đợi luân phiên','5 · Gửi + log'];
 const STEP_DESCS=['','Link live · Page/token · kho & tỉ lệ','Thu audio · STT · feed transcript','Persona · teencode · dấu chấm cuối','Giãn cách · giới hạn','Gửi / dừng khẩn cấp · nhật ký'];
+let selPages=new Set(),selBank=new Set(),consoleTab='queue',consoleFilter='all',cfgSaveFn=null,editSaveFn=null;
+let bankQ={fb:'',tiktok:''},bankFilter={fb:'all',tiktok:'all'},bankPage={fb:1,tiktok:1};const BANK_PAGE_SIZE=20;
+const selKey=id=>cur+':'+id;
+function esc(s){return String(s||'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]))}
+function normTxt(s){return String(s||'').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/đ/g,'d')}
 function hashFor(){return (screen==='fb'||screen==='tiktok')?'#'+screen+'/'+curStep:'#'+screen}
 function pushHash(){const h=hashFor();if(location.hash!==h)history.pushState(null,'',h)}
 function closeAside(){document.querySelector('aside').classList.remove('open')}
 function goScreen(name,step){if(!SCREENS.includes(name))name='overview';screen=name;
- if(name==='fb'||name==='tiktok'){cur=name;openFolder=name;if(step)curStep=Math.min(5,Math.max(1,step))}
- if(DATA)render();window.scrollTo({top:0});closeAside();pushHash()}
-function setRunStream(s){cur=s;openFolder=s;if(DATA)render()}
+ if(name==='fb'||name==='tiktok'){cur=name;if(step)curStep=Math.min(5,Math.max(1,step))}
+ if(DATA)render({scrollTop:true});closeAside();pushHash()}
+function setStream(s,step){goScreen(s,step||1)}
+function setRunStream(s){cur=s;if(DATA)render()}
+function go(n){curStep=Math.min(5,Math.max(1,n));screen=cur;if(DATA)render({scrollTop:true});closeAside();pushHash()}
 function applyHash(){const m=location.hash.replace('#','').split('/');if(!SCREENS.includes(m[0]))return;
- screen=m[0];if(m[0]==='fb'||m[0]==='tiktok'){cur=m[0];openFolder=m[0];const n=parseInt(m[1],10);if(n>=1&&n<=5)curStep=n}
+ screen=m[0];if(m[0]==='fb'||m[0]==='tiktok'){cur=m[0];const n=parseInt(m[1],10);if(n>=1&&n<=5)curStep=n}
  if(DATA)render()}
 window.addEventListener('popstate',applyHash);
 window.addEventListener('hashchange',applyHash);
 applyHash();
 async function api(body){const r=await fetch('/api/app',{method:body?'POST':'GET',headers:{'Content-Type':'application/json'},body:body?JSON.stringify(body):undefined});const j=await r.json();if(!r.ok)throw Error(j.error||r.status);return j}
+/* Modal thông báo / xác nhận — thay alert/confirm của trình duyệt */
+let msgResolve=null;
+function closeMsg(val){$('msgModal').hidden=true;if(msgResolve){const r=msgResolve;msgResolve=null;r(val)}}
+function showMsg(title,text,okLabel,cancelLabel){$('msgTitle').textContent=title;$('msgText').textContent=text;
+ $('msgOk').textContent=okLabel||'Đồng ý';$('msgCancel').textContent=cancelLabel||'Huỷ';
+ $('msgCancel').hidden=!cancelLabel;$('msgModal').hidden=false;$('msgOk').focus();
+ return new Promise(r=>{msgResolve=r})}
+function confirmModal(title,text,okLabel){return showMsg(title,text,okLabel||'Đồng ý','Huỷ')}
+function infoModal(title,text){return showMsg(title,text,'Đóng',null)}
+$('msgOk').addEventListener('click',()=>closeMsg(true));
+$('msgCancel').addEventListener('click',()=>closeMsg(false));
+$('msgClose').addEventListener('click',()=>closeMsg(false));
+$('msgModal').addEventListener('click',e=>{if(e.target===$('msgModal'))closeMsg(false)});
+let toastTimer=null;
+function toast(msg){const t=$('toast');t.textContent=msg;t.classList.add('show');clearTimeout(toastTimer);toastTimer=setTimeout(()=>t.classList.remove('show'),3400)}
+async function act(b){try{const j=await api(b);if(j.fb){DATA=j;render()}return j}
+ catch(e){infoModal('Có lỗi xảy ra',e.message);return null}}
 function togglePass(e){if(e){e.preventDefault();e.stopPropagation()}const i=$('pass'),b=$('showPass');if(!i||!b)return;const show=i.getAttribute('type')!=='text';i.setAttribute('type',show?'text':'password');b.textContent=show?'Ẩn':'Hiện';b.setAttribute('aria-label',show?'Ẩn mật khẩu':'Hiện mật khẩu');b.setAttribute('aria-pressed',String(show));try{i.focus({preventScroll:true});const n=i.value.length;i.setSelectionRange(n,n)}catch(_){}}
-document.getElementById('showPass').addEventListener('click',togglePass);
+$('showPass').addEventListener('click',togglePass);
 async function login(){const btn=$('loginBtn'),err=$('lerr');err.textContent='';err.className='';btn.disabled=true;btn.textContent='Đang đăng nhập…';
-try{await api({action:'login',email:$('email').value.trim(),password:$('pass').value});await load()}catch(e){err.textContent=e.message;err.className='show'}
-finally{btn.disabled=false;btn.textContent='Đăng nhập'}}
+ try{await api({action:'login',email:$('email').value.trim(),password:$('pass').value});await load()}
+ catch(e){err.textContent=e.message;err.className='show'}
+ finally{btn.disabled=false;btn.textContent='Đăng nhập'}}
 document.addEventListener('keydown',e=>{if(e.key==='Enter'&&!$('login').hidden&&(document.activeElement===$('email')||document.activeElement===$('pass')))login()});
-async function act(b){try{const j=await api(b);if(j.fb){DATA=j;render()}return j}catch(e){alert(e.message)}}
-async function load(){const j=await api();if(!j.authed)return;DATA=j;$('login').hidden=true;$('app').hidden=false;$('whoSide').innerHTML='<button type="button" onclick="act({action:\'logout\'}).then(()=>location.reload())" style="background:none;border:0;padding:0;color:inherit;font:inherit;cursor:pointer;text-decoration:underline">Đăng xuất</button>';render()}
-function esc(s){return String(s||'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]))}
-function toggleFolder(s){goScreen(s)}
-function setStream(s,step){goScreen(s,step||1)}
-function goOverview(){goScreen('overview')}
-function go(n){curStep=Math.min(5,Math.max(1,n));screen=cur;openFolder=cur;if(DATA)render();window.scrollTo({top:0});closeAside();pushHash()}
+async function logout(){try{await api({action:'logout'})}catch(_){}location.reload()}
+async function load(soft){const j=await api();if(!j.authed)return;DATA=j;$('login').hidden=true;$('app').hidden=false;
+ $('whoSide').textContent='Đã đăng nhập';$('logoutBtn').hidden=false;render(soft?{soft:true}:{})}
+/* Giữ chữ đang gõ + vị trí cuộn khi render lại */
+document.addEventListener('input',e=>{if(e.target.id)e.target.dataset.dirty='1'});
+document.addEventListener('change',e=>{if(e.target.id&&e.target.tagName==='SELECT')e.target.dataset.dirty='1'});
+function clearDirty(ids){for(const id of ids){const el=$(id);if(el)delete el.dataset.dirty}}
+function snapshotUi(){const fields=[];const seen=new Set();
+ const grab=el=>{if(!el||!el.id||seen.has(el.id))return;seen.add(el.id);
+  fields.push({id:el.id,value:el.value,checked:el.checked,focused:document.activeElement===el,
+   start:typeof el.selectionStart==='number'?el.selectionStart:null,end:typeof el.selectionEnd==='number'?el.selectionEnd:null})};
+ document.querySelectorAll('#app [data-dirty]').forEach(grab);
+ const ae=document.activeElement;
+ if(ae&&/^(INPUT|TEXTAREA|SELECT)$/.test(ae.tagName)&&ae.closest('#app'))grab(ae);
+ return{fields,scrollY:window.scrollY,
+  openDetails:new Set([...document.querySelectorAll('#steps details')].filter(d=>d.open).map(d=>d.id)),
+  hadDetails:!!document.querySelector('#steps details'),
+  tblScroll:[...document.querySelectorAll('.tblwrap')].map(el=>el.scrollTop)}}
+function restoreUi(snap,scrollTop){for(const f of snap.fields){const el=$(f.id);if(!el)continue;
+  if(el.type==='checkbox'||el.type==='radio')el.checked=f.checked;else if(el.value!==f.value)el.value=f.value;
+  el.dataset.dirty='1';
+  if(f.focused){el.focus({preventScroll:true});
+   if(f.start!==null&&el.setSelectionRange)try{el.setSelectionRange(f.start,f.end)}catch(_){}}}
+ if(snap.hadDetails)document.querySelectorAll('#steps details').forEach(d=>{d.open=snap.openDetails.has(d.id)});
+ document.querySelectorAll('.tblwrap').forEach((el,i)=>{if(snap.tblScroll[i])el.scrollTop=snap.tblScroll[i]});
+ window.scrollTo({top:scrollTop?0:snap.scrollY})}
+function modalOpen(){return !$('editModal').hidden||!$('cfgModal').hidden||!$('msgModal').hidden}
+function typingNow(){const ae=document.activeElement;return ae&&/^(INPUT|TEXTAREA|SELECT)$/.test(ae.tagName)&&ae.closest('#app')}
 function pill(el,st){el.textContent=st.runState==='running'?'đang chạy':st.mode==='eaa_live'?'EAA':'dry-run';el.className='pill '+(st.runState==='running'?'run':st.runState==='stopped'?'stop':'wait')}
 function renderNav(){$('navOverview').className='navbtn'+(screen==='overview'?' on':'');
  $('navRun').className='navbtn'+(screen==='run'?' on':'');
  $('headFb').className='folderhead'+(screen==='fb'?' on':'');
  $('headTt').className='folderhead'+(screen==='tiktok'?' on':'');
  for(const s of['fb','tiktok']){const body=$(s==='fb'?'folderFb':'folderTt');
- body.hidden=screen!==s;$(s==='fb'?'chevFb':'chevTt').textContent=screen===s?'▾':'▸';
- body.innerHTML=[1,2,3,4,5].map(i=>`<button class="navbtn ${screen===s&&curStep===i?'on':''}" onclick="setStream('${s}',${i})">${s==='tiktok'&&i===5?'5 · Gửi dry-run + log':s==='fb'&&i===5?'5 · Gửi EAA + log':STEP_LABELS[i]}<small>${STEP_DESCS[i]}</small></button>`).join('');
- const pend=DATA[s].queue.filter(q=>q.status==='pending').length,b=$(s==='fb'?'badgeFb':'badgeTt');b.hidden=!pend;b.textContent=pend}}
-function stats(st){const sent=st.queue.filter(q=>q.status==='sent'),pend=st.queue.filter(q=>q.status==='pending');
+  body.hidden=screen!==s;$(s==='fb'?'chevFb':'chevTt').textContent=screen===s?'▾':'▸';
+  body.innerHTML=[1,2,3,4,5].map(i=>`<button class="navbtn ${screen===s&&curStep===i?'on':''}" onclick="setStream('${s}',${i})">${s==='tiktok'&&i===5?'5 · Gửi dry-run + log':s==='fb'&&i===5?'5 · Gửi EAA + log':STEP_LABELS[i]}<small>${STEP_DESCS[i]}</small></button>`).join('');
+  const pend=DATA[s].queue.filter(q=>q.status==='pending').length,b=$(s==='fb'?'badgeFb':'badgeTt');b.hidden=!pend;b.textContent=pend}}
+function statsHtml(st){const sent=st.queue.filter(q=>q.status==='sent'),pend=st.queue.filter(q=>q.status==='pending');
  return[['Comment đã gửi',sent.length],['Đang chờ',pend.length],['Kho chưa dùng',st.bank.filter(b=>!b.used&&b.enabled!==false).length+'/'+st.bank.length],['Transcript',st.transcripts.length],
- ['Nguồn kho',st.queue.filter(q=>q.source==='bank').length],['Theo host',st.queue.filter(q=>q.source==='host').length],['Page/tài khoản bật',st.pages.filter(p=>p.enabled).length],['Giới hạn/giờ',st.hourlyLimit]]
+ ['Nguồn kho',st.queue.filter(q=>q.source==='bank').length],['Theo host',st.queue.filter(q=>q.source==='host').length],['Page/tài khoản Mở',st.pages.filter(p=>p.enabled).length],['Giới hạn/giờ',st.hourlyLimit]]
  .map(x=>`<div class="stat"><b>${x[1]}</b>${x[0]}</div>`).join('')}
-function render(){if(!DATA)return;const st=DATA[cur],isFb=cur==='fb';
+function nextPending(st){return st.queue.filter(q=>q.status==='pending').sort((a,b)=>(a.scheduledAt||0)-(b.scheduledAt||0))[0]||null}
+function fmtCountdown(ms){if(ms<=0)return'tới giờ gửi';const s=Math.ceil(ms/1000);return Math.floor(s/60)+':'+String(s%60).padStart(2,'0')}
+function updateLiveBits(){if(!DATA)return;const st=DATA[cur],isFb=cur==='fb';
+ pill($('pillfb'),DATA.fb);pill($('pilltt'),DATA.tiktok);pill($('sidePillFb'),DATA.fb);pill($('sidePillTt'),DATA.tiktok);
+ for(const s of['fb','tiktok']){const pend=DATA[s].queue.filter(q=>q.status==='pending').length,b=$(s==='fb'?'badgeFb':'badgeTt');b.hidden=!pend;b.textContent=pend}
+ $('dashStream').textContent=isFb?'Auto cmt fb':'Auto cmt tiktok';
+ const ds=$('dashState');ds.textContent=st.runState==='running'?'ĐANG CHẠY':st.runState==='paused'?'TẠM DỪNG':'ĐÃ DỪNG';
+ ds.className='pill '+(st.runState==='running'?'run':st.runState==='stopped'?'stop':'wait');
+ $('dashWorker').textContent=st.runState==='running'?(st.liveUrl?'Đang nghe host (auto) · '+(st.liveTitle||'phiên live'):'Đang chạy nhưng chưa có link live — bổ sung ở Bước 1.1'):st.runState==='paused'?'Đang tạm dừng — bấm Chạy để nghe tiếp':'Chưa chạy — bấm Chạy toàn bộ để bắt đầu nghe host';
+ $('dashMode').textContent='Chế độ: '+(st.mode==='eaa_live'?'EAA (gửi thật bằng token từng Page)':'dry-run mô phỏng')+' · kho '+st.bank.length+' câu · tỉ lệ kho '+st.bankRatio+'% / host '+(100-st.bankRatio)+'% · giãn '+st.spacingMin+'–'+st.spacingMax+'s · giới hạn '+st.hourlyLimit+'/giờ';
+ const tr=st.transcripts[0];
+ $('dashTr').textContent=tr?new Date(tr.at).toLocaleTimeString('vi-VN')+' · '+tr.source+' · “'+tr.text+'”':'Chưa có transcript — worker auto sẽ tự đẩy vào đây khi chạy.';
+ const nx=nextPending(st);
+ $('dashNext').textContent=nx?(nx.pageName||'chưa gán Page')+' · '+(nx.source==='bank'?'Kho':'Theo host')+' · “'+nx.text+'”':'Không có comment chờ gửi.';
+ $('dashCd').textContent=nx?fmtCountdown((nx.scheduledAt||0)-Date.now()):'—';
+ $('dashQueue').textContent='Chờ gửi: '+st.queue.filter(q=>q.status==='pending').length+' · Đã gửi: '+st.queue.filter(q=>q.status==='sent').length+(st.logs[0]?' · Log mới nhất: '+st.logs[0].message:'');
+ $('stats').innerHTML=statsHtml(st);
+ $('btnRun').disabled=st.runState==='running';$('btnPause').disabled=st.runState!=='running';$('btnStop').disabled=st.runState==='stopped'}
+function render(opts){opts=opts||{};if(!DATA)return;
+ if(opts.soft&&(modalOpen()||typingNow())){updateLiveBits();return}
+ const snap=snapshotUi();const st=DATA[cur],isFb=cur==='fb';
  $('screen-overview').hidden=screen!=='overview';
  $('screen-run').hidden=screen!=='run';
  $('screen-stream').hidden=!(screen==='fb'||screen==='tiktok');
- for(const n of SCREENS){const t=$('tab-'+n);t.className=screen===n?'on':'';t.setAttribute('aria-current',screen===n?'page':'false')}
  document.title=(screen==='overview'?'Tổng quan':screen==='run'?'Chạy tool':isFb?'Auto cmt fb':'Auto cmt tiktok')+' · Auto Comment Livestream';
  $('streamBadge').textContent=isFb?'AUTO CMT FB':'AUTO CMT TIKTOK';
  $('streamTitle').textContent=isFb?'Auto cmt fb — workflow 5 bước':'Auto cmt tiktok — workflow 5 bước';
- $('streamDesc').textContent=(isFb?'Luồng Facebook gửi bằng token EAA từng Page, không VIA. ':'Luồng TikTok chạy dry-run. ')+'Mỗi bước hiện riêng một màn — chuyển bước bằng tab dưới đây hoặc thanh bên.';
- $('stepTabs').innerHTML=[1,2,3,4,5].map(i=>`<button class="${curStep===i?'on':''}" onclick="go(${i})">${cur==='tiktok'&&i===5?'5 · Gửi dry-run + log':cur==='fb'&&i===5?'5 · Gửi EAA + log':STEP_LABELS[i]}<small>${STEP_DESCS[i]}</small></button>`).join('');
+ $('streamDesc').textContent=(isFb?'Luồng Facebook gửi bằng token EAA từng Page, không VIA. ':'Luồng TikTok chạy dry-run. ')+'Mỗi bước hiện riêng một màn — chuyển bước ở thanh bên trái, hoặc nút Bước trước / Bước sau.';
  $('stepPos').textContent='Bước '+curStep+' / 5';
  $('prevStep').disabled=curStep<=1;$('nextStep').disabled=curStep>=5;
- renderNav();pill($('pillfb'),DATA.fb);pill($('pilltt'),DATA.tiktok);pill($('sidePillFb'),DATA.fb);pill($('sidePillTt'),DATA.tiktok);
+ renderNav();
  $('cardfb').className='card streamcard'+(isFb?' on':'');$('cardtt').className='card streamcard'+(!isFb?' on':'');
  $('sumfb').textContent='Page: '+DATA.fb.pages.length+' · kho '+DATA.fb.bank.length+' câu · tỉ lệ kho '+DATA.fb.bankRatio+'% · '+DATA.fb.mode+' · chờ '+DATA.fb.queue.filter(q=>q.status==='pending').length;
  $('sumtt').textContent='Tài khoản: '+DATA.tiktok.pages.length+' · kho '+DATA.tiktok.bank.length+' câu · tỉ lệ kho '+DATA.tiktok.bankRatio+'% · dry-run · chờ '+DATA.tiktok.queue.filter(q=>q.status==='pending').length;
- $('runstate').textContent=(isFb?'Auto cmt fb':'Auto cmt tiktok')+' · '+st.runState;
- $('modeinfo').textContent='Chế độ: '+st.mode+' · kho '+st.bank.length+' câu · tỉ lệ kho '+st.bankRatio+'% / host '+(100-st.bankRatio)+'% · giãn '+st.spacingMin+'–'+st.spacingMax+'s';
  $('streamTable').innerHTML=['fb','tiktok'].map(k=>{const x=DATA[k];return `<tr><td><b>${k==='fb'?'Auto cmt fb':'Auto cmt tiktok'}</b></td><td><span class="st ${x.runState==='running'?'ok':x.runState==='stopped'?'err':'wait'}">${x.runState}</span></td><td>${x.mode}</td><td class="num">${x.pages.filter(p=>p.enabled).length}/${x.pages.length}</td><td class="num">${x.bank.length}</td><td class="num">${x.bankRatio}%</td><td class="num">${x.queue.filter(q=>q.status==='pending').length}</td><td class="num">${x.queue.filter(q=>q.status==='sent').length}</td><td class="act"><button class="alt sm" onclick="goScreen('${k}')">Mở màn →</button></td></tr>`}).join('');
- $('stats').innerHTML=stats(st);renderConsole(st,isFb);const openIds=new Set([...document.querySelectorAll('#steps details')].filter(d=>d.open).map(d=>d.id));const hadSteps=!!document.querySelector('#steps details');$('steps').dataset.step=curStep;$('steps').innerHTML=stepsHtml(st,isFb);if(hadSteps)document.querySelectorAll('#steps details').forEach(d=>{d.open=openIds.has(d.id)})}
+ renderConsole(st,isFb);
+ $('steps').dataset.step=curStep;$('steps').innerHTML=stepsHtml(st,isFb);
+ updateLiveBits();
+ restoreUi(snap,opts.scrollTop)}
 function tbl(head,rows,empty){return `<div class="tblwrap"><table class="tbl"><thead><tr>${head.map(h=>`<th${h[1]?' class="'+h[1]+'"':''}>${h[0]}</th>`).join('')}</tr></thead><tbody>${rows||`<tr><td class="empty" colspan="${head.length}">${empty}</td></tr>`}</tbody></table></div>`}
+function pageStatusBadge(p){return `<span class="st ${p.enabled?'ok':'off'}">${p.enabled?'Mở':'Tắt'}</span>`}
+function pageActButtons(p,isFb){return `<button class="alt sm" onclick="editPage('${p.id}')">Sửa</button><button class="alt sm" onclick="act({action:'togglePage',stream:cur,id:'${p.id}'})">Bật/tắt</button>${isFb?`<button class="alt sm" onclick="act({action:'verifyPage',stream:cur,id:'${p.id}'})">Kiểm tra token</button><button class="alt sm" onclick="removeTokenAsk('${p.id}')">Xoá token</button>`:''}<button class="red sm" onclick="deletePageAsk('${p.id}')">Xoá</button>`}
+async function removeTokenAsk(id){const p=DATA[cur].pages.find(x=>x.id===id);
+ if(await confirmModal('Xoá token','Xoá token của '+(p?p.name:'Page này')+'? Page sẽ không gửi được cho tới khi gắn token mới ở nút Sửa.','Xoá token'))
+  act({action:'removeToken',stream:cur,id})}
+async function deletePageAsk(id){const p=DATA[cur].pages.find(x=>x.id===id);
+ if(await confirmModal('Xoá Page/tài khoản','Xoá '+(p?p.name:'mục này')+' khỏi danh sách luân phiên?','Xoá')){
+  selPages.delete(selKey(id));act({action:'deletePage',stream:cur,id})}}
+function bankFiltered(st){const q=normTxt(bankQ[cur]),f=bankFilter[cur];
+ return st.bank.filter(b=>(!q||normTxt(b.text).includes(q))&&(f==='all'||(f==='on'&&b.enabled!==false)||(f==='off'&&b.enabled===false)||(f==='unused'&&!b.used)||(f==='used'&&b.used)))}
+function bankWrapHtml(st){const list=bankFiltered(st);const pages=Math.max(1,Math.ceil(list.length/BANK_PAGE_SIZE));
+ if(bankPage[cur]>pages)bankPage[cur]=pages;if(bankPage[cur]<1)bankPage[cur]=1;
+ const start=(bankPage[cur]-1)*BANK_PAGE_SIZE;const slice=list.slice(start,start+BANK_PAGE_SIZE);
+ const selCount=st.bank.filter(b=>selBank.has(selKey(b.id))).length;
+ const allSel=slice.length>0&&slice.every(b=>selBank.has(selKey(b.id)));
+ const rows=slice.map((b,i)=>`<tr><td class="sel"><input type="checkbox" ${selBank.has(selKey(b.id))?'checked':''} onchange="toggleBankSel('${b.id}',this.checked)" aria-label="Chọn câu kho"></td><td class="num">${start+i+1}</td><td>${esc(b.text)}</td>
+ <td><span class="st ${b.used?'off':'ok'}">${b.used?'đã dùng':'chưa dùng'}</span> <span class="st ${b.enabled===false?'err':'src'}">${b.enabled===false?'Tắt':'Mở'}</span></td>
+ <td class="act"><button class="alt sm" onclick="editBank('${b.id}')">Sửa</button>
+ <button class="alt sm" onclick="act({action:'updateBank',stream:cur,id:'${b.id}',enabled:${b.enabled===false}})">${b.enabled===false?'Bật':'Tắt'}</button>
+ <button class="red sm" onclick="deleteBankAsk('${b.id}')">Xoá</button></td></tr>`).join('');
+ return `<div class="bulkbar"><span>Đã chọn <b id="bankSelCount">${selCount}</b> câu</span>
+ <button class="alt sm" data-bankbulk ${selCount?'':'disabled'} onclick="bulkBank(true)">Bật đã chọn</button>
+ <button class="ghost sm" data-bankbulk ${selCount?'':'disabled'} onclick="bulkBank(false)">Tắt đã chọn</button>
+ <button class="red sm" data-bankbulk ${selCount?'':'disabled'} onclick="bulkBankDelete()">Xoá đã chọn</button>
+ <span class="muted">Hiển thị ${list.length?start+1:0}–${start+slice.length} / ${list.length} câu khớp tìm kiếm (kho tổng ${st.bank.length})</span></div>
+ ${tbl([['<input type="checkbox" '+(allSel?'checked':'')+' onchange="toggleBankSelPage(this.checked)" aria-label="Chọn cả trang">','sel'],['#','num'],['Comment'],['Trạng thái'],['Thao tác']],rows,'Không có câu nào khớp — đổi từ khoá tìm kiếm, hoặc dán câu mới ở ô trên rồi bấm Lưu kho cố định.')}
+ <div class="pager"><button class="ghost sm" ${bankPage[cur]<=1?'disabled':''} onclick="bankGoPage(${bankPage[cur]-1})">← Trang trước</button>
+ <span>Trang ${bankPage[cur]} / ${pages}</span>
+ <button class="ghost sm" ${bankPage[cur]>=pages?'disabled':''} onclick="bankGoPage(${bankPage[cur]+1})">Trang sau →</button></div>`}
+function refreshBankWrap(){const w=$('bankWrap');if(w&&DATA)w.innerHTML=bankWrapHtml(DATA[cur])}
+function bankSearchInput(v){bankQ[cur]=v;bankPage[cur]=1;refreshBankWrap()}
+function bankFilterChange(v){bankFilter[cur]=v;bankPage[cur]=1;refreshBankWrap()}
+function bankGoPage(n){bankPage[cur]=n;refreshBankWrap()}
+function syncBulkUi(countId,attr,count){const c=$(countId);if(c)c.textContent=count;
+ document.querySelectorAll('['+attr+']').forEach(b=>{b.disabled=!count})}
+function toggleBankSel(id,on){on?selBank.add(selKey(id)):selBank.delete(selKey(id));
+ syncBulkUi('bankSelCount','data-bankbulk',DATA[cur].bank.filter(b=>selBank.has(selKey(b.id))).length)}
+function toggleBankSelPage(on){const st=DATA[cur];const list=bankFiltered(st);
+ const slice=list.slice((bankPage[cur]-1)*BANK_PAGE_SIZE,bankPage[cur]*BANK_PAGE_SIZE);
+ for(const b of slice)on?selBank.add(selKey(b.id)):selBank.delete(selKey(b.id));refreshBankWrap()}
+async function bulkBank(enabled){const ids=DATA[cur].bank.filter(b=>selBank.has(selKey(b.id))).map(b=>b.id);
+ if(!ids.length)return;try{for(const id of ids)DATA=await api({action:'updateBank',stream:cur,id,enabled});
+  toast((enabled?'Đã bật ':'Đã tắt ')+ids.length+' câu kho.');render()}catch(e){infoModal('Có lỗi xảy ra',e.message);render()}}
+async function bulkBankDelete(){const ids=DATA[cur].bank.filter(b=>selBank.has(selKey(b.id))).map(b=>b.id);
+ if(!ids.length)return;
+ if(!await confirmModal('Xoá câu kho đã chọn','Xoá '+ids.length+' câu khỏi kho cố định? Không khôi phục được.','Xoá'))return;
+ try{for(const id of ids){DATA=await api({action:'deleteBank',stream:cur,id});selBank.delete(selKey(id))}
+  toast('Đã xoá '+ids.length+' câu kho.');render()}catch(e){infoModal('Có lỗi xảy ra',e.message);render()}}
+async function deleteBankAsk(id){if(await confirmModal('Xoá câu kho','Xoá câu này khỏi kho cố định?','Xoá')){
+ selBank.delete(selKey(id));act({action:'deleteBank',stream:cur,id})}}
 function stepsHtml(st,isFb){const s1ok=st.liveUrl&&st.pages.some(p=>p.enabled);
 const pageRows=st.pages.map(p=>`<tr><td><b>${esc(p.name)}</b>${p.note?'<br><span class="muted">'+esc(p.note)+'</span>':''}</td>
-<td><span class="st ${p.enabled?'ok':'off'}">${p.enabled?'đang bật':'tắt'}</span></td>
+<td>${pageStatusBadge(p)}</td>
 <td>${p.hasToken?'••••'+esc(p.tokenLast4):'<span class="st wait">chưa token</span>'}${p.tokenError?'<br><span class="log-error">'+esc(p.tokenError)+'</span>':''}</td>
 <td>${esc(p.graphId||'—')}</td><td class="num">${p.sentCount||0}</td>
 <td>${p.personaKnowledge==='medium'?'hiểu biết trung':'hiểu biết thấp'} · ${p.personaSpelling==='correct'?'đúng dấu':'sai/thiếu dấu'}<br><span class="muted">${esc(p.personaProfile)} ${esc(p.personaNotes)}</span></td>
 <td>${esc(p.verificationStatus||'—')}</td>
-<td class="act"><button class="alt sm" onclick="act({action:'togglePage',stream:cur,id:'${p.id}'})">Bật/tắt</button>
-${isFb?`<button class="alt sm" onclick="act({action:'verifyPage',stream:cur,id:'${p.id}'})">Kiểm tra token</button>
-<button class="alt sm" onclick="if(confirm('Xoá token Page này?'))act({action:'removeToken',stream:cur,id:'${p.id}'})">Xoá token</button>`:''}
-<button class="red sm" onclick="if(confirm('Xoá Page/tài khoản này?'))act({action:'deletePage',stream:cur,id:'${p.id}'})">Xoá</button></td></tr>`).join('');
-const bankRows=st.bank.slice(0,100).map((b,i)=>`<tr><td class="num">${i+1}</td><td>${esc(b.text)}</td>
-<td><span class="st ${b.used?'off':'ok'}">${b.used?'đã dùng':'chưa dùng'}</span> <span class="st ${b.enabled===false?'err':'src'}">${b.enabled===false?'tắt':'bật'}</span></td>
-<td class="act"><button class="alt sm" onclick="editBank('${b.id}')">Sửa</button>
-<button class="alt sm" onclick="act({action:'updateBank',stream:cur,id:'${b.id}',enabled:${b.enabled===false}})">Bật/tắt</button>
-<button class="red sm" onclick="act({action:'deleteBank',stream:cur,id:'${b.id}'})">Xoá</button></td></tr>`).join('');
+<td class="act">${pageActButtons(p,isFb)}</td></tr>`).join('');
 const trRows=st.transcripts.slice(0,20).map(t=>`<tr><td class="num">${new Date(t.at).toLocaleTimeString('vi-VN')}</td><td><span class="st src">${esc(t.source)}</span></td><td>${esc(t.text)}</td></tr>`).join('');
 const ruleRows=(st.rules||[]).map(r=>`<tr><td>${esc(r.fromText)}</td><td>${(r.toVariants&&r.toVariants.length?r.toVariants:String(r.toText||'').split('/')).map(v=>`<span class="st src">${esc(v.trim())}</span>`).join(' ')}</td>
-<td><span class="st ${r.enabled?'ok':'off'}">${r.enabled?'bật':'tắt'}</span></td>
+<td><span class="st ${r.enabled?'ok':'off'}">${r.enabled?'Mở':'Tắt'}</span></td>
 <td class="act"><button class="alt sm" onclick="editRule('${r.id}')">Sửa</button>
-<button class="red sm" onclick="act({action:'deleteRule',stream:cur,id:'${r.id}'})">Xoá</button></td></tr>`).join('');
+<button class="red sm" onclick="deleteRuleAsk('${r.id}')">Xoá</button></td></tr>`).join('');
 const qRow=q=>`<tr><td><b>${esc(q.pageName||'chưa gán')}</b></td>
 <td><span class="st src">${q.source==='bank'?'Kho':'Theo host'}</span></td>
 <td><span class="st ${q.status==='sent'?'ok':q.status==='pending'?'wait':'off'}">${q.status}</span></td>
@@ -537,32 +534,30 @@ const qRow=q=>`<tr><td><b>${esc(q.pageName||'chưa gán')}</b></td>
 <td class="act"><button class="alt sm" onclick="act({action:'dispatchOne',stream:cur,id:'${q.id}'})">Gửi</button>
 ${q.status==='pending'?`<button class="alt sm" onclick="editQueue('${q.id}')">Sửa</button>
 <button class="red sm" onclick="act({action:'deleteQueue',stream:cur,id:'${q.id}'})">Huỷ</button>`:''}</td></tr>`;
-const qGroup=(list)=>list.slice(-50).reverse().map(qRow).join('');
+const qGroup=list=>list.slice(-50).reverse().map(qRow).join('');
 const qPend=st.queue.filter(q=>q.status==='pending'),qSent=st.queue.filter(q=>q.status==='sent'),qCancel=st.queue.filter(q=>q.status!=='pending'&&q.status!=='sent');
 const qHead=[['Page'],['Nguồn'],['Trạng thái'],['Hẹn gửi','num'],['Comment'],['ID Facebook'],['Thao tác']];
 const logRows=st.logs.slice(0,60).map(l=>`<tr><td class="num">${new Date(l.at).toLocaleTimeString('vi-VN')}</td>
 <td><span class="st ${l.level==='error'?'err':l.level==='ok'?'ok':l.level==='warn'?'wait':'off'}">${esc(l.level||'info')}</span></td>
 <td class="log-${esc(l.level||'info')}">${esc(l.message)}</td></tr>`).join('');
-return `
-<div class="card step" id="step1"><span class="num">1</span><h3>Bước 1 · Setup ${isFb?'link live + Page/token':'auto TikTok'} + kho/tỉ lệ</h3>
-<p class="connect">${s1ok?'✓ Đủ đầu vào → Bước 2 tự nghe host.':'○ Còn thiếu: '+(!st.liveUrl?'link live ':'')+(!st.pages.some(p=>p.enabled)?(isFb?'Page đang bật':'tài khoản đang bật'):'')+' → bổ sung xong bấm Chạy toàn bộ.'}</p>
-
+const stepCard=(n,title,inner)=>curStep===n?`<div class="card step" id="step${n}"><span class="num">${n}</span><h3>${title}</h3>${inner}</div>`:'';
+return stepCard(1,'Bước 1 · Setup '+(isFb?'link live + Page/token':'auto TikTok')+' + kho/tỉ lệ',`
+<p class="connect">${s1ok?'✓ Đủ đầu vào → Bước 2 tự nghe host.':'○ Còn thiếu: '+(!st.liveUrl?'link live ':'')+(!st.pages.some(p=>p.enabled)?(isFb?'Page đang Mở':'tài khoản đang Mở'):'')+' → bổ sung xong bấm Chạy toàn bộ ở màn Chạy tool.'}</p>
 <details class="subsec" id="s1-live" open><summary><span class="n">1.1</span> Phiên live <span class="chev">›</span></summary><div class="subin">
 <label>Link livestream</label><div class="row"><input id="liveUrl" value="${esc(st.liveUrl)}" placeholder="Link livestream">
 <input id="liveTitle" value="${esc(st.liveTitle)}" placeholder="Tên live"><input id="liveObjectId" value="${esc(st.liveObjectId)}" placeholder="Graph object ID (FB, tự tách nếu trống)"></div><br>
 <button onclick="saveSession()">Lưu phiên live</button></div></details>
-
 <details class="subsec" id="s1-pages" open><summary><span class="n">1.2</span> ${isFb?'Page token EAA không VIA':'Tài khoản TikTok'} + persona người xem <span class="chev">›</span></summary><div class="subin">
 <div class="row"><input id="pname" placeholder="Tên ${isFb?'Page':'tài khoản TikTok'}"><input id="purl" placeholder="Link ${isFb?'Page':'profile'}"></div><br>
-${isFb?'<div class="row"><input id="ptoken" placeholder="Token EAA — dán thẳng vào đây, không qua chat"></div><br>':''}
+${isFb?'<div class="row"><input id="ptoken" type="password" autocomplete="off" placeholder="Token EAA — dán thẳng vào đây, không qua chat"></div><br>':''}
 <div class="row"><select id="pKnow"><option value="low">Persona: hiểu biết thấp</option><option value="medium">Persona: hiểu biết trung</option></select>
 <select id="pSpell"><option value="natural">Gõ sai/thiếu dấu tự nhiên</option><option value="correct">Gõ đúng dấu</option></select>
 <input id="pProfile" placeholder="Nghề / độ tuổi persona"><input id="pNotes" placeholder="Thói quen riêng"></div><br>
 <button onclick="addPage()">Thêm ${isFb?'+ kiểm tra token':''}</button>
 <div class="tblcap">Bảng ${isFb?'Page luân phiên':'tài khoản TikTok'} <span class="count">${st.pages.length}</span></div>
 ${tbl([['Page/tài khoản'],['Trạng thái'],['Token'],['Graph ID'],['Đã gửi','num'],['Persona'],['Kiểm tra'],['Thao tác']],pageRows,'Chưa có Page/tài khoản.')}
+<p class="muted">Sửa tên/persona hoặc thay token: bấm <b>Sửa</b> ở từng dòng — token mới nhập ở ô mật khẩu trong modal, bảng chỉ hiện dạng che •••• + 4 ký tự cuối.</p>
 </div></details>
-
 <details class="subsec" id="s1-bank" open><summary><span class="n">1.3</span> Kho comment lưu cố định + tỉ lệ trộn <span class="chev">›</span></summary><div class="subin">
 <p class="connect">✓ Kho đã lưu cố định theo tài khoản + luồng ${isFb?'Auto cmt fb':'Auto cmt tiktok'}: <b>${st.bank.length} câu</b> (${st.bank.filter(b=>!b.used&&b.enabled!==false).length} chưa dùng · ${st.bank.filter(b=>b.used).length} đã dùng · ${st.bank.filter(b=>b.enabled===false).length} tắt) · tỉ lệ kho ${st.bankRatio}%${st.bankUpdatedAt?' · cập nhật '+new Date(st.bankUpdatedAt).toLocaleString('vi-VN'):''}. Lần sau đăng nhập mở tool là dùng tiếp, không nạp/setup lại.</p>
 <label>Thêm câu mới vào kho cố định (mỗi dòng 1 câu, câu trùng tự bỏ qua)</label>
@@ -573,16 +568,20 @@ ${tbl([['Page/tài khoản'],['Trạng thái'],['Token'],['Graph ID'],['Đã g�
 <input id="spacingMin" type="number" value="${st.spacingMin}" title="Giãn tối thiểu (giây)"><input id="spacingMax" type="number" value="${st.spacingMax}" title="Giãn tối đa (giây)"><input id="hourly" type="number" value="${st.hourlyLimit}" title="Giới hạn/giờ"></div>
 <p class="muted">Tỉ lệ kéo xong tự lưu. Trạng thái bật/tắt + đã dùng/chưa dùng của từng câu cũng lưu cố định.${st.bank.length===0?' Kho đang trống, tạm chạy 100% theo host.':''}</p>
 <button onclick="saveBankSettings()">Lưu kho cố định + tỉ lệ/cài đặt</button>
-<button class="alt" onclick="act({action:'resetBank',stream:cur})">Reset kho đã dùng</button>
+<button class="alt" onclick="resetBankAsk()">Reset kho đã dùng</button>
 <div class="tblcap">Bảng kho comment đã lưu cố định <span class="count">${st.bank.length} câu</span></div>
-${tbl([['#','num'],['Comment'],['Trạng thái'],['Thao tác']],bankRows,'Kho trống — dán câu mới ở ô trên rồi bấm Lưu kho cố định.')}
-</div></details>
-</div>
-
-<div class="card step" id="step2"><span class="num">2</span><h3>Bước 2 · Tự nghe host — auto mặc định</h3>
-<p class="connect">Nhận đầu vào Bước 1 → worker thu audio, transcript tự chảy sang Bước 3.</p>
+<div class="row" style="margin-top:10px"><input id="bankSearch" type="search" placeholder="Tìm trong kho (không cần dấu)…" value="${esc(bankQ[cur])}" oninput="bankSearchInput(this.value)">
+<select id="bankFilterSel" onchange="bankFilterChange(this.value)">
+<option value="all" ${bankFilter[cur]==='all'?'selected':''}>Tất cả trạng thái</option>
+<option value="on" ${bankFilter[cur]==='on'?'selected':''}>Đang Mở</option>
+<option value="off" ${bankFilter[cur]==='off'?'selected':''}>Đang tắt</option>
+<option value="unused" ${bankFilter[cur]==='unused'?'selected':''}>Chưa dùng</option>
+<option value="used" ${bankFilter[cur]==='used'?'selected':''}>Đã dùng</option></select></div>
+<div id="bankWrap">${bankWrapHtml(st)}</div>
+</div></details>`)
++stepCard(2,'Bước 2 · Tự nghe host — auto mặc định',`
+<p class="connect">Nhận đầu vào Bước 1 → worker thu audio, transcript tự chảy sang Bước 3. Theo dõi transcript mới nhất và đếm ngược gửi ở dashboard màn Chạy tool.</p>
 <p><span class="pill ${st.runState==='running'?'run':'wait'}">${st.runState==='running'?'AUTO · ĐANG NGHE HOST':'AUTO · chờ Chạy toàn bộ'}</span></p>
-
 <details class="subsec" id="s2-worker"><summary><span class="n">2.1</span> Cấu hình worker STT <span class="chev">›</span></summary><div class="subin">
 <div class="row"><label>Cắt đoạn (giây)<input id="chunkSec" type="number" min="15" max="30" value="${st.autoChunkSec||20}"></label>
 <label>Engine STT<select id="stt"><option value="phowhisper" ${st.autoSttEngine!=='faster-whisper'?'selected':''}>PhoWhisper</option><option value="faster-whisper" ${st.autoSttEngine==='faster-whisper'?'selected':''}>faster-whisper</option></select></label>
@@ -591,60 +590,60 @@ ${tbl([['#','num'],['Comment'],['Trạng thái'],['Thao tác']],bankRows,'Kho tr
 <div class="row"><label><input id="lower" type="checkbox" ${st.lowercaseStart!==false?'checked':''} style="width:auto"> Viết thường đầu câu</label>
 <label><input id="autoApprove" type="checkbox" ${st.autoApprove!==false?'checked':''} style="width:auto"> Auto xuyên suốt (không duyệt tay)</label></div><br>
 <button onclick="saveAuto()">Lưu cấu hình worker</button></div></details>
-
 <details class="subsec" id="s2-feed" open><summary><span class="n">2.2</span> Feed transcript host <span class="chev">›</span></summary><div class="subin">
 <div class="tblcap">Bảng transcript <span class="count">${st.transcripts.length}</span></div>
 ${tbl([['Giờ','num'],['Nguồn'],['Nội dung host nói']],trRows,'Chưa có transcript — worker auto sẽ tự đẩy vào đây.')}
 </div></details>
-
 <details class="subsec" id="s2-manual"><summary><span class="n">2.3</span> Dự phòng: dán transcript tay <span class="chev">›</span></summary><div class="subin">
 <div class="row" style="margin-top:8px"><textarea id="manual" rows="2" placeholder="Dán câu host vừa nói"></textarea></div><br>
-<button class="alt" onclick="act({action:'addTranscript',stream:cur,text:document.getElementById('manual').value})">Sinh comment từ câu này</button></div></details>
-</div>
-
-<div class="card step" id="step3"><span class="num">3</span><h3>Bước 3 · Sinh comment trộn kho/host · persona người thật</h3>
+<button class="alt" onclick="addManual()">Sinh comment từ câu này</button></div></details>`)
++stepCard(3,'Bước 3 · Sinh comment trộn kho/host · persona người thật',`
 <p class="connect">Nhận transcript Bước 2 → trộn ${st.bankRatio}% kho / ${100-st.bankRatio}% host, không lặp kho, persona hiểu biết thấp, cấm thuật ngữ hoá học → xếp Bước 4.</p>
-
 <details class="subsec" id="s3-rules" open><summary><span class="n">3.1</span> Bảng teencode <span class="chev">›</span></summary><div class="subin">
 ${tbl([['Từ gốc'],['Cách viết thay — chọn ngẫu nhiên'],['Trạng thái'],['Thao tác']],ruleRows,'Chưa có quy tắc teencode.')}
 <p class="muted">Một từ gốc có thể có nhiều cách viết, ngăn bằng dấu <b>/</b> — vd <b>không → ko/k/kh</b>, <b>chị → cj/c</b>. Xếp các cách theo thứ tự kiểu: cách đầu là kiểu 1, cách tiếp theo là kiểu 2… Mỗi comment chỉ chọn <b>1 kiểu</b> và dùng nhất quán cho mọi từ, không trộn nhiều kiểu trong cùng comment.</p>
 <div class="row"><input id="ruleFrom" placeholder="Từ gốc, vd: không"><input id="ruleTo" placeholder="Cách viết thay, vd: ko/k/kh"></div><br>
-<button onclick="act({action:'saveRule',stream:cur,fromText:ruleFrom.value,toText:ruleTo.value})">Thêm quy tắc</button></div></details>
-
+<button onclick="addRule()">Thêm quy tắc</button></div></details>
 <details class="subsec" id="s3-preview" open><summary><span class="n">3.2</span> Xem trước chuẩn hoá <span class="chev">›</span></summary><div class="subin">
 <div class="row" style="margin-top:8px"><input id="preview" placeholder="Xem trước chuẩn hoá, vd: Chị ơi em không được?"><button class="alt" onclick="previewNorm()">Xem trước</button></div>
-<p class="muted" id="previewOut"></p></div></details>
-</div>
-
-<div class="card step" id="step4"><span class="num">4</span><h3>Bước 4 · Hàng đợi luân phiên giãn cách</h3>
-<p class="connect">Nhận comment Bước 3 → Page luân phiên, giãn ${st.spacingMin}–${st.spacingMax} giây, giới hạn ${st.hourlyLimit}/giờ, chống trùng → Bước 5.</p>
+<p class="muted" id="previewOut"></p></div></details>`)
++stepCard(4,'Bước 4 · Hàng đợi luân phiên giãn cách',`
+<p class="connect">Nhận comment Bước 3 → Page luân phiên, giãn ${st.spacingMin}–${st.spacingMax} giây, giới hạn ${st.hourlyLimit}/giờ, chống trùng → Bước 5. Khi đang chạy, comment tới giờ tự được gửi.</p>
 <div class="tblcap">⏳ Chờ gửi <span class="count">${qPend.length}</span></div>
 ${tbl(qHead,qGroup(qPend),'Không có comment chờ gửi.')}
 <button class="alt" onclick="act({action:'dispatchDue',stream:cur})">Gửi các comment tới giờ</button>
 <div class="tblcap">✓ Đã gửi <span class="count">${qSent.length}</span></div>
 ${tbl(qHead,qGroup(qSent),'Chưa có comment đã gửi.')}
-<details class="qfolder" id="s4-cancelled" style="margin-left:0"><summary>✕ Đã huỷ <span class="count">${qCancel.length}</span><span class="chev">›</span></summary><div class="subin">
+<details class="subsec" id="s4-cancelled"><summary><span class="n">✕</span> Đã huỷ <span class="count">${qCancel.length}</span><span class="chev">›</span></summary><div class="subin">
 ${tbl(qHead,qGroup(qCancel),'Không có comment đã huỷ.')}
 <button class="alt" onclick="act({action:'clearDone',stream:cur})">Dọn đã chạy/huỷ</button>
-</div></details>
-</div>
-
-<div class="card step" id="step5"><span class="num">5</span><h3>Bước 5 · ${isFb?'Gửi EAA':'Gửi dry-run'} + log</h3>
+</div></details>`)
++stepCard(5,'Bước 5 · '+(isFb?'Gửi EAA':'Gửi dry-run')+' + log',`
 <p class="connect">${isFb?(st.mode==='eaa_live'?'Đang EAA — Chạy toàn bộ là gửi thật bằng token từng Page, không VIA.':'Đang dry-run mô phỏng, chưa gửi thật.'):'TikTok dry-run — chưa có cơ chế gửi thật, hàng đợi chờ worker trình duyệt.'}</p>
 <div class="row"><button onclick="act({action:'setRun',state:'running',stream:cur})">▶ Chạy toàn bộ workflow auto</button>
 <button class="red" onclick="act({action:'setRun',state:'stopped',stream:cur})">DỪNG KHẨN CẤP</button>
-<button class="alt" onclick="act({action:'clearLogs',stream:cur})">Xoá log</button></div>
+<button class="alt" onclick="clearLogsAsk()">Xoá log</button></div>
 <details class="subsec" id="s5-log" open><summary><span class="n">5.1</span> Bảng log vận hành <span class="chev">›</span></summary><div class="subin">
 <div class="tblcap">Log vận hành <span class="count">${st.logs.length}</span></div>
 ${tbl([['Giờ','num'],['Mức'],['Nội dung']],logRows,'Chưa có log.')}
-</div></details>
-</div>`}
+</div></details>`)}
+async function resetBankAsk(){if(await confirmModal('Reset kho đã dùng','Đặt lại toàn bộ câu kho về chưa dùng để dùng lại từ đầu?','Reset'))
+ act({action:'resetBank',stream:cur})}
+async function clearLogsAsk(){if(await confirmModal('Xoá log','Xoá toàn bộ log vận hành của luồng này?','Xoá log'))
+ act({action:'clearLogs',stream:cur})}
+async function deleteRuleAsk(id){if(await confirmModal('Xoá quy tắc teencode','Xoá quy tắc này?','Xoá'))
+ act({action:'deleteRule',stream:cur,id})}
 function saveSession(){act({action:'saveSession',stream:cur,liveUrl:$('liveUrl').value,liveTitle:$('liveTitle').value,liveObjectId:$('liveObjectId').value})}
-function addPage(){act({action:'addPage',stream:cur,name:$('pname').value,url:$('purl').value,token:$('ptoken')?$('ptoken').value:'',personaKnowledge:$('pKnow').value,personaSpelling:$('pSpell').value,personaProfile:$('pProfile').value,personaNotes:$('pNotes').value})}
-async function saveBankSettings(){await act({action:'saveBankSettings',stream:cur,text:$('bank').value,bankRatio:+$('ratio').value,mode:$('mode').value,spacingMin:+$('spacingMin').value,spacingMax:+$('spacingMax').value,hourlyLimit:+$('hourly').value})}
+function addPage(){const payload={action:'addPage',stream:cur,name:$('pname').value,url:$('purl').value,token:$('ptoken')?$('ptoken').value:'',personaKnowledge:$('pKnow').value,personaSpelling:$('pSpell').value,personaProfile:$('pProfile').value,personaNotes:$('pNotes').value};
+ clearDirty(['pname','purl','ptoken','pProfile','pNotes']);act(payload)}
+async function saveBankSettings(){const payload={action:'saveBankSettings',stream:cur,text:$('bank').value,bankRatio:+$('ratio').value,mode:$('mode').value,spacingMin:+$('spacingMin').value,spacingMax:+$('spacingMax').value,hourlyLimit:+$('hourly').value};
+ clearDirty(['bank']);await act(payload)}
 async function saveRatio(){await act({action:'saveSettings',stream:cur,bankRatio:+$('ratio').value})}
 function saveAuto(){act({action:'saveAutoSettings',stream:cur,autoChunkSec:+$('chunkSec').value,autoSttEngine:$('stt').value,autoCommentsPerChunk:+$('perChunk').value,commentsPerTranscript:+$('perTr').value,lowercaseStart:$('lower').checked,autoApprove:$('autoApprove').checked})}
-let editSaveFn=null;
+function addManual(){const text=$('manual').value;clearDirty(['manual']);act({action:'addTranscript',stream:cur,text})}
+function addRule(){const payload={action:'saveRule',stream:cur,fromText:$('ruleFrom').value,toText:$('ruleTo').value};
+ clearDirty(['ruleFrom','ruleTo']);act(payload)}
+/* Modal sửa dùng chung */
 function closeEdit(){$('editModal').hidden=true;editSaveFn=null}
 function openEdit(o){$('editTitle').textContent=o.title;$('editSub').textContent=o.sub||'';
  $('editFields').innerHTML=o.fields;$('editErr').textContent='';$('editErr').className='';
@@ -658,9 +657,11 @@ $('editClose').addEventListener('click',closeEdit);
 $('editCancel').addEventListener('click',closeEdit);
 $('editSaveBtn').addEventListener('click',saveEdit);
 $('editModal').addEventListener('click',e=>{if(e.target===$('editModal'))closeEdit()});
-document.addEventListener('keydown',e=>{if($('editModal').hidden)return;
- if(e.key==='Escape')closeEdit();
- else if(e.key==='Enter'&&document.activeElement&&document.activeElement.tagName==='INPUT'&&document.activeElement.type==='text'){e.preventDefault();saveEdit()}});
+document.addEventListener('keydown',e=>{
+ if(e.key==='Escape'){if(!$('msgModal').hidden)closeMsg(false);
+  else if(!$('editModal').hidden)closeEdit();
+  else if(!$('cfgModal').hidden)closeCfg();return}
+ if(!$('editModal').hidden&&e.key==='Enter'&&document.activeElement&&document.activeElement.tagName==='INPUT'&&document.activeElement.type==='text'){e.preventDefault();saveEdit()}});
 function editTextModal(title,sub,text,onSave){openEdit({title,sub,focusId:'ef_text',
  fields:`<label for="ef_text">Nội dung comment</label><textarea id="ef_text" rows="4">${esc(text)}</textarea>`,
  onSave:async()=>{const t=$('ef_text').value.trim();if(!t)throw Error('Vui lòng nhập nội dung comment.');await onSave(t)}})}
@@ -684,23 +685,62 @@ function editRule(id){const r=(DATA[cur].rules||[]).find(x=>x.id===id);if(!r)ret
   const vars=[...new Set($('ef_to').value.split(/[,;/]/).map(x=>x.trim()).filter(Boolean))].slice(0,10);
   if(!f||!vars.length)throw Error('Vui lòng nhập đủ Từ gốc và ít nhất 1 cách viết thay.');
   DATA=await api({action:'saveRule',stream:cur,id,fromText:f,toText:vars[0],toVariants:vars,enabled:$('ef_en').checked});render()}})}
+/* Sửa Page/tài khoản + thay token (ô mật khẩu) */
+function editPage(id){const p=DATA[cur].pages.find(x=>x.id===id);if(!p)return;const isFb=cur==='fb';
+ openEdit({title:isFb?'Sửa Page':'Sửa tài khoản TikTok',
+ sub:isFb?'Token hiện tại: '+(p.hasToken?'••••'+p.tokenLast4:'chưa gắn')+'. Để trống ô token nếu giữ nguyên; nhập token mới để thay.':'Cập nhật thông tin và persona của tài khoản.',
+ focusId:'ef_pname',
+ fields:`<label for="ef_pname">Tên ${isFb?'Page':'tài khoản'}</label><input type="text" id="ef_pname" value="${esc(p.name)}">
+ <label for="ef_purl">Link ${isFb?'Page':'profile'}</label><input type="text" id="ef_purl" value="${esc(p.url||'')}" placeholder="https://…">
+ ${isFb?'<label for="ef_ptoken">Thay token EAA (ô mật khẩu, để trống = giữ token cũ)</label><input type="password" id="ef_ptoken" autocomplete="off" placeholder="Dán token mới vào đây">':''}
+ <label for="ef_pnote">Ghi chú</label><input type="text" id="ef_pnote" value="${esc(p.note||'')}">
+ <label>Persona</label><div class="row"><select id="ef_pKnow"><option value="low" ${p.personaKnowledge!=='medium'?'selected':''}>Hiểu biết thấp</option><option value="medium" ${p.personaKnowledge==='medium'?'selected':''}>Hiểu biết trung</option></select>
+ <select id="ef_pSpell"><option value="natural" ${p.personaSpelling!=='correct'?'selected':''}>Sai/thiếu dấu tự nhiên</option><option value="correct" ${p.personaSpelling==='correct'?'selected':''}>Đúng dấu</option></select></div>
+ <label for="ef_pProfile">Nghề / độ tuổi persona</label><input type="text" id="ef_pProfile" value="${esc(p.personaProfile||'')}">
+ <label for="ef_pNotes">Thói quen riêng</label><input type="text" id="ef_pNotes" value="${esc(p.personaNotes||'')}">
+ <label class="editcheck"><input type="checkbox" id="ef_pEnabled" ${p.enabled?'checked':''}> Mở (tham gia luân phiên gửi)</label>`,
+ onSave:async()=>{const name=$('ef_pname').value.trim();if(!name)throw Error('Vui lòng nhập tên.');
+  const token=isFb?$('ef_ptoken').value.trim():'';
+  const base={stream:cur,name,url:$('ef_purl').value.trim(),note:$('ef_pnote').value.trim(),
+   personaKnowledge:$('ef_pKnow').value,personaSpelling:$('ef_pSpell').value,
+   personaProfile:$('ef_pProfile').value.trim(),personaNotes:$('ef_pNotes').value.trim(),enabled:$('ef_pEnabled').checked};
+  const payload={action:'updatePage',id,...base};if(token)payload.token=token;
+  DATA=await api(payload);
+  if(token){let page=DATA[cur].pages.find(x=>x.id===id);
+   if(!page||page.tokenLast4!==token.slice(-4)){
+    /* Backend hiện tại chưa nhận token qua updatePage: tạo lại Page bằng token mới
+       (addPage tự kiểm tra token; token sai sẽ báo lỗi và Page cũ còn nguyên),
+       rồi xoá bản cũ và khôi phục trạng thái Mở/Tắt. */
+    DATA=await api({action:'addPage',...base,token});
+    const created=DATA[cur].pages[DATA[cur].pages.length-1];
+    DATA=await api({action:'deletePage',stream:cur,id});
+    selPages.delete(selKey(id));
+    if(created&&!base.enabled)DATA=await api({action:'updatePage',stream:cur,id:created.id,enabled:false});
+    page=created;toast('Đã thay token. Page được tạo lại với token mới nên số đã gửi tính lại từ đầu.')}
+   else{DATA=await api({action:'verifyPage',stream:cur,id});
+    const v=DATA[cur].pages.find(x=>x.id===id);
+    if(v&&v.verificationStatus==='token_invalid')toast('Đã lưu token nhưng kiểm tra chưa đạt: '+(v.tokenError||'token lỗi'));
+    else toast('Đã thay token và kiểm tra đạt.')}}
+  else toast('Đã lưu thay đổi.');
+  render()}})}
 async function previewNorm(){const j=await act({action:'previewNormalize',stream:cur,text:$('preview').value});if(j)$('previewOut').textContent=j.text}
-
-/* ===== Console MaxPage-style: nút -> modal/bảng ===== */
-let selPages=new Set(),consoleTab='page',consoleFilter='all',cfgSaveFn=null;
+/* Console màn Chạy tool: một bảng Page duy nhất + checkbox hàng loạt + tab hàng đợi/log */
 function renderConsole(st,isFb){
  const pages=st.pages.filter(p=>consoleFilter==='all'||(consoleFilter==='on'?p.enabled:!p.enabled));
- const selCount=st.pages.filter(p=>selPages.has(p.id)).length;
- const accRows=pages.map((p,i)=>`<tr><td class="sel"><input type="checkbox" ${selPages.has(p.id)?'checked':''} onchange="toggleSel('${p.id}',this.checked)" aria-label="Chọn ${esc(p.name)}"></td>
- <td class="num">${i+1}</td><td><b>${esc(p.name)}</b></td><td>${isFb?'Facebook':'TikTok'}</td>
- <td><span class="st ${p.enabled?'ok':'off'}">${p.enabled?'Mở':'Tắt'}</span></td>
+ const selCount=st.pages.filter(p=>selPages.has(selKey(p.id))).length;
+ const allSel=pages.length>0&&pages.every(p=>selPages.has(selKey(p.id)));
+ const accRows=pages.map((p,i)=>`<tr><td class="sel"><input type="checkbox" ${selPages.has(selKey(p.id))?'checked':''} onchange="toggleSel('${p.id}',this.checked)" aria-label="Chọn ${esc(p.name)}"></td>
+ <td class="num">${i+1}</td><td><b>${esc(p.name)}</b>${p.note?'<br><span class="muted">'+esc(p.note)+'</span>':''}</td><td>${isFb?'Facebook':'TikTok'}</td>
+ <td>${pageStatusBadge(p)}</td>
  <td>${p.hasToken?'••••'+esc(p.tokenLast4):'<span class="st wait">Chưa gắn token</span>'}</td>
+ <td>${esc(p.graphId||'—')}</td>
+ <td>${p.personaKnowledge==='medium'?'hiểu biết trung':'hiểu biết thấp'} · ${p.personaSpelling==='correct'?'đúng dấu':'sai/thiếu dấu'}</td>
  <td>${esc(p.verificationStatus||'—')}</td><td class="num">${p.sentCount||0}</td>
- <td class="act"><button class="alt sm" onclick="act({action:'togglePage',stream:cur,id:'${p.id}'})">Bật/tắt</button>${isFb?`<button class="alt sm" onclick="act({action:'verifyPage',stream:cur,id:'${p.id}'})">Kiểm tra</button>`:''}</td></tr>`).join('');
+ <td class="act">${pageActButtons(p,isFb)}</td></tr>`).join('');
  const qPend=st.queue.filter(q=>q.status==='pending'),qSent=st.queue.filter(q=>q.status==='sent');
- const tabRows=consoleTab==='page'
-  ? st.pages.map((p,i)=>`<tr><td class="sel"><input type="checkbox" ${selPages.has(p.id)?'checked':''} onchange="toggleSel('${p.id}',this.checked)"></td><td class="num">${i+1}</td><td><b>${esc(p.name)}</b></td><td>${esc(p.graphId||'—')}</td><td>${p.personaKnowledge==='medium'?'hiểu biết trung':'hiểu biết thấp'} · ${p.personaSpelling==='correct'?'đúng dấu':'sai/thiếu dấu'}</td><td class="num">${p.sentCount||0}</td><td><span class="st ${p.enabled?'ok':'off'}">${p.enabled?'đang bật':'tắt'}</span></td></tr>`).join('')
-  : st.queue.slice(-30).reverse().map(q=>`<tr><td class="sel"></td><td><b>${esc(q.pageName||'chưa gán')}</b></td><td><span class="st src">${q.source==='bank'?'Kho':'Theo host'}</span></td><td><span class="st ${q.status==='sent'?'ok':q.status==='pending'?'wait':'off'}">${q.status}</span></td><td>${esc(q.text)}</td><td>${esc(q.externalId||'—')}</td></tr>`).join('');
+ const tabRows=consoleTab==='queue'
+  ? st.queue.slice(-30).reverse().map(q=>`<tr><td><b>${esc(q.pageName||'chưa gán')}</b></td><td><span class="st src">${q.source==='bank'?'Kho':'Theo host'}</span></td><td><span class="st ${q.status==='sent'?'ok':q.status==='pending'?'wait':'off'}">${q.status}</span></td><td class="num">${q.scheduledAt?new Date(q.scheduledAt).toLocaleTimeString('vi-VN'):''}</td><td>${esc(q.text)}${q.error?'<br><span class="log-error">'+esc(q.error)+'</span>':''}</td><td>${esc(q.externalId||'—')}</td></tr>`).join('')
+  : st.logs.slice(0,40).map(l=>`<tr><td class="num">${new Date(l.at).toLocaleTimeString('vi-VN')}</td><td><span class="st ${l.level==='error'?'err':l.level==='ok'?'ok':l.level==='warn'?'wait':'off'}">${esc(l.level||'info')}</span></td><td class="log-${esc(l.level||'info')}">${esc(l.message)}</td></tr>`).join('');
  $('consoleMax').innerHTML=`
  <div class="toolbar">
   <button class="tbtn" onclick="openCfg('general')">⚙ Cấu hình chung</button>
@@ -714,30 +754,42 @@ function renderConsole(st,isFb){
  <div class="card consolecard">
   <div class="actionbar">
    <button onclick="openCfg('addPage')">＋ Thêm ${isFb?'Page':'tài khoản'}</button>
-   <label style="margin:0">Thư mục <select onchange="consoleFilter=this.value;render()"><option value="all" ${consoleFilter==='all'?'selected':''}>Tất cả</option><option value="on" ${consoleFilter==='on'?'selected':''}>Đang bật</option><option value="off" ${consoleFilter==='off'?'selected':''}>Đang tắt</option></select></label>
+   <label style="margin:0">Thư mục <select onchange="consoleFilter=this.value;render()"><option value="all" ${consoleFilter==='all'?'selected':''}>Tất cả</option><option value="on" ${consoleFilter==='on'?'selected':''}>Đang Mở</option><option value="off" ${consoleFilter==='off'?'selected':''}>Đang tắt</option></select></label>
    <button class="ghost" onclick="load()">↻ Làm mới</button>
-   <button class="ghost" onclick="openCfg('general')">Cấu hình hiển thị</button>
-   <span class="muted">Đã chọn: <b>${selCount}</b> / Tổng: ${st.pages.length} · Kho cố định: ${st.bank.length} câu · Tỉ lệ kho ${st.bankRatio}%</span>
+   <span class="muted">Kho cố định: ${st.bank.length} câu · Tỉ lệ kho ${st.bankRatio}%</span>
   </div>
+  <div class="bulkbar"><span>Đã chọn <b id="pageSelCount">${selCount}</b> / ${st.pages.length} ${isFb?'Page':'tài khoản'}</span>
+   <button class="alt sm" data-pagebulk ${selCount?'':'disabled'} onclick="bulkPages(true)">Bật đã chọn</button>
+   <button class="ghost sm" data-pagebulk ${selCount?'':'disabled'} onclick="bulkPages(false)">Tắt đã chọn</button>
+   <button class="red sm" data-pagebulk ${selCount?'':'disabled'} onclick="bulkPagesDelete()">Xoá đã chọn</button></div>
   <div class="tblcap">Danh sách ${isFb?'Page':'tài khoản'} luân phiên <span class="count">${pages.length}</span></div>
-  ${tbl([['Chọn','sel'],['STT','num'],['Tên Page/tài khoản'],['Nền tảng'],['Trạng thái'],['Token (che)'],['Kiểm tra'],['Đã gửi','num'],['Thao tác']],accRows,'Chưa có Page/tài khoản — bấm Thêm để nạp.')}
+  ${tbl([['<input type="checkbox" '+(allSel?'checked':'')+' onchange="toggleSelAll(this.checked)" aria-label="Chọn tất cả">','sel'],['STT','num'],['Tên Page/tài khoản'],['Nền tảng'],['Trạng thái'],['Token (che)'],['Graph ID'],['Persona'],['Kiểm tra'],['Đã gửi','num'],['Thao tác']],accRows,'Chưa có Page/tài khoản — bấm Thêm để nạp.')}
   <div class="tabs">
-   <button class="${consoleTab==='page'?'on':''}" onclick="consoleTab='page';render()">Quản lý page</button>
-   <button class="${consoleTab==='queue'?'on':''}" onclick="consoleTab='queue';render()">Hàng đợi / nhật ký gửi</button>
+   <button class="${consoleTab==='queue'?'on':''}" onclick="consoleTab='queue';render()">Hàng đợi gửi</button>
+   <button class="${consoleTab==='log'?'on':''}" onclick="consoleTab='log';render()">Nhật ký vận hành</button>
   </div>
-  <div class="actionbar" style="margin-top:12px">
-   <button onclick="act({action:'setRun',state:'running',stream:cur})">▶ Chạy tương tác</button>
-   <button class="alt" onclick="act({action:'setRun',state:'paused',stream:cur})">■ Tạm dừng</button>
-   <button class="ghost" onclick="openCfg('script')">Danh mục kịch bản / kho</button>
-   <button class="red" onclick="act({action:'setRun',state:'stopped',stream:cur})">DỪNG KHẨN CẤP</button>
-  </div>
-  ${consoleTab==='page'
-    ? tbl([['Chọn','sel'],['STT','num'],['Tên page'],['Graph ID'],['Persona'],['Đã gửi','num'],['Trạng thái']],tabRows,'Chưa có page.')
-    : tbl([['','sel'],['Page'],['Nguồn'],['Trạng thái'],['Comment'],['ID']],tabRows,'Hàng đợi trống.')}
+  ${consoleTab==='queue'
+    ? tbl([['Page'],['Nguồn'],['Trạng thái'],['Hẹn gửi','num'],['Comment'],['ID']],tabRows,'Hàng đợi trống.')
+    : tbl([['Giờ','num'],['Mức'],['Nội dung']],tabRows,'Chưa có log.')}
   <div class="statusbar"><span>Trạng thái: <b>${esc(st.runState)}</b></span><span>Chế độ: <b>${esc(st.mode)}</b></span><span>Chờ gửi: <b>${qPend.length}</b></span><span>Đã gửi: <b>${qSent.length}</b></span><span>Giới hạn: <b>${st.hourlyLimit}/giờ</b></span><span>Giãn: <b>${st.spacingMin}–${st.spacingMax}s</b></span></div>
  </div>`;
 }
-function toggleSel(id,on){on?selPages.add(id):selPages.delete(id);render()}
+function toggleSel(id,on){on?selPages.add(selKey(id)):selPages.delete(selKey(id));
+ syncBulkUi('pageSelCount','data-pagebulk',DATA[cur].pages.filter(p=>selPages.has(selKey(p.id))).length)}
+function toggleSelAll(on){const st=DATA[cur];
+ const pages=st.pages.filter(p=>consoleFilter==='all'||(consoleFilter==='on'?p.enabled:!p.enabled));
+ for(const p of pages)on?selPages.add(selKey(p.id)):selPages.delete(selKey(p.id));render()}
+async function bulkPages(enabled){const ids=DATA[cur].pages.filter(p=>selPages.has(selKey(p.id))).map(p=>p.id);
+ if(!ids.length)return;try{for(const id of ids)DATA=await api({action:'updatePage',stream:cur,id,enabled});
+  toast((enabled?'Đã bật (Mở) ':'Đã tắt ')+ids.length+' Page/tài khoản.');render()}
+ catch(e){infoModal('Có lỗi xảy ra',e.message);render()}}
+async function bulkPagesDelete(){const ids=DATA[cur].pages.filter(p=>selPages.has(selKey(p.id))).map(p=>p.id);
+ if(!ids.length)return;
+ if(!await confirmModal('Xoá Page/tài khoản đã chọn','Xoá '+ids.length+' mục khỏi danh sách luân phiên? Không khôi phục được.','Xoá'))return;
+ try{for(const id of ids){DATA=await api({action:'deletePage',stream:cur,id});selPages.delete(selKey(id))}
+  toast('Đã xoá '+ids.length+' Page/tài khoản.');render()}
+ catch(e){infoModal('Có lỗi xảy ra',e.message);render()}}
+/* Modal cấu hình kiểu MaxPage */
 function closeCfg(){$('cfgModal').hidden=true;cfgSaveFn=null}
 function openCfg(kind){const st=DATA[cur],isFb=cur==='fb';let title='',sub='',body='',save=null,saveLabel='Lưu';
  if(kind==='general'){title='Cấu hình chung';sub='Luồng chạy, giãn cách, giới hạn và worker nghe host.';
@@ -762,7 +814,7 @@ function openCfg(kind){const st=DATA[cur],isFb=cur==='fb';let title='',sub='',bo
   <div class="cfgbox"><h4>Persona mặc định khi thêm Page</h4>
    <label>Mức hiểu biết</label><select id="cfgKnow" style="width:100%"><option value="low">Hiểu biết thấp</option><option value="medium">Hiểu biết trung</option></select>
    <label>Cách gõ</label><select id="cfgSpell" style="width:100%"><option value="natural">Sai/thiếu dấu tự nhiên</option><option value="correct">Đúng dấu</option></select>
-   <p class="muted">Persona từng Page sửa ở Bước 1.2. Người xem hiểu biết thấp: cấm thuật ngữ hoá học, hỏi đời thường.</p></div>
+   <p class="muted">Persona từng Page sửa ở nút Sửa trên bảng Page, hoặc Bước 1.2. Người xem hiểu biết thấp: cấm thuật ngữ hoá học, hỏi đời thường.</p></div>
   <div class="cfgbox"><h4>Chuẩn comment cố định</h4>
    <p class="muted" style="margin:0">Mọi comment kết thúc bằng dấu <b>.</b> Một comment chỉ dùng <b>1 kiểu teencode</b> nhất quán (vd không → ko/k/kh chọn 1 kiểu cho cả câu), không trộn kiểu.</p>
    <label>Xem trước chuẩn hoá</label><div class="row"><input id="cfgPreview" placeholder="Vd: Chị ơi em không được?"><button class="alt" onclick="cfgPreviewNorm()">Xem trước</button></div>
@@ -780,12 +832,12 @@ function openCfg(kind){const st=DATA[cur],isFb=cur==='fb';let title='',sub='',bo
    <label>Tỉ lệ kho <span id="cfgRatioVal">${st.bankRatio}</span>% / theo host <span id="cfgRatioHost">${100-st.bankRatio}</span>%</label>
    <input id="cfgRatio" type="range" min="0" max="100" value="${st.bankRatio}" style="width:100%" oninput="cfgRatioVal.textContent=this.value;cfgRatioHost.textContent=100-this.value">
    <p class="muted">Kho: <b>${st.bank.length} câu</b> (${st.bank.filter(b=>!b.used&&b.enabled!==false).length} chưa dùng · ${st.bank.filter(b=>b.used).length} đã dùng). Câu đã dùng không lặp; hết kho tự chạy 100% theo host.</p>
-   <button class="ghost" onclick="act({action:'resetBank',stream:cur})">Reset kho đã dùng (dùng lại từ đầu)</button></div>
+   <button class="ghost" onclick="resetBankAsk()">Reset kho đã dùng (dùng lại từ đầu)</button></div>
   <div class="cfgbox full"><h4>Nội dung kho comment cố định — thêm câu mới (mỗi dòng 1 câu, trùng tự bỏ qua)</h4>
    <textarea id="cfgBank" rows="8" style="width:100%" placeholder="Dán thêm câu mới vào kho cố định…"></textarea></div></div>`;
   save=async()=>{await api({action:'saveSession',stream:cur,liveUrl:$('cfgLiveUrl').value,liveTitle:$('cfgLiveTitle').value,liveObjectId:$('cfgLiveId').value});
    DATA=await api({action:'saveBankSettings',stream:cur,text:$('cfgBank').value,bankRatio:+$('cfgRatio').value,mode:st.mode,spacingMin:st.spacingMin,spacingMax:st.spacingMax,hourlyLimit:st.hourlyLimit});render()};}
- else if(kind==='addPage'){title=isFb?'Thêm Page':'Thêm tài khoản TikTok';sub=isFb?'Token dán thẳng vào ô này, lưu xong chỉ hiện dạng che.':'Tài khoản TikTok chạy dry-run.';
+ else if(kind==='addPage'){title=isFb?'Thêm Page':'Thêm tài khoản TikTok';sub=isFb?'Token dán thẳng vào ô mật khẩu này, lưu xong chỉ hiện dạng che.':'Tài khoản TikTok chạy dry-run.';
   body=`<div class="cfggrid"><div class="cfgbox full">
    <label>Tên ${isFb?'Page':'tài khoản'}</label><input id="cfgPName" style="width:100%" placeholder="Tên hiển thị">
    <label>Link ${isFb?'Page':'profile'}</label><input id="cfgPUrl" style="width:100%" placeholder="https://…">
@@ -804,7 +856,7 @@ function openCfg(kind){const st=DATA[cur],isFb=cur==='fb';let title='',sub='',bo
   <div class="cfgbox"><h4>Nhật ký & dữ liệu</h4><div class="row" style="flex-direction:column">
    <button class="alt" onclick="load()">↻ Làm mới trạng thái</button>
    <button class="ghost" onclick="closeCfg();go(5)">Mở log vận hành (Bước 5)</button>
-   <button class="red" onclick="if(confirm('Xoá toàn bộ log?'))act({action:'clearLogs',stream:cur})">Xoá log</button></div></div></div>`;
+   <button class="red" onclick="clearLogsAsk()">Xoá log</button></div></div></div>`;
   saveLabel='Đóng';save=async()=>{};}
  $('cfgTitle').textContent=title;$('cfgSub').textContent=sub;$('cfgBody').innerHTML=body;
  $('cfgSave').textContent=saveLabel;cfgSaveFn=save;$('cfgModal').hidden=false;
@@ -815,8 +867,20 @@ $('cfgClose').addEventListener('click',closeCfg);
 $('cfgCancel').addEventListener('click',closeCfg);
 $('cfgModal').addEventListener('click',e=>{if(e.target===$('cfgModal'))closeCfg()});
 $('cfgSave').addEventListener('click',async()=>{if(!cfgSaveFn)return closeCfg();const b=$('cfgSave');b.disabled=true;
- try{await cfgSaveFn();closeCfg()}catch(e){alert(e.message)}finally{b.disabled=false}});
-document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!$('cfgModal').hidden)closeCfg()});
-
-load().catch(()=>{});setInterval(()=>{if(DATA&&$('editModal').hidden&&$('cfgModal').hidden&&!document.activeElement.matches('input,textarea,select'))load().catch(()=>{})},15000);
+ try{await cfgSaveFn();closeCfg()}catch(e){infoModal('Có lỗi xảy ra',e.message)}finally{b.disabled=false}});
+/* Tự gửi comment tới giờ khi đang chạy + làm mới nhẹ, không phá chữ đang gõ */
+let dispatchBusy=false;
+async function dispatchDueAuto(){if(!DATA||dispatchBusy)return;
+ const dueStreams=['fb','tiktok'].filter(s=>DATA[s].runState==='running'&&DATA[s].queue.some(q=>q.status==='pending'&&(q.scheduledAt||0)<=Date.now()));
+ if(!dueStreams.length)return;dispatchBusy=true;
+ try{for(const s of dueStreams){const j=await api({action:'dispatchDue',stream:s});if(j.fb)DATA=j}
+  render({soft:true})}
+ catch(e){/* lỗi mạng tạm thời: lượt sau tự thử lại, không bật modal chen ngang */}
+ finally{dispatchBusy=false}}
+load().catch(()=>{});
+setInterval(()=>{if(DATA)load(true).catch(()=>{})},12000);
+setInterval(dispatchDueAuto,5000);
+setInterval(()=>{if(!DATA)return;const nx=nextPending(DATA[cur]);
+ if(nx&&$('dashCd'))$('dashCd').textContent=fmtCountdown((nx.scheduledAt||0)-Date.now());
+ if(nx&&(nx.scheduledAt||0)<=Date.now())dispatchDueAuto()},1000);
 </script></body></html>

@@ -1,123 +1,846 @@
-import {put,get} from '@vercel/blob';
 import crypto from 'crypto';
-export const maxDuration=60;
-const FILE='state-auto-cmt.json';
-const ACCOUNTS={};if(process.env.ADMIN_EMAIL)ACCOUNTS[process.env.ADMIN_EMAIL.toLowerCase()]='admin';if(process.env.USER2_EMAIL)ACCOUNTS[process.env.USER2_EMAIL.toLowerCase()]='user';
-const id=()=>crypto.randomUUID();
-const now=()=>Date.now();
-async function load(){try{const r=await get(FILE,{access:'private',useCache:false});if(!r)throw 0;return JSON.parse(await new Response(r.stream).text())}catch(e){if(!e||/not.?found|404/i.test(String(e.message||e)))return{users:{},data:{}};throw e}}
-async function save(s){await put(FILE,JSON.stringify(s),{access:'private',addRandomSuffix:false,allowOverwrite:true,contentType:'application/json',cacheControlMaxAge:0})}
-const hash=p=>crypto.createHash('sha256').update(p+process.env.AUTH_SECRET).digest('hex');
-const sign=e=>crypto.createHmac('sha256',process.env.AUTH_SECRET).update(e).digest('hex');
-function auth(req){const m=(req.headers.cookie||'').match(/session=([^;]+)/);if(!m)return null;const[e,sig]=decodeURIComponent(m[1]).split('|');return e&&ACCOUNTS[e]&&sig===sign(e)?e:null}
-function streamDef(platform){return{platform,liveUrl:'',liveObjectId:'',liveTitle:'',runState:'stopped',mode:'dry_run',bankRatio:50,bank:[],bankUpdatedAt:0,pages:[],queue:[],transcripts:[],logs:[],spacingMin:45,spacingMax:90,hourlyLimit:30,lastPageIdx:-1,hostCount:0,bankCount:0,autoApprove:true,autoChunkSec:20,autoSttEngine:'phowhisper',autoCommentsPerChunk:1,commentsPerTranscript:3,lowercaseStart:true,speed:1,rules:[['chị',['cj','c']],['anh',['a']],['em',['e']],['không',['ko','k','kh']],['mình',['mk']],['được',['đc']],['với',['vs']],['luôn',['lun']]].map((r,i)=>({id:'r'+i,fromText:r[0],toText:r[1][0],toVariants:r[1],enabled:true}))}}
-function parseVariants(v){const raw=Array.isArray(v)?v.flatMap(x=>String(x).split(/[,;/\n]/)):String(v||'').split(/[,;/\n]/);
- return[...new Set(raw.map(x=>x.trim()).filter(Boolean))].slice(0,10)}
-function ruleVariants(r){const v=parseVariants(r?.toVariants?.length?r.toVariants:r?.toText);return v.length?v:[String(r?.toText||'')].filter(Boolean)}
-function ws(s,email){s.data[email]||={};const w=s.data[email];w.fb||=streamDef('facebook');w.tiktok||=streamDef('tiktok');
- for(const st of[w.fb,w.tiktok]){const d=streamDef(st.platform);for(const k of Object.keys(d))if(st[k]===undefined)st[k]=d[k];
-  for(const r of st.rules||[]){r.toVariants=ruleVariants(r);
-   if(r.fromText==='không'&&r.toVariants.join('/')==='ko')r.toVariants=['ko','k','kh'];
-   if(r.fromText==='chị'&&r.toVariants.join('/')==='cj')r.toVariants=['cj','c'];
-   r.toText=r.toVariants[0]||''}
-  st.bank=(st.bank||[]).filter(b=>b&&b.text).map(b=>({id:b.id||id(),text:String(b.text),enabled:b.enabled!==false,used:!!b.used,createdAt:b.createdAt||0,updatedAt:b.updatedAt||b.createdAt||0,usedAt:b.usedAt||0}));
-  for(const pg of st.pages){pg.personaKnowledge??='low';pg.personaSpelling??='natural';pg.personaProfile??='';pg.personaNotes??='';pg.note??='';pg.sentCount??=st.queue.filter(q=>q.pageId===pg.id&&q.status==='sent').length;pg.verificationStatus??=(pg.token?'verified':'awaiting_token');pg.tokenError??=''}}return w}
-function pubStream(st){return{...st,pages:st.pages.map(p=>({...p,token:undefined,tokenLast4:p.token?p.token.slice(-4):'',hasToken:!!p.token}))}}
-function log(st,level,message){st.logs.unshift({id:id(),at:now(),level,message});st.logs=st.logs.slice(0,200)}
-const TEEN=[[/chị/gi,['cj','c']],[/anh/gi,['a']],[/em/gi,['e']],[/không/gi,['ko','k','kh']],[/được/gi,['đc']],[/với/gi,['vs']],[/luôn/gi,['lun']],[/mình/gi,['mk']],[/bao nhiêu/gi,['bn']],[/hôm nay/gi,['hnay']]];
-function normalize(t,st){let s=String(t||'').trim().replace(/\?+$/,'');
- const rules=st?.rules?.length?st.rules.filter(r=>r.enabled&&r.fromText&&ruleVariants(r).length)
-  .sort((a,b)=>b.fromText.length-a.fromText.length)
-  .map(r=>[new RegExp(r.fromText.replace(/[.*+?^${}()|[\]\\]/g,'\\$&'),'gi'),ruleVariants(r)]):TEEN;
- const active=rules.filter(([r])=>{r.lastIndex=0;return r.test(s)});
- const maxVars=Math.max(1,...active.map(([,v])=>v.length));
- const style=Math.floor(Math.random()*maxVars); // 1 comment = 1 kiểu teencode nhất quán, không trộn kiểu
- for(const[r,vars]of rules)s=s.replace(r,()=>vars[Math.min(style,vars.length-1)]);s=s.replace(/collagen|elastin|HA phân tử (nhỏ|lớn)/gi,'cái này');if(s&&st?.lowercaseStart!==false)s=s[0].toLowerCase()+s.slice(1);if(!s.endsWith('.'))s+='.';return s}
-function hostComments(text){const t=text.toLowerCase();const out=[];
- if(/giá|ưu đãi|giảm/.test(t))out.push('cj ơi giá này còn giảm nữa k ạ','ưu đãi hnay còn bao tiền vậy cj');
- if(/khô|cấp ẩm/.test(t))out.push('da e khô bong nhẹ bôi có châm chích ko ạ','bôi mỗi lần ít thui hay nhiều mới đỡ khô ạ');
- if(/nhạy cảm|đỏ|rát/.test(t))out.push('da e hay đỏ dùng có xót ko c');
- if(/chốt|đăng kí|đăng ký/.test(t))out.push('e chốt một cái r cj kiểm tra giúp e');
- out.push('cái này dùng mấy hôm thì thấy đỡ vậy cj','e mới dùng lần đầu có khó ko cj','cj tư vấn giúp e với ạ');
- return[...new Set(out)]}
-function genQueue(st,text,source){const made=[];const pages=st.pages.filter(p=>p.enabled&&(st.platform==='tiktok'||p.token));
- for(const raw of hostComments(text).slice(0,st.commentsPerTranscript||3)){const useBank=st.bank.length&&((st.bankCount+1)/(st.bankCount+st.hostCount+1))*100<=st.bankRatio;
-  let txt,src;if(useBank){const avail=st.bank.filter(b=>b.enabled&&!b.used);if(avail.length){const b=avail[Math.floor(Math.random()*avail.length)];b.used=true;b.usedAt=now();b.updatedAt=now();st.bankUpdatedAt=now();txt=normalize(b.text,st);src='bank';st.bankCount++} }
-  if(!txt){txt=normalize(raw,st);src='host';st.hostCount++}
-  st.lastPageIdx=pages.length?(st.lastPageIdx+1)%pages.length:-1;const page=pages[st.lastPageIdx];
-  const gap=st.spacingMin+Math.floor(Math.random()*(st.spacingMax-st.spacingMin+1));
-  const item={id:id(),text:txt,source:src,pageId:page?.id||null,pageName:page?.name||'',status:'pending',createdAt:now(),scheduledAt:now()+gap*1000,gapSec:gap,transcript:text,externalId:'',error:''};
-  st.queue.push(item);made.push(item)}
- log(st,'ok',`Transcript (${source}) → ${made.length} comment: `+made.map(m=>m.text).join(' '));return made}
-async function dispatch(st,item){if(item.status!=='pending')return{duplicate:true};
- const sentHour=st.queue.filter(q=>q.status==='sent'&&q.sentAt>now()-3600e3).length;
- if(sentHour>=st.hourlyLimit){item.error='Đạt giới hạn/giờ';return{postponed:true}}
- item.status='dispatching';
- try{
-  if(st.mode==='eaa_live'&&st.platform==='facebook'){const page=st.pages.find(p=>p.id===item.pageId);if(!page?.token)throw Error('Chưa có Page/token');
-   const r=await fetch(`https://graph.facebook.com/v21.0/${st.liveObjectId}/comments`,{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({message:item.text,access_token:page.token})});
-   const j=await r.json();if(!r.ok||j.error)throw Error(j.error?.message||'Graph API lỗi');item.externalId=j.id||''}
-  else if(st.mode==='eaa_live'&&st.platform==='tiktok'){throw Error('TikTok gửi thật qua worker trình duyệt, web giữ hàng đợi chờ worker')}
-  item.status='sent';item.sentAt=now();const pg2=st.pages.find(p=>p.id===item.pageId);if(pg2){pg2.sentCount=(pg2.sentCount||0)+1;pg2.lastUsedAt=now()}log(st,'ok',`${st.mode==='eaa_live'?'THẬT':'DRY-RUN'} · ${item.pageName||st.platform}: “${item.text}” ${item.externalId?'· '+item.externalId:''}`);return{ok:true}}
- catch(e){item.status='pending';item.error=String(e.message||e);log(st,'error','Gửi lỗi: '+item.error);return{error:item.error}}}
-export default async function handler(req,res){
- const send=(code,obj,headers={})=>{res.writeHead(code,{'Content-Type':'application/json',...headers});res.end(JSON.stringify(obj))};
- try{const s=await load();s.users||={};s.data||={};
-  if(req.method==='GET'){const email=auth(req);if(!email)return send(200,{authed:false});
-   const w=ws(s,email);return send(200,{authed:true,email,role:ACCOUNTS[email],fb:pubStream(w.fb),tiktok:pubStream(w.tiktok)})}
-  let body='';for await(const c of req)body+=c;const b=body?JSON.parse(body):{};
-  if(b.action==='login'){const email=String(b.email||'').toLowerCase().trim();if(!ACCOUNTS[email])return send(403,{error:'Email chưa được cấp tài khoản'});
-   if(!s.users[email]?.hash){if(!b.password||b.password.length<6)return send(400,{error:'Lần đầu: tự đặt mật khẩu từ 6 ký tự'});
-    s.users[email]={hash:hash(b.password),createdAt:now()};ws(s,email);await save(s)}
-   else if(s.users[email].hash!==hash(b.password||''))return send(403,{error:'Sai mật khẩu'});
-   return send(200,{ok:true,email},{'Set-Cookie':`session=${encodeURIComponent(email+'|'+sign(email))}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=2592000`})}
-  if(b.action==='workerTranscript'){if(!process.env.WORKER_KEY||b.key!==process.env.WORKER_KEY)return send(403,{error:'worker key sai'});
-   const email=String(b.email||'').toLowerCase();if(!ACCOUNTS[email])return send(403,{error:'email sai'});const st=ws(s,email)[b.stream==='tiktok'?'tiktok':'fb'];
-   st.transcripts.unshift({id:id(),text:b.text,at:now(),source:'auto-stt'});const made=genQueue(st,b.text,'auto-stt');
-   let dispatched=[];if(st.runState==='running')for(const it of made)if(it.scheduledAt<=now())dispatched.push(await dispatch(st,it));
-   await save(s);return send(200,{ok:true,made:made.map(m=>m.text),dispatched})}
-  const email=auth(req);if(!email)return send(401,{error:'Chưa đăng nhập'});const w=ws(s,email);const st=w[b.stream==='tiktok'?'tiktok':'fb'];
-  if(b.action==='logout')return send(200,{ok:true},{'Set-Cookie':'session=; Path=/; HttpOnly; Secure; Max-Age=0'});
-  if(b.action==='saveSession'){st.liveUrl=b.liveUrl||'';st.liveTitle=b.liveTitle||'';st.liveObjectId=b.liveObjectId||((b.liveUrl||'').match(/videos\/(\d+)/)||[])[1]||'';log(st,'info','Lưu phiên live '+st.liveUrl)}
-  else if(b.action==='saveSettings'||b.action==='saveBankSettings'){let added=0;
-   if(b.action==='saveBankSettings'){const lines=String(b.text||'').split('\n').map(x=>x.trim()).filter(Boolean);
-    for(const t of lines)if(!st.bank.some(x=>x.text===t)){st.bank.push({id:id(),text:t,enabled:true,used:false,createdAt:now(),updatedAt:now(),usedAt:0});added++}}
-   st.bankRatio=Math.max(0,Math.min(100,b.bankRatio===undefined?st.bankRatio:+b.bankRatio||0));st.spacingMin=+b.spacingMin||st.spacingMin||45;st.spacingMax=+b.spacingMax||st.spacingMax||90;st.hourlyLimit=+b.hourlyLimit||st.hourlyLimit||30;if(b.mode)st.mode=b.mode==='eaa_live'?'eaa_live':'dry_run';
-   st.bankUpdatedAt=now();log(st,'ok',`Lưu kho cố định: +${added} câu mới, tổng ${st.bank.length} câu, tỉ lệ kho ${st.bankRatio}%`)}
-  else if(b.action==='addPage'){const page={id:id(),name:b.name||'',url:b.url||'',graphId:b.graphId||'',token:b.token||'',enabled:true,persona:b.persona||'',personaKnowledge:b.personaKnowledge||'low',personaSpelling:b.personaSpelling||'natural',personaProfile:b.personaProfile||'',personaNotes:b.personaNotes||'',note:b.note||'',sentCount:0,verificationStatus:b.token?'verified':'awaiting_token',tokenError:''};
-   if(st.platform==='facebook'&&page.token){const r=await fetch('https://graph.facebook.com/v21.0/me?fields=id,name&access_token='+encodeURIComponent(page.token));const j=await r.json();
-    if(!r.ok||j.error)return send(400,{error:'Token không đạt: '+(j.error?.message||r.status)});page.graphId=j.id;page.name=j.name;page.verifiedAt=now()}
-   st.pages.push(page);log(st,'ok','Thêm '+(st.platform==='facebook'?'Page ':'tài khoản ')+page.name)}
-  else if(b.action==='togglePage'){const p=st.pages.find(x=>x.id===b.id);if(p)p.enabled=!p.enabled}
-  else if(b.action==='deletePage'){st.pages=st.pages.filter(x=>x.id!==b.id)}
-  else if(b.action==='saveBank'){const lines=String(b.text||'').split('\n').map(x=>x.trim()).filter(Boolean);let added=0;
-   for(const t of lines)if(!st.bank.some(x=>x.text===t)){st.bank.push({id:id(),text:t,enabled:true,used:false,createdAt:now(),updatedAt:now(),usedAt:0});added++}
-   st.bankUpdatedAt=now();log(st,'ok',`Lưu kho cố định: +${added} câu mới, tổng ${st.bank.length} câu`)}
-  else if(b.action==='resetBank'){st.bank.forEach(x=>{x.used=false;x.usedAt=0;x.updatedAt=now()});st.bankUpdatedAt=now();log(st,'info','Reset trạng thái đã dùng của kho cố định')}
-  else if(b.action==='addTranscript'){st.transcripts.unshift({id:id(),text:b.text,at:now(),source:'paste'});genQueue(st,b.text,'paste')}
-  else if(b.action==='setRun'){st.runState=b.state;log(st,'warn','Trạng thái chạy: '+b.state);
-   if(b.state==='running'){for(const it of st.queue.filter(q=>q.status==='pending'&&q.scheduledAt<=now()))await dispatch(st,it)}}
-  else if(b.action==='dispatchDue'){for(const it of st.queue.filter(q=>q.status==='pending'&&q.scheduledAt<=now()))await dispatch(st,it)}
-  else if(b.action==='dispatchOne'){const it=st.queue.find(q=>q.id===b.id);if(it)await dispatch(st,it)}
-  else if(b.action==='deleteQueue'){st.queue=st.queue.filter(q=>q.id!==b.id)}
-  else if(b.action==='clearDone'){st.queue=st.queue.filter(q=>q.status==='pending')}
-  else if(b.action==='updatePage'){const p=st.pages.find(x=>x.id===b.id);if(p)Object.assign(p,{name:b.name??p.name,url:b.url??p.url,note:b.note??p.note,personaKnowledge:b.personaKnowledge??p.personaKnowledge,personaSpelling:b.personaSpelling??p.personaSpelling,personaProfile:b.personaProfile??p.personaProfile,personaNotes:b.personaNotes??p.personaNotes,enabled:b.enabled??p.enabled})}
-  else if(b.action==='verifyPage'){const p=st.pages.find(x=>x.id===b.id);if(!p?.token)return send(400,{error:'Page chưa có token'});
-   const r=await fetch('https://graph.facebook.com/v21.0/me?fields=id,name&access_token='+encodeURIComponent(p.token));const j=await r.json();
-   if(!r.ok||j.error){p.verificationStatus='token_invalid';p.tokenError=j.error?.message||'Token lỗi';log(st,'error','Token '+p.name+' lỗi: '+p.tokenError)}
-   else{p.verificationStatus='verified';p.tokenError='';p.graphId=j.id;p.verifiedAt=now();log(st,'ok','Token '+p.name+' kiểm tra đạt (Graph ID '+j.id+')')}}
-  else if(b.action==='removeToken'){const p=st.pages.find(x=>x.id===b.id);if(p){p.token='';p.verificationStatus='awaiting_token'}}
-  else if(b.action==='saveAutoSettings'){st.autoChunkSec=Math.max(15,Math.min(30,+b.autoChunkSec||20));st.autoSttEngine=b.autoSttEngine==='faster-whisper'?'faster-whisper':'phowhisper';st.autoCommentsPerChunk=Math.max(1,+b.autoCommentsPerChunk||1);st.commentsPerTranscript=Math.max(1,+b.commentsPerTranscript||3);st.lowercaseStart=!!b.lowercaseStart;st.speed=+b.speed||1;st.autoApprove=b.autoApprove!==false;log(st,'info','Lưu cấu hình tự động hoá worker')}
-  else if(b.action==='saveRule'){const fromText=String(b.fromText||'').trim(),toVariants=parseVariants(b.toVariants?.length?b.toVariants:b.toText);
-   if(!fromText||!toVariants.length)return send(400,{error:'Nhập đủ Từ gốc và ít nhất 1 cách viết thay (nhiều cách ngăn bằng dấu /).'});
-   if(b.id){const r=st.rules.find(x=>x.id===b.id);if(r)Object.assign(r,{fromText,toText:toVariants[0],toVariants,enabled:b.enabled!==false})}
-   else st.rules.push({id:id(),fromText,toText:toVariants[0],toVariants,enabled:true})}
-  else if(b.action==='deleteRule'){st.rules=st.rules.filter(x=>x.id!==b.id)}
-  else if(b.action==='previewNormalize'){return send(200,{ok:true,text:normalize(b.text,st)})}
-  else if(b.action==='updateBank'){const x=st.bank.find(y=>y.id===b.id);if(x){if(b.text!==undefined)x.text=b.text;if(b.enabled!==undefined)x.enabled=b.enabled;if(b.used!==undefined){x.used=b.used;x.usedAt=b.used?now():0}x.updatedAt=now();st.bankUpdatedAt=now()}}
-  else if(b.action==='deleteBank'){st.bank=st.bank.filter(x=>x.id!==b.id);st.bankUpdatedAt=now()}
-  else if(b.action==='updateQueue'){const q=st.queue.find(x=>x.id===b.id);if(q&&q.status==='pending')q.text=normalize(b.text,st)}
-  else if(b.action==='clearLogs'){st.logs=[]}
-  else return send(400,{error:'action lạ'});
-  await save(s);return send(200,{ok:true,fb:pubStream(w.fb),tiktok:pubStream(w.tiktok)})}
- catch(e){return send(500,{error:String(e.message||e)})}}
+export const maxDuration = 60;
+const FILE = 'state-auto-cmt.json';
+const ACCOUNTS = {};
+if (process.env.ADMIN_EMAIL) ACCOUNTS[process.env.ADMIN_EMAIL.toLowerCase()] = 'admin';
+if (process.env.USER2_EMAIL) ACCOUNTS[process.env.USER2_EMAIL.toLowerCase()] = 'user';
+const id = () => crypto.randomUUID();
+const now = () => Date.now();
+const SESSION_MS = 30 * 24 * 3600e3;
+const MAX_ATTEMPTS = 3;
+const CLAIM_LEASE_MS = 5 * 60e3;      // dispatching quá hạn này coi như crash -> thu hồi
+const WORKER_LEASE_MS = 2 * 60e3;     // lease cho worker TikTok pull
+const RATIO_WINDOW = 20;              // tỉ lệ kho/host tính trên cửa sổ gần nhất, không cộng dồn vĩnh viễn
+
+/* ---------- store (Blob; test inject qua _test.setStore) ---------- */
+let storeOverride = null, fetchOverride = null;
+const doFetch = (...a) => (fetchOverride || fetch)(...a);
+async function load() {
+  if (storeOverride) return storeOverride.load();
+  const { get } = await import('@vercel/blob');
+  try {
+    const r = await get(FILE, { access: 'private', useCache: false });
+    if (!r) return { users: {}, data: {} };
+    return JSON.parse(await new Response(r.stream).text());
+  } catch (e) {
+    if (!e || /not.?found|404/i.test(String(e.message || e))) return { users: {}, data: {} };
+    throw e;
+  }
+}
+async function save(s) {
+  if (storeOverride) return storeOverride.save(s);
+  const { put } = await import('@vercel/blob');
+  await put(FILE, JSON.stringify(s), { access: 'private', addRandomSuffix: false, allowOverwrite: true, contentType: 'application/json', cacheControlMaxAge: 0 });
+}
+// Mutex trong 1 instance: 1 JSON dùng chung nên serialize mọi handler để tránh ghi đè nhau.
+// (Nhiều instance song song vẫn có thể race ở Blob — claim dispatching lưu trước khi gọi Graph giảm thiểu trùng gửi.)
+let chain = Promise.resolve();
+function withLock(fn) { const run = chain.then(fn, fn); chain = run.then(() => {}, () => {}); return run; }
+
+/* ---------- crypto: token AES-GCM, mật khẩu scrypt, session exp+revoke ---------- */
+const authSecret = () => process.env.AUTH_SECRET || process.env.TOKEN_ENC_KEY || '';
+const encKey = () => crypto.createHash('sha256').update(process.env.TOKEN_ENC_KEY || process.env.AUTH_SECRET || '').digest();
+const isEncrypted = t => typeof t === 'string' && t.startsWith('enc:v1:');
+function encryptToken(plain) {
+  if (!plain) return '';
+  if (isEncrypted(plain)) return plain;
+  const iv = crypto.randomBytes(12);
+  const c = crypto.createCipheriv('aes-256-gcm', encKey(), iv);
+  const ct = Buffer.concat([c.update(String(plain), 'utf8'), c.final()]);
+  return `enc:v1:${iv.toString('base64url')}:${c.getAuthTag().toString('base64url')}:${ct.toString('base64url')}`;
+}
+function decryptToken(stored) {
+  if (!stored) return '';
+  if (!isEncrypted(stored)) return String(stored); // plaintext cũ, sẽ migrate khi normalizeState
+  try {
+    const [, , iv, tag, ct] = stored.split(':');
+    const d = crypto.createDecipheriv('aes-256-gcm', encKey(), Buffer.from(iv, 'base64url'));
+    d.setAuthTag(Buffer.from(tag, 'base64url'));
+    return Buffer.concat([d.update(Buffer.from(ct, 'base64url')), d.final()]).toString('utf8');
+  } catch { return ''; }
+}
+function hashPassword(p) {
+  const salt = crypto.randomBytes(16);
+  const h = crypto.scryptSync(String(p), salt, 64, { N: 16384, r: 8, p: 1 });
+  return `scrypt$${salt.toString('base64')}$${h.toString('base64')}`;
+}
+const legacyHash = p => crypto.createHash('sha256').update(p + process.env.AUTH_SECRET).digest('hex');
+// -> {ok, legacy} ; legacy=true nghĩa hash cũ sha256, login đúng thì migrate sang scrypt
+function verifyPassword(p, stored) {
+  if (!stored) return { ok: false };
+  if (stored.startsWith('scrypt$')) {
+    const [, salt, h] = stored.split('$');
+    const calc = crypto.scryptSync(String(p || ''), Buffer.from(salt, 'base64'), 64, { N: 16384, r: 8, p: 1 });
+    const exp = Buffer.from(h, 'base64');
+    return { ok: calc.length === exp.length && crypto.timingSafeEqual(calc, exp) };
+  }
+  const a = Buffer.from(legacyHash(p || '')), b = Buffer.from(stored);
+  return { ok: a.length === b.length && crypto.timingSafeEqual(a, b), legacy: true };
+}
+const sign = payload => crypto.createHmac('sha256', authSecret()).update(payload).digest('hex');
+function makeSession(email, at = now()) {
+  const payload = `${email}|${at}|${at + SESSION_MS}|${id()}`;
+  return `${payload}|${sign(payload)}`;
+}
+function parseSession(token, s, at = now()) {
+  const parts = String(token || '').split('|');
+  if (parts.length !== 5) return null; // session cũ email|sig không có exp/jti -> bắt đăng nhập lại
+  const [email, iat, exp, jti, sig] = parts;
+  if (!email || !ACCOUNTS[email]) return null;
+  const expect = sign(parts.slice(0, 4).join('|'));
+  const a = Buffer.from(sig || ''), b = Buffer.from(expect);
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+  if (!(+exp > at)) return null;
+  if (s?.revokedSessions?.[jti]) return null;
+  if (s?.users?.[email]?.sessionsRevokedBefore && +iat < s.users[email].sessionsRevokedBefore) return null;
+  return { email, iat: +iat, exp: +exp, jti };
+}
+function auth(req, s) {
+  const m = (req.headers.cookie || '').match(/session=([^;]+)/);
+  if (!m) return null;
+  try { return parseSession(decodeURIComponent(m[1]), s); } catch { return null; }
+}
+function safeEq(a, b) {
+  if (!a || !b) return false;
+  const x = Buffer.from(String(a)), y = Buffer.from(String(b));
+  return x.length === y.length && crypto.timingSafeEqual(x, y);
+}
+
+/* ---------- state / stream ---------- */
+function streamDef(platform) {
+  return {
+    platform, liveUrl: '', liveObjectId: '', liveTitle: '', liveSlug: '', liveNeedsResolve: false,
+    runState: 'stopped', mode: 'dry_run', bankRatio: 50, bank: [], bankUpdatedAt: 0, pages: [],
+    queue: [], transcripts: [], logs: [], spacingMin: 45, spacingMax: 90, hourlyLimit: 30,
+    lastPageIdx: -1, hostCount: 0, bankCount: 0, sessionStartedAt: 0, lastScheduledAt: 0,
+    autoApprove: true, autoChunkSec: 20, autoSttEngine: 'phowhisper', autoCommentsPerChunk: 1,
+    commentsPerTranscript: 3, lowercaseStart: true, speed: 1,
+    rules: [['chị', ['cj', 'c']], ['anh', ['a']], ['em', ['e']], ['không', ['ko', 'k', 'kh']],
+      ['mình', ['mk']], ['được', ['đc']], ['với', ['vs']], ['luôn', ['lun']]]
+      .map((r, i) => ({ id: 'r' + i, fromText: r[0], toText: r[1][0], toVariants: r[1], enabled: true })),
+  };
+}
+function parseVariants(v) {
+  const raw = Array.isArray(v) ? v.flatMap(x => String(x).split(/[,;/\n]/)) : String(v || '').split(/[,;/\n]/);
+  return [...new Set(raw.map(x => x.trim()).filter(Boolean))].slice(0, 10);
+}
+function ruleVariants(r) {
+  const v = parseVariants(r?.toVariants?.length ? r.toVariants : r?.toText);
+  return v.length ? v : [String(r?.toText || '')].filter(Boolean);
+}
+function pruneStream(st, at = now()) {
+  // queue: pending quá 24h -> failed (hết hạn); terminal giữ tối đa 300 và 7 ngày; tổng cap 600
+  for (const q of st.queue) {
+    if (q.status === 'dispatching' && q.claimedAt && q.claimedAt < at - CLAIM_LEASE_MS) {
+      q.status = 'pending'; q.claimedAt = 0; q.error = 'Thu hồi claim quá hạn (có thể đã gửi, kiểm tra trước khi gửi lại)';
+      log(st, 'warn', `Thu hồi comment kẹt dispatching: “${q.text}”`);
+    }
+    if (q.status === 'pending' && q.scheduledAt && q.scheduledAt < at - 24 * 3600e3) {
+      q.status = 'failed'; q.failedAt = at; q.error = q.error || 'Hết hạn chờ (>24h)';
+    }
+  }
+  const live = st.queue.filter(q => q.status === 'pending' || q.status === 'dispatching');
+  const terminal = st.queue.filter(q => q.status !== 'pending' && q.status !== 'dispatching')
+    .filter(q => (q.sentAt || q.failedAt || q.createdAt || 0) > at - 7 * 24 * 3600e3).slice(-300);
+  st.queue = [...terminal, ...live].sort((x, y) => (x.createdAt || 0) - (y.createdAt || 0)).slice(-600);
+  st.transcripts = (st.transcripts || []).slice(0, 100)
+    .map(t => ({ ...t, text: String(t.text || '').slice(0, 2000) }));
+  st.logs = (st.logs || []).slice(0, 200);
+}
+function ws(s, email) {
+  s.data[email] ||= {}; const w = s.data[email];
+  w.fb ||= streamDef('facebook'); w.tiktok ||= streamDef('tiktok');
+  for (const st of [w.fb, w.tiktok]) {
+    const d = streamDef(st.platform);
+    for (const k of Object.keys(d)) if (st[k] === undefined) st[k] = d[k];
+    for (const r of st.rules || []) {
+      r.toVariants = ruleVariants(r);
+      if (r.fromText === 'không' && r.toVariants.join('/') === 'ko') r.toVariants = ['ko', 'k', 'kh'];
+      if (r.fromText === 'chị' && r.toVariants.join('/') === 'cj') r.toVariants = ['cj', 'c'];
+      r.toText = r.toVariants[0] || '';
+    }
+    st.bank = (st.bank || []).filter(b => b && b.text).map(b => ({
+      id: b.id || id(), text: String(b.text), enabled: b.enabled !== false, used: !!b.used,
+      createdAt: b.createdAt || 0, updatedAt: b.updatedAt || b.createdAt || 0, usedAt: b.usedAt || 0,
+    }));
+    for (const pg of st.pages) {
+      pg.personaKnowledge ??= 'low'; pg.personaSpelling ??= 'natural';
+      pg.personaProfile ??= ''; pg.personaNotes ??= ''; pg.note ??= '';
+      pg.sentCount ??= st.queue.filter(q => q.pageId === pg.id && q.status === 'sent').length;
+      pg.verificationStatus ??= (pg.token ? 'verified' : 'awaiting_token'); pg.tokenError ??= '';
+      if (pg.token && !isEncrypted(pg.token)) pg.token = encryptToken(pg.token); // migrate plaintext
+    }
+    pruneStream(st);
+  }
+  return w;
+}
+// Migrate token plaintext + prune revoked/attempts cho mọi tài khoản; trả true nếu có thay đổi cần lưu
+function normalizeState(s) {
+  s.users ||= {}; s.data ||= {}; s.revokedSessions ||= {}; s.loginAttempts ||= {};
+  let changed = false;
+  for (const email of Object.keys(s.data)) {
+    for (const key of ['fb', 'tiktok']) {
+      for (const pg of s.data[email]?.[key]?.pages || []) {
+        if (pg.token && !isEncrypted(pg.token)) { pg.token = encryptToken(pg.token); changed = true; }
+      }
+    }
+  }
+  for (const [jti, exp] of Object.entries(s.revokedSessions)) if (exp < now()) { delete s.revokedSessions[jti]; changed = true; }
+  for (const [k, v] of Object.entries(s.loginAttempts)) if ((v.lockedUntil || 0) < now() && (v.windowStart || 0) < now() - 3600e3) { delete s.loginAttempts[k]; changed = true; }
+  return changed;
+}
+function pubStream(st) {
+  return {
+    ...st,
+    pages: st.pages.map(p => {
+      const plain = decryptToken(p.token);
+      return { ...p, token: undefined, tokenLast4: plain ? plain.slice(-4) : '', hasToken: !!p.token };
+    }),
+  };
+}
+function log(st, level, message) {
+  st.logs.unshift({ id: id(), at: now(), level, message: String(message).slice(0, 500) });
+  st.logs = st.logs.slice(0, 200);
+}
+
+/* ---------- parse Facebook live/video ID ---------- */
+function parseFbId(input) {
+  const raw = String(input || '').trim();
+  if (!raw) return { id: '', kind: '', needsResolve: false };
+  if (/^\d{5,}$/.test(raw)) return { id: raw, kind: 'numeric', needsResolve: false };
+  let url;
+  try { url = new URL(/^https?:\/\//i.test(raw) ? raw : 'https://' + raw); } catch { return { id: '', kind: 'unknown', needsResolve: true, slug: raw }; }
+  const host = url.hostname.toLowerCase().replace(/^(www\.|m\.|business\.|web\.)/, '');
+  const path = url.pathname;
+  const q = url.searchParams;
+  const num = (kind, v) => ({ id: v, kind, needsResolve: false });
+  let m;
+  if (q.get('v') && /^\d+$/.test(q.get('v'))) return num('watch', q.get('v'));
+  if (q.get('story_fbid') && /^\d+$/.test(q.get('story_fbid'))) return num('story', q.get('story_fbid'));
+  if (q.get('fbid') && /^\d+$/.test(q.get('fbid'))) return num('fbid', q.get('fbid'));
+  if ((m = path.match(/\/(?:videos?|reels?|live|posts|permalink)\/(\d{5,})/))) return num('path', m[1]);
+  if ((m = path.match(/\/(\d{5,})\/(?:videos?|live)\b/))) return num('path', m[1]);
+  if ((m = path.match(/\/share\/[vrp]\/([\w-]+)/))) return { id: '', kind: 'share', slug: m[1], needsResolve: true };
+  if ((m = path.match(/\/share\/([\w-]+)/))) return { id: '', kind: 'share', slug: m[1], needsResolve: true };
+  if (host === 'fb.watch' && (m = path.match(/^\/([\w-]+)/))) return { id: '', kind: 'fb.watch', slug: m[1], needsResolve: true };
+  if ((m = path.match(/\/watch\/?$/)) && q.get('v')) return { id: '', kind: 'watch', slug: q.get('v'), needsResolve: true };
+  return { id: '', kind: 'unknown', slug: path.replace(/^\//, ''), needsResolve: true };
+}
+// Best-effort resolve link rút gọn (fb.watch/share) qua redirect; chỉ host Facebook để tránh SSRF.
+async function resolveFbUrl(raw, fetchImpl) {
+  let current = /^https?:\/\//i.test(raw) ? raw : 'https://' + raw;
+  for (let hop = 0; hop < 5; hop++) {
+    const u = new URL(current);
+    if (!/(^|\.)facebook\.com$/.test(u.hostname) && u.hostname !== 'fb.watch') return null;
+    const r = await (fetchImpl || doFetch)(current, { redirect: 'manual', signal: AbortSignal.timeout(4000) });
+    const loc = r.headers?.get?.('location');
+    if (!loc) return parseFbId(current).id ? parseFbId(current) : null;
+    current = new URL(loc, current).toString();
+    const parsed = parseFbId(current);
+    if (parsed.id) return parsed;
+  }
+  return null;
+}
+
+/* ---------- normalize teencode: ranh giới từ Unicode, 1 kiểu/comment, dấu chấm cuối ---------- */
+const TEEN = [['chị', ['cj', 'c']], ['anh', ['a']], ['em', ['e']], ['không', ['ko', 'k', 'kh']],
+  ['được', ['đc']], ['với', ['vs']], ['luôn', ['lun']], ['mình', ['mk']],
+  ['bao nhiêu', ['bn']], ['hôm nay', ['hnay']]];
+const escRe = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+// (?<![\p{L}\p{M}]) ... (?![\p{L}\p{M}]): "kem" không thành "ke", "nhanh" không thành "nha", "chịu" không thành "cju"
+const wordRe = phrase => new RegExp(`(?<![\\p{L}\\p{M}])${escRe(phrase)}(?![\\p{L}\\p{M}])`, 'giu');
+const stripDiacritics = s => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/g, 'd').replace(/Đ/g, 'D');
+const KEY_MAP = { cj: 'chi', c: 'chi', ko: 'khong', k: 'khong', kh: 'khong', dc: 'duoc', vs: 'voi', lun: 'luon', mk: 'minh', hnay: 'hom nay', bn: 'bao nhieu', e: 'em', a: 'anh' };
+const textKey = s => stripDiacritics(String(s || '').toLowerCase()).replace(/[^\p{L}\p{N} ]/gu, '')
+  .split(/\s+/).filter(Boolean).map(w => KEY_MAP[w] || w).join(' ').trim();
+const UNTEEN = [['cj', 'chị'], ['ko', 'không'], ['đc', 'được'], ['vs', 'với'], ['lun', 'luôn'], ['mk', 'mình'], ['hnay', 'hôm nay'], ['bn', 'bao nhiêu']];
+
+function normalize(t, st, page) {
+  let s = String(t || '').trim().replace(/\s+/g, ' ');
+  const correct = page?.personaSpelling === 'correct';
+  const lowKnowledge = !page || page.personaKnowledge !== 'medium';
+  if (lowKnowledge) s = s.replace(/collagen|elastin|HA phân tử (nhỏ|lớn)|peptide|retinol|niacinamide/gi, 'cái này');
+  if (correct) {
+    for (const [from, to] of UNTEEN) s = s.replace(wordRe(from), to);
+  } else {
+    const rules = (st?.rules?.length
+      ? st.rules.filter(r => r.enabled && r.fromText && ruleVariants(r).length)
+          .sort((a, b) => b.fromText.length - a.fromText.length)
+          .map(r => [r.fromText, ruleVariants(r)])
+      : TEEN);
+    const active = rules.filter(([from]) => wordRe(from).test(s));
+    const maxVars = Math.max(1, ...active.map(([, v]) => v.length));
+    const style = Math.floor(Math.random() * maxVars); // 1 comment = 1 kiểu teencode nhất quán
+    for (const [from, vars] of rules) s = s.replace(wordRe(from), () => vars[Math.min(style, vars.length - 1)]);
+    // persona sai/thiếu dấu tự nhiên: thỉnh thoảng bỏ dấu cả câu (theo hash để ổn định theo nội dung)
+    if (page?.personaSpelling === 'natural') {
+      let h = 0; for (const ch of s) h = (h * 31 + ch.codePointAt(0)) >>> 0;
+      if (h % 4 === 0) s = stripDiacritics(s);
+    }
+  }
+  if (s && st?.lowercaseStart !== false && !correct) s = s[0].toLowerCase() + s.slice(1);
+  s = s.replace(/[!?…]+$/u, '').replace(/\.+$/u, '');
+  if (s) s += '.';
+  return s;
+}
+
+/* ---------- sinh comment theo host + persona, đa dạng, không lặp gần đây ---------- */
+const TOPICS = [
+  [/giá|ưu đãi|giảm|khuyến mãi|sale|voucher|mã/, [
+    'chị ơi giá này còn giảm nữa không ạ', 'ưu đãi hôm nay còn bao nhiêu vậy chị',
+    'giá trên live rẻ hơn mua ngoài nhiều không chị', 'em mua hai cái có được giảm thêm không ạ',
+    'mã giảm còn dùng được không chị ơi', 'chị báo lại giá giúp em với ạ em mới vào']],
+  [/khô|cấp ẩm|bong|nứt|thiếu ẩm/, [
+    'da em khô bong nhẹ bôi có châm chích không ạ', 'bôi mỗi lần ít thôi hay nhiều mới đỡ khô ạ',
+    'da khô dùng mấy hôm thì mềm lại vậy chị', 'mùa này da em khô lắm dùng có đỡ không chị']],
+  [/nhạy cảm|đỏ|rát|kích ứng|mẩn/, [
+    'da em hay đỏ dùng có xót không chị', 'da nhạy cảm có dùng được không ạ',
+    'em sợ kích ứng, chị hướng dẫn em test trước với ạ']],
+  [/chốt|đăng kí|đăng ký|đặt hàng|inbox|nhắn tin/, [
+    'em chốt một cái rồi chị kiểm tra giúp em', 'em đặt rồi ạ chị xác nhận giúp em với',
+    'chị hướng dẫn em cách đặt với ạ']],
+  [/ship|giao hàng|vận chuyển|phí ship|cod/, [
+    'ship về tỉnh mất mấy ngày vậy chị', 'có freeship không chị ơi', 'nhận hàng kiểm tra rồi mới trả tiền được không ạ']],
+  [/chính hãng|hàng thật|tem|bảo hành|đổi trả/, [
+    'hàng chính hãng có tem không chị', 'dùng không hợp có đổi được không ạ', 'bảo hành bao lâu vậy chị']],
+  [/dầu|mụn|lỗ chân lông|nhờn/, [
+    'da dầu dùng có bị bí không chị', 'em hay lên mụn dùng được không ạ', 'dùng xong có nhờn rít không chị']],
+  [/nám|sạm|tàn nhang|trắng|sáng da|thâm/, [
+    'da em sạm dùng bao lâu thì sáng lên ạ', 'vết thâm có mờ được không chị', 'dùng có bị bắt nắng không chị ơi']],
+  [/combo|bộ|kết hợp|routine|thứ tự/, [
+    'dùng chung với đồ em đang có được không chị', 'thứ tự bôi sao cho đúng vậy chị', 'mua combo có lợi hơn mua lẻ không ạ']],
+  [/tặng|quà|freeship|miễn phí/, [
+    'quà tặng kèm còn không chị', 'mua hôm nay được tặng gì vậy ạ']],
+];
+const GENERIC = [
+  'cái này dùng mấy hôm thì thấy đỡ vậy chị', 'em mới dùng lần đầu có khó không chị',
+  'chị tư vấn giúp em với ạ', 'em mới vào live chị nói lại giúp em với',
+  'dùng buổi sáng hay buổi tối tốt hơn vậy chị', 'một cái dùng được bao lâu vậy chị',
+  'chị cho em hỏi thêm chút ạ', 'em đang phân vân quá chị khuyên em với',
+  'ai dùng rồi cho em xin cảm nhận với ạ', 'chị ơi em hỏi cái này chút ạ',
+];
+const MEDIUM_EXTRA = [
+  'kết cấu thấm nhanh không chị, em không thích bết dính', 'da em đang dùng treatment nhẹ, kết hợp được không ạ',
+  'nồng độ này người mới dùng có ổn không chị', 'dùng lâu dài có cần ngưng giữa chừng không ạ',
+];
+function personaVariants(page) {
+  const out = [];
+  const profile = `${page?.personaProfile || ''} ${page?.personaNotes || ''}`.toLowerCase();
+  if (/da dầu|dầu nhờn/.test(profile)) out.push('da em dầu lắm bôi có bóng mặt không chị');
+  if (/da khô/.test(profile)) out.push('da em khô quanh năm dùng cái này đủ ẩm không chị');
+  if (/nhạy cảm/.test(profile)) out.push('da em nhạy cảm dễ đỏ, chị tư vấn kỹ giúp em với ạ');
+  if (/mẹ bỉm|sau sinh|con nhỏ/.test(profile)) out.push('em mới sinh xong dùng có an toàn không chị', 'mẹ bỉm ít thời gian dùng có nhanh gọn không chị');
+  if (/học sinh|sinh viên/.test(profile)) out.push('em sinh viên ngân sách ít, mua một cái dùng lâu không chị');
+  if (/hỏi giá|so giá|tiết kiệm/.test(profile)) out.push('chị so giá giúp em với chỗ khác được không ạ');
+  if (/mụn/.test(profile)) out.push('mặt em đang mụn ẩn dùng có đẩy mụn không chị');
+  if (/nám|sạm/.test(profile)) out.push('em bị sạm hai bên má dùng có cải thiện không chị');
+  if (/40|50|trung niên|lớn tuổi/.test(profile)) out.push('tuổi em dùng còn kịp không chị ơi');
+  return out;
+}
+function hostComments(text, page, recentKeys = new Set()) {
+  const t = String(text || '').toLowerCase();
+  let pool = [];
+  for (const [re, variants] of TOPICS) if (re.test(t)) pool.push(...variants);
+  if (!pool.length) pool = [...GENERIC];
+  else pool.push(...GENERIC.slice(0, 4));
+  if (page?.personaKnowledge === 'medium') pool.push(...MEDIUM_EXTRA);
+  pool.push(...personaVariants(page));
+  pool = [...new Set(pool)];
+  // xáo trộn rồi đẩy câu chưa xuất hiện gần đây lên trước
+  for (let i = pool.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [pool[i], pool[j]] = [pool[j], pool[i]]; }
+  const fresh = pool.filter(v => !recentKeys.has(textKey(normalize(v, null, page))));
+  const stale = pool.filter(v => recentKeys.has(textKey(normalize(v, null, page))));
+  return [...fresh, ...stale];
+}
+
+/* ---------- tỉ lệ kho/host theo cửa sổ phiên gần đây ---------- */
+function ratioWindow(st) {
+  const since = st.sessionStartedAt || 0;
+  const items = st.queue.filter(q => (q.source === 'bank' || q.source === 'host') && (!since || (q.createdAt || 0) >= since));
+  return items.slice(-RATIO_WINDOW);
+}
+function shouldUseBank(st) {
+  if (!st.bank.some(b => b.enabled && !b.used)) return false;
+  const win = ratioWindow(st);
+  const bankN = win.filter(q => q.source === 'bank').length;
+  // chọn kho khi tỉ lệ kho trong cửa sổ còn dưới mục tiêu (cửa sổ rỗng + ratio>0 -> kho trước)
+  return bankN * 100 < st.bankRatio * (win.length + 1);
+}
+function nextScheduledAt(st, gapSec, at = now()) {
+  const pendingMax = Math.max(0, ...st.queue
+    .filter(q => q.status === 'pending' || q.status === 'dispatching')
+    .map(q => q.scheduledAt || 0));
+  const base = Math.max(at, pendingMax, pendingMax ? (st.lastScheduledAt || 0) : 0);
+  return base + gapSec * 1000;
+}
+
+function genQueue(st, text, source, opts = {}) {
+  const count = Math.max(0, Math.min(20, opts.count ?? st.commentsPerTranscript ?? 3));
+  const pages = st.pages.filter(p => p.enabled && (st.platform === 'tiktok' || p.token));
+  const recentKeys = new Set(st.queue.slice(-100).map(q => textKey(q.text)));
+  const made = [];
+  const lo = Math.min(st.spacingMin || 45, st.spacingMax || 90);
+  const hi = Math.max(st.spacingMin || 45, st.spacingMax || 90);
+  for (let n = 0; n < count; n++) {
+    st.lastPageIdx = pages.length ? (st.lastPageIdx + 1) % pages.length : -1;
+    const page = pages[st.lastPageIdx] || null;
+    let txt = '', src = '';
+    if (shouldUseBank(st)) {
+      const avail = st.bank.filter(b => b.enabled && !b.used && !recentKeys.has(textKey(normalize(b.text, st, page))));
+      if (avail.length) {
+        const b = avail[Math.floor(Math.random() * avail.length)];
+        b.used = true; b.usedAt = now(); b.updatedAt = now(); st.bankUpdatedAt = now();
+        txt = normalize(b.text, st, page); src = 'bank';
+      }
+    }
+    if (!txt) {
+      const candidates = hostComments(text, page, recentKeys);
+      const pick = candidates.find(c => !recentKeys.has(textKey(normalize(c, st, page))));
+      if (!pick) continue; // hết câu không trùng gần đây -> bỏ lượt này thay vì spam lặp
+      txt = normalize(pick, st, page); src = 'host';
+    }
+    if (recentKeys.has(textKey(txt))) continue;
+    recentKeys.add(textKey(txt));
+    const rawGap = lo + Math.floor(Math.random() * (hi - lo + 1));
+    const gap = Math.max(5, Math.round(rawGap / (st.speed > 0 ? st.speed : 1)));
+    const scheduledAt = nextScheduledAt(st, gap); // cộng dồn sau item pending cuối, không stacking cùng giờ
+    st.lastScheduledAt = scheduledAt;
+    const item = {
+      id: id(), text: txt, source: src, pageId: page?.id || null, pageName: page?.name || '',
+      status: 'pending', approved: st.autoApprove !== false, createdAt: now(), scheduledAt, gapSec: gap,
+      transcript: String(text || '').slice(0, 500), externalId: '', error: '', attempts: 0,
+      idempotencyKey: id(),
+    };
+    st.queue.push(item); made.push(item);
+  }
+  const win = ratioWindow(st);
+  st.bankCount = win.filter(q => q.source === 'bank').length;
+  st.hostCount = win.filter(q => q.source === 'host').length;
+  pruneStream(st);
+  log(st, 'ok', `Transcript (${source}) → ${made.length} comment: ` + made.map(m => m.text).join(' '));
+  if (!pages.length && made.length) log(st, 'warn', 'Chưa có Page/tài khoản bật — comment chờ gán Page');
+  return made;
+}
+
+/* ---------- dispatch: claim lưu trước Graph, retry max 3 backoff -> failed ---------- */
+function failItem(st, item, message) {
+  item.error = String(message || 'Lỗi gửi');
+  item.claimedAt = 0;
+  if ((item.attempts || 0) >= MAX_ATTEMPTS) {
+    item.status = 'failed'; item.failedAt = now();
+    log(st, 'error', `Gửi thất bại sau ${item.attempts} lần: “${item.text}” · ${item.error}`);
+    return { error: item.error, failed: true };
+  }
+  const backoffSec = Math.min(300, 60 * 2 ** ((item.attempts || 1) - 1));
+  item.status = 'pending';
+  item.retryAt = now() + backoffSec * 1000;
+  item.scheduledAt = Math.max(item.scheduledAt || 0, item.retryAt);
+  log(st, 'error', `Gửi lỗi (lần ${item.attempts}/${MAX_ATTEMPTS}, thử lại sau ${backoffSec}s): ${item.error}`);
+  return { error: item.error, retryAt: item.retryAt };
+}
+async function dispatch(st, item, opts = {}) {
+  const saveFn = opts.save || (async () => {});
+  if (item.status === 'sent') return { duplicate: true, externalId: item.externalId };
+  if (item.status === 'failed') return { duplicate: true, failed: true };
+  if (item.status === 'dispatching') return { duplicate: true, dispatching: true };
+  if (item.approved === false && !opts.force) return { held: true };
+  if (item.retryAt && item.retryAt > now() && !opts.force) return { postponed: true, retryAt: item.retryAt };
+  if (st.platform === 'tiktok' && !opts.manual) return { waitingWorker: true }; // TikTok do worker pull/ack
+  const sentHour = st.queue.filter(q => q.status === 'sent' && q.sentAt > now() - 3600e3).length;
+  if (sentHour >= st.hourlyLimit) { item.error = 'Đạt giới hạn/giờ'; return { postponed: true }; }
+  // Claim + lưu TRƯỚC khi gọi Graph: crash/race sau bước này không gửi trùng lặng lẽ
+  item.status = 'dispatching'; item.claimedAt = now(); item.claimId = id();
+  item.attempts = (item.attempts || 0) + 1;
+  item.idempotencyKey ||= item.id;
+  try { await saveFn(); } catch (e) {
+    item.status = 'pending'; item.attempts--; item.claimedAt = 0;
+    return { error: 'Không lưu được claim, chưa gửi: ' + String(e.message || e) };
+  }
+  try {
+    if (st.mode === 'eaa_live' && st.platform === 'facebook') {
+      const page = st.pages.find(p => p.id === item.pageId);
+      const token = decryptToken(page?.token);
+      if (!page || !token) throw Error('Chưa có Page/token');
+      if (!st.liveObjectId) throw Error(st.liveNeedsResolve
+        ? 'Link live dạng rút gọn chưa resolve được Graph ID — dán Graph object ID thật vào ô Live Object ID'
+        : 'Chưa có Graph object ID của live');
+      const r = await doFetch(`https://graph.facebook.com/v21.0/${st.liveObjectId}/comments`, {
+        method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({ message: item.text, access_token: token }),
+      });
+      const j = await r.json();
+      if (!r.ok || j.error) throw Error(j.error?.message || 'Graph API lỗi');
+      item.externalId = j.id || '';
+    } else if (st.mode === 'eaa_live' && st.platform === 'tiktok') {
+      throw Error('TikTok gửi thật qua worker trình duyệt (workerPoll/workerAck)');
+    }
+    item.status = 'sent'; item.sentAt = now(); item.error = ''; item.claimedAt = 0; item.retryAt = 0;
+    const pg = st.pages.find(p => p.id === item.pageId);
+    if (pg) { pg.sentCount = (pg.sentCount || 0) + 1; pg.lastUsedAt = now(); }
+    log(st, 'ok', `${st.mode === 'eaa_live' ? 'THẬT' : 'DRY-RUN'} · ${item.pageName || st.platform}: “${item.text}” ${item.externalId ? '· ' + item.externalId : ''}`);
+    return { ok: true, externalId: item.externalId };
+  } catch (e) {
+    return failItem(st, item, e.message || e);
+  }
+}
+// Quét TOÀN BỘ queue tới giờ (kể cả item cũ), không chỉ item vừa sinh
+async function dispatchDue(st, opts = {}) {
+  pruneStream(st);
+  if (st.runState !== 'running' && !opts.force) return { skipped: true, results: [] };
+  if (st.platform === 'tiktok' && !opts.manual) return { waitingWorker: true, results: [] };
+  const due = st.queue
+    .filter(q => q.status === 'pending' && q.approved !== false
+      && (q.scheduledAt || 0) <= now() && (!q.retryAt || q.retryAt <= now()))
+    .sort((a, b) => (a.scheduledAt || 0) - (b.scheduledAt || 0));
+  const results = [];
+  for (const item of due) results.push({ id: item.id, ...(await dispatch(st, item, opts)) });
+  pruneStream(st);
+  return { results, dispatched: results.filter(r => r.ok).length };
+}
+
+/* ---------- handler ---------- */
+export default function handler(req, res) { return withLock(() => runHandler(req, res)); }
+
+async function runHandler(req, res) {
+  const send = (code, obj, headers = {}) => {
+    res.writeHead(code, { 'Content-Type': 'application/json', ...headers });
+    res.end(JSON.stringify(obj));
+  };
+  try {
+    const s = await load();
+    const migrated = normalizeState(s);
+    const url = new URL(req.url || '/', 'http://localhost');
+    const saveState = () => save(s);
+
+    // Vercel Cron: GET /api/app?cron=dispatchDue + Authorization: Bearer $CRON_SECRET
+    const cronSecret = process.env.CRON_SECRET;
+    const bearer = (req.headers.authorization || '').replace(/^Bearer\s+/i, '');
+    if (url.searchParams.get('cron') || (cronSecret && safeEq(bearer, cronSecret) && req.method === 'GET' && !req.headers.cookie)) {
+      if (!cronSecret) return send(503, { error: 'Chưa cấu hình CRON_SECRET' });
+      if (!safeEq(bearer, cronSecret)) return send(403, { error: 'cron secret sai' });
+      const summary = {};
+      for (const email of new Set([...Object.keys(ACCOUNTS), ...Object.keys(s.data)])) {
+        const w = ws(s, email);
+        summary[email] = {
+          fb: (await dispatchDue(w.fb, { save: saveState })).dispatched || 0,
+          tiktok: 'worker-poll', // TikTok không dispatch từ cron, worker tự pull
+        };
+      }
+      pruneAll(s); await save(s);
+      return send(200, { ok: true, cron: 'dispatchDue', summary });
+    }
+
+    if (req.method === 'GET') {
+      const sess = auth(req, s);
+      if (!sess) { if (migrated) await save(s); return send(200, { authed: false }); }
+      const w = ws(s, sess.email);
+      if (migrated) await save(s);
+      return send(200, { authed: true, email: sess.email, role: ACCOUNTS[sess.email], fb: pubStream(w.fb), tiktok: pubStream(w.tiktok) });
+    }
+
+    let body = ''; for await (const c of req) body += c;
+    const b = body ? JSON.parse(body) : {};
+
+    if (b.action === 'cronDispatch') { // gọi tay/cron ngoài bằng header hoặc secret
+      if (!cronSecret) return send(503, { error: 'Chưa cấu hình CRON_SECRET' });
+      if (!safeEq(bearer, cronSecret) && !safeEq(b.secret, cronSecret)) return send(403, { error: 'cron secret sai' });
+      const summary = {};
+      for (const email of new Set([...Object.keys(ACCOUNTS), ...Object.keys(s.data)])) {
+        const w = ws(s, email);
+        summary[email] = { fb: (await dispatchDue(w.fb, { save: saveState })).dispatched || 0 };
+      }
+      pruneAll(s); await save(s);
+      return send(200, { ok: true, cron: 'dispatchDue', summary });
+    }
+
+    if (b.action === 'login') {
+      const email = String(b.email || '').toLowerCase().trim();
+      const ip = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim() || 'unknown';
+      const key = `${email}|${ip}`;
+      const att = s.loginAttempts[key];
+      if (att?.lockedUntil > now()) {
+        return send(429, { error: 'Đăng nhập sai quá nhiều lần, thử lại sau ít phút', retryAfterSec: Math.ceil((att.lockedUntil - now()) / 1000) });
+      }
+      const failLogin = async (code, error) => {
+        const a = s.loginAttempts[key] ||= { count: 0, windowStart: now(), lockedUntil: 0 };
+        if (a.windowStart < now() - 15 * 60e3) { a.count = 0; a.windowStart = now(); }
+        a.count++;
+        if (a.count >= 5) { a.lockedUntil = now() + 15 * 60e3; a.count = 0; a.windowStart = now(); }
+        await save(s);
+        return send(a.lockedUntil > now() ? 429 : code, { error });
+      };
+      if (!ACCOUNTS[email]) return failLogin(403, 'Email chưa được cấp tài khoản');
+      let dirty = migrated;
+      if (!s.users[email]?.hash) {
+        if (!b.password || b.password.length < 6) return send(400, { error: 'Lần đầu: tự đặt mật khẩu từ 6 ký tự' });
+        s.users[email] = { hash: hashPassword(b.password), createdAt: now() };
+        ws(s, email); dirty = true;
+      } else {
+        const v = verifyPassword(b.password || '', s.users[email].hash);
+        if (!v.ok) return failLogin(403, 'Sai mật khẩu');
+        if (v.legacy) { s.users[email].hash = hashPassword(b.password); dirty = true; } // migrate hash cũ
+      }
+      if (s.loginAttempts[key]) { delete s.loginAttempts[key]; dirty = true; }
+      if (dirty) await save(s);
+      return send(200, { ok: true, email }, {
+        'Set-Cookie': `session=${encodeURIComponent(makeSession(email))}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=2592000`,
+      });
+    }
+
+    // Worker endpoints (WORKER_KEY): transcript vào, TikTok pull/ack ra
+    if (['workerTranscript', 'workerPoll', 'workerAck'].includes(b.action)) {
+      if (!safeEq(b.key, process.env.WORKER_KEY)) return send(403, { error: 'worker key sai' });
+      const email = String(b.email || '').toLowerCase();
+      if (!ACCOUNTS[email]) return send(403, { error: 'email sai' });
+      const st = ws(s, email)[b.stream === 'tiktok' ? 'tiktok' : 'fb'];
+      const config = {
+        autoChunkSec: st.autoChunkSec, autoSttEngine: st.autoSttEngine,
+        autoCommentsPerChunk: st.autoCommentsPerChunk, runState: st.runState, mode: st.mode,
+      };
+      if (b.action === 'workerTranscript') {
+        st.transcripts.unshift({ id: id(), text: String(b.text || '').slice(0, 2000), at: now(), source: 'auto-stt' });
+        // worker config thật: mỗi chunk sinh autoCommentsPerChunk comment
+        const made = genQueue(st, b.text, 'auto-stt', { count: st.autoCommentsPerChunk || 1 });
+        const due = await dispatchDue(st, { save: saveState }); // quét cả queue cũ tới giờ
+        pruneAll(s); await save(s);
+        return send(200, { ok: true, made: made.map(m => m.text), dispatched: due.results || [], config });
+      }
+      if (st.platform !== 'tiktok') return send(400, { error: 'workerPoll/workerAck chỉ cho stream tiktok' });
+      if (b.action === 'workerPoll') {
+        pruneStream(st);
+        const limit = Math.max(1, Math.min(20, +b.limit || 5));
+        const items = st.runState === 'running'
+          ? st.queue.filter(q => q.status === 'pending' && q.approved !== false
+              && (q.scheduledAt || 0) <= now() && (!q.retryAt || q.retryAt <= now()))
+              .sort((a, b2) => (a.scheduledAt || 0) - (b2.scheduledAt || 0)).slice(0, limit)
+          : [];
+        for (const item of items) { // claim + lưu trước khi trả cho worker
+          item.status = 'dispatching'; item.claimedAt = now(); item.claimId = id();
+          item.claimExpiresAt = now() + WORKER_LEASE_MS;
+          item.attempts = (item.attempts || 0) + 1; item.idempotencyKey ||= item.id;
+        }
+        await save(s);
+        return send(200, {
+          ok: true, config, liveUrl: st.liveUrl, dryRun: st.mode !== 'eaa_live',
+          items: items.map(q => ({
+            id: q.id, text: q.text, pageId: q.pageId, pageName: q.pageName,
+            scheduledAt: q.scheduledAt, idempotencyKey: q.idempotencyKey, claimId: q.claimId,
+          })),
+        });
+      }
+      // workerAck
+      const item = st.queue.find(q => q.id === b.id);
+      if (!item) return send(404, { error: 'không thấy comment' });
+      if (item.status === 'sent') { await save(s); return send(200, { ok: true, duplicate: true, externalId: item.externalId }); }
+      if (b.claimId && item.claimId && b.claimId !== item.claimId) return send(409, { error: 'claim đã hết hạn/đã được worker khác nhận' });
+      let result;
+      if (b.ok) {
+        item.status = 'sent'; item.sentAt = now(); item.externalId = String(b.externalId || '');
+        item.error = ''; item.claimedAt = 0; item.retryAt = 0;
+        const pg = st.pages.find(p => p.id === item.pageId);
+        if (pg) { pg.sentCount = (pg.sentCount || 0) + 1; pg.lastUsedAt = now(); }
+        log(st, 'ok', `${st.mode === 'eaa_live' ? 'THẬT' : 'DRY-RUN'} · TikTok worker · ${item.pageName}: “${item.text}”`);
+        result = { ok: true };
+      } else {
+        result = failItem(st, item, b.error || 'Worker gửi lỗi');
+      }
+      pruneAll(s); await save(s);
+      return send(200, { ok: true, ...result, status: item.status });
+    }
+
+    const sess = auth(req, s);
+    if (!sess) return send(401, { error: 'Chưa đăng nhập' });
+    const email = sess.email;
+    const w = ws(s, email);
+    const st = w[b.stream === 'tiktok' ? 'tiktok' : 'fb'];
+    let extra = {};
+
+    if (b.action === 'logout' || b.action === 'logoutAll') {
+      s.revokedSessions[sess.jti] = sess.exp; // revoke thật phía server
+      if (b.action === 'logoutAll') { s.users[email] ||= {}; s.users[email].sessionsRevokedBefore = now(); }
+      await save(s);
+      return send(200, { ok: true }, { 'Set-Cookie': 'session=; Path=/; HttpOnly; Secure; Max-Age=0' });
+    }
+    if (b.action === 'saveSession') {
+      st.liveUrl = b.liveUrl || ''; st.liveTitle = b.liveTitle || '';
+      const manual = String(b.liveObjectId || '').trim();
+      if (manual) {
+        st.liveObjectId = manual; st.liveSlug = ''; st.liveNeedsResolve = false;
+      } else {
+        const parsed = parseFbId(st.liveUrl);
+        st.liveObjectId = parsed.id || ''; st.liveSlug = parsed.slug || '';
+        st.liveNeedsResolve = !!parsed.needsResolve;
+        if (parsed.needsResolve && st.platform === 'facebook' && process.env.FB_RESOLVE !== '0') {
+          try {
+            const resolved = await resolveFbUrl(st.liveUrl);
+            if (resolved?.id) { st.liveObjectId = resolved.id; st.liveNeedsResolve = false; }
+          } catch { /* giữ slug + cờ needsResolve */ }
+        }
+      }
+      extra = { liveObjectId: st.liveObjectId, liveNeedsResolve: st.liveNeedsResolve, liveSlug: st.liveSlug };
+      log(st, st.liveNeedsResolve ? 'warn' : 'info',
+        'Lưu phiên live ' + st.liveUrl + (st.liveNeedsResolve
+          ? ` — link rút gọn (${st.liveSlug}) chưa resolve được, cần dán Graph object ID thật`
+          : st.liveObjectId ? ' · Graph ID ' + st.liveObjectId : ''));
+    } else if (b.action === 'saveSettings' || b.action === 'saveBankSettings') {
+      let added = 0;
+      if (b.action === 'saveBankSettings') {
+        for (const t of String(b.text || '').split('\n').map(x => x.trim()).filter(Boolean)) {
+          if (!st.bank.some(x => x.text === t)) { st.bank.push({ id: id(), text: t, enabled: true, used: false, createdAt: now(), updatedAt: now(), usedAt: 0 }); added++; }
+        }
+      }
+      if (b.bankRatio !== undefined) st.bankRatio = Math.max(0, Math.min(100, +b.bankRatio || 0));
+      if (b.spacingMin !== undefined) st.spacingMin = Math.max(5, Math.min(3600, +b.spacingMin || st.spacingMin || 45));
+      if (b.spacingMax !== undefined) st.spacingMax = Math.max(st.spacingMin, Math.min(3600, +b.spacingMax || st.spacingMax || 90));
+      if (b.hourlyLimit !== undefined) st.hourlyLimit = Math.max(1, Math.min(1000, +b.hourlyLimit || st.hourlyLimit || 30));
+      if (b.mode) st.mode = b.mode === 'eaa_live' ? 'eaa_live' : 'dry_run';
+      st.bankUpdatedAt = now();
+      log(st, 'ok', `Lưu kho cố định: +${added} câu mới, tổng ${st.bank.length} câu, tỉ lệ kho ${st.bankRatio}%`);
+    } else if (b.action === 'addPage') {
+      const plainToken = b.token || '';
+      const page = {
+        id: id(), name: b.name || '', url: b.url || '', graphId: b.graphId || '',
+        token: plainToken ? encryptToken(plainToken) : '', enabled: true, persona: b.persona || '',
+        personaKnowledge: b.personaKnowledge || 'low', personaSpelling: b.personaSpelling || 'natural',
+        personaProfile: b.personaProfile || '', personaNotes: b.personaNotes || '', note: b.note || '',
+        sentCount: 0, verificationStatus: plainToken ? 'verified' : 'awaiting_token', tokenError: '',
+      };
+      if (st.platform === 'facebook' && plainToken) {
+        const r = await doFetch('https://graph.facebook.com/v21.0/me?fields=id,name&access_token=' + encodeURIComponent(plainToken));
+        const j = await r.json();
+        if (!r.ok || j.error) return send(400, { error: 'Token không đạt: ' + (j.error?.message || r.status) });
+        page.graphId = j.id; page.name = j.name; page.verifiedAt = now();
+      }
+      st.pages.push(page);
+      log(st, 'ok', 'Thêm ' + (st.platform === 'facebook' ? 'Page ' : 'tài khoản ') + page.name);
+    } else if (b.action === 'togglePage') {
+      const p = st.pages.find(x => x.id === b.id); if (p) p.enabled = !p.enabled;
+    } else if (b.action === 'deletePage') {
+      st.pages = st.pages.filter(x => x.id !== b.id);
+    } else if (b.action === 'saveBank') {
+      let added = 0;
+      for (const t of String(b.text || '').split('\n').map(x => x.trim()).filter(Boolean)) {
+        if (!st.bank.some(x => x.text === t)) { st.bank.push({ id: id(), text: t, enabled: true, used: false, createdAt: now(), updatedAt: now(), usedAt: 0 }); added++; }
+      }
+      st.bankUpdatedAt = now();
+      log(st, 'ok', `Lưu kho cố định: +${added} câu mới, tổng ${st.bank.length} câu`);
+    } else if (b.action === 'resetBank') {
+      st.bank.forEach(x => { x.used = false; x.usedAt = 0; x.updatedAt = now(); });
+      st.bankUpdatedAt = now(); log(st, 'info', 'Reset trạng thái đã dùng của kho cố định');
+    } else if (b.action === 'addTranscript') {
+      st.transcripts.unshift({ id: id(), text: String(b.text || '').slice(0, 2000), at: now(), source: 'paste' });
+      genQueue(st, b.text, 'paste', { count: st.commentsPerTranscript || 3 });
+      const due = await dispatchDue(st, { save: saveState });
+      extra = { dispatched: due.results || [] };
+    } else if (b.action === 'setRun') {
+      st.runState = b.state;
+      if (b.state === 'running') st.sessionStartedAt = now(); // cửa sổ tỉ lệ tính từ phiên này
+      log(st, 'warn', 'Trạng thái chạy: ' + b.state);
+      const due = await dispatchDue(st, { save: saveState });
+      extra = { dispatched: due.results || [] };
+    } else if (b.action === 'dispatchDue') {
+      // Nút bấm tay trên UI: gửi các comment tới giờ kể cả khi chưa bấm Chạy (giữ hành vi cũ)
+      const due = await dispatchDue(st, { save: saveState, force: true, manual: true });
+      extra = { dispatched: due.results || [] };
+    } else if (b.action === 'dispatchOne') {
+      const it = st.queue.find(q => q.id === b.id);
+      if (it) { it.approved = true; extra = { dispatched: [{ id: it.id, ...(await dispatch(st, it, { save: saveState, force: true, manual: true })) }] }; }
+    } else if (b.action === 'approveQueue') {
+      const it = st.queue.find(q => q.id === b.id); if (it) it.approved = true;
+      const due = await dispatchDue(st, { save: saveState });
+      extra = { dispatched: due.results || [] };
+    } else if (b.action === 'deleteQueue') {
+      st.queue = st.queue.filter(q => q.id !== b.id || q.status === 'dispatching');
+    } else if (b.action === 'clearDone') {
+      st.queue = st.queue.filter(q => q.status === 'pending' || q.status === 'dispatching');
+    } else if (b.action === 'updatePage') {
+      const p = st.pages.find(x => x.id === b.id);
+      if (p) {
+        Object.assign(p, {
+          name: b.name ?? p.name, url: b.url ?? p.url, note: b.note ?? p.note,
+          personaKnowledge: b.personaKnowledge ?? p.personaKnowledge,
+          personaSpelling: b.personaSpelling ?? p.personaSpelling,
+          personaProfile: b.personaProfile ?? p.personaProfile,
+          personaNotes: b.personaNotes ?? p.personaNotes, enabled: b.enabled ?? p.enabled,
+        });
+        if (b.token !== undefined) {
+          p.token = b.token ? encryptToken(b.token) : '';
+          p.verificationStatus = b.token ? 'awaiting_token' : 'awaiting_token'; p.tokenError = '';
+        }
+      }
+    } else if (b.action === 'verifyPage') {
+      const p = st.pages.find(x => x.id === b.id);
+      const token = decryptToken(p?.token);
+      if (!p || !token) return send(400, { error: 'Page chưa có token' });
+      const r = await doFetch('https://graph.facebook.com/v21.0/me?fields=id,name&access_token=' + encodeURIComponent(token));
+      const j = await r.json();
+      if (!r.ok || j.error) {
+        p.verificationStatus = 'token_invalid'; p.tokenError = j.error?.message || 'Token lỗi';
+        log(st, 'error', 'Token ' + p.name + ' lỗi: ' + p.tokenError);
+      } else {
+        p.verificationStatus = 'verified'; p.tokenError = ''; p.graphId = j.id; p.verifiedAt = now();
+        log(st, 'ok', 'Token ' + p.name + ' kiểm tra đạt (Graph ID ' + j.id + ')');
+      }
+    } else if (b.action === 'removeToken') {
+      const p = st.pages.find(x => x.id === b.id);
+      if (p) { p.token = ''; p.verificationStatus = 'awaiting_token'; }
+    } else if (b.action === 'saveAutoSettings') {
+      st.autoChunkSec = Math.max(15, Math.min(30, +b.autoChunkSec || 20));
+      st.autoSttEngine = b.autoSttEngine === 'faster-whisper' ? 'faster-whisper' : 'phowhisper';
+      st.autoCommentsPerChunk = Math.max(1, Math.min(20, +b.autoCommentsPerChunk || 1));
+      st.commentsPerTranscript = Math.max(1, Math.min(20, +b.commentsPerTranscript || 3));
+      st.lowercaseStart = !!b.lowercaseStart;
+      st.speed = Math.max(0.25, Math.min(4, +b.speed || 1));
+      st.autoApprove = b.autoApprove !== false;
+      log(st, 'info', 'Lưu cấu hình tự động hoá worker');
+    } else if (b.action === 'saveRule') {
+      const fromText = String(b.fromText || '').trim();
+      const toVariants = parseVariants(b.toVariants?.length ? b.toVariants : b.toText);
+      if (!fromText || !toVariants.length) return send(400, { error: 'Nhập đủ Từ gốc và ít nhất 1 cách viết thay (nhiều cách ngăn bằng dấu /).' });
+      if (b.id) {
+        const r = st.rules.find(x => x.id === b.id);
+        if (r) Object.assign(r, { fromText, toText: toVariants[0], toVariants, enabled: b.enabled !== false });
+      } else st.rules.push({ id: id(), fromText, toText: toVariants[0], toVariants, enabled: true });
+    } else if (b.action === 'deleteRule') {
+      st.rules = st.rules.filter(x => x.id !== b.id);
+    } else if (b.action === 'previewNormalize') {
+      const page = b.pageId ? st.pages.find(p => p.id === b.pageId) : null;
+      return send(200, { ok: true, text: normalize(b.text, st, page) });
+    } else if (b.action === 'updateBank') {
+      const x = st.bank.find(y => y.id === b.id);
+      if (x) {
+        if (b.text !== undefined) x.text = b.text;
+        if (b.enabled !== undefined) x.enabled = b.enabled;
+        if (b.used !== undefined) { x.used = b.used; x.usedAt = b.used ? now() : 0; }
+        x.updatedAt = now(); st.bankUpdatedAt = now();
+      }
+    } else if (b.action === 'deleteBank') {
+      st.bank = st.bank.filter(x => x.id !== b.id); st.bankUpdatedAt = now();
+    } else if (b.action === 'updateQueue') {
+      const q = st.queue.find(x => x.id === b.id);
+      if (q && q.status === 'pending') q.text = normalize(b.text, st, st.pages.find(p => p.id === q.pageId));
+    } else if (b.action === 'clearLogs') {
+      st.logs = [];
+    } else return send(400, { error: 'action lạ' });
+
+    pruneAll(s);
+    await save(s);
+    return send(200, { ok: true, ...extra, fb: pubStream(w.fb), tiktok: pubStream(w.tiktok) });
+  } catch (e) {
+    return send(500, { error: String(e.message || e) });
+  }
+}
+function pruneAll(s) {
+  for (const email of Object.keys(s.data || {})) {
+    for (const key of ['fb', 'tiktok']) if (s.data[email][key]) pruneStream(s.data[email][key]);
+  }
+}
+
+export const _test = {
+  normalize, hostComments, genQueue, dispatch, dispatchDue, parseFbId, resolveFbUrl,
+  encryptToken, decryptToken, isEncrypted, hashPassword, verifyPassword, legacyHash,
+  makeSession, parseSession, streamDef, ws, pubStream, pruneStream, shouldUseBank,
+  ratioWindow, nextScheduledAt, textKey, normalizeState, ACCOUNTS,
+  setStore(store) { storeOverride = store; },
+  setFetch(fn) { fetchOverride = fn; },
+};

@@ -1,0 +1,382 @@
+#!/usr/bin/env python3
+"""Test mock cho worker.py + stt_pipeline.py. Không gọi mạng thật.
+
+Chạy:  python3 -m unittest tests.worker_test -v   (từ thư mục repo)
+hoặc:  python3 tests/worker_test.py
+"""
+import io
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+import urllib.error
+from unittest import mock
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+import stt_pipeline
+import worker
+
+KEY = "test-worker-key-khong-duoc-lo"
+
+
+class FakeResponse:
+    def __init__(self, payload):
+        self._data = json.dumps(payload).encode()
+
+    def read(self):
+        return self._data
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+class FakeOpener:
+    """Opener giả: hàng đợi kết quả (dict payload / Exception / HTTPError)."""
+
+    def __init__(self, results):
+        self.results = list(results)
+        self.requests = []
+
+    def __call__(self, req, timeout=None):
+        self.requests.append(json.loads(req.data.decode()))
+        if not self.results:
+            raise AssertionError("FakeOpener hết kết quả cho action "
+                                 + self.requests[-1].get("action", "?"))
+        result = self.results.pop(0)
+        if isinstance(result, Exception):
+            raise result
+        return FakeResponse(result)
+
+    def actions(self):
+        return [r["action"] for r in self.requests]
+
+
+def http_error(code, payload=None):
+    return urllib.error.HTTPError(
+        "https://example.invalid/api/app", code, "err", {},
+        io.BytesIO(json.dumps(payload or {"error": "loi"}).encode()))
+
+
+def make_client(opener, sleeps=None, **kw):
+    kw.setdefault("max_retries", 3)
+    kw.setdefault("backoff_base", 1.0)
+    kw.setdefault("backoff_max", 60.0)
+    kw.setdefault("jitter", lambda a, b: 0)
+    if sleeps is not None:
+        kw["sleep"] = sleeps.append
+    return worker.ApiClient("https://example.invalid", KEY,
+                            "user@example.com", "fb", opener=opener, **kw)
+
+
+class RetryTest(unittest.TestCase):
+    def test_push_retry_roi_thanh_cong_backoff_tang_dan(self):
+        sleeps = []
+        opener = FakeOpener([
+            urllib.error.URLError("rot mang"),
+            http_error(503),
+            {"ok": True, "made": 2},
+        ])
+        client = make_client(opener, sleeps)
+        result = client.push_transcript("host noi gi do", worker.WorkerConfig())
+        self.assertEqual(result["made"], 2)
+        self.assertEqual(sleeps, [1.0, 2.0])  # exponential backoff
+        body = opener.requests[-1]
+        self.assertEqual(body["action"], "workerTranscript")
+        self.assertEqual(body["key"], KEY)
+        self.assertEqual(body["commentsPerChunk"], 1)
+
+    def test_http_403_khong_retry_va_khong_lo_key(self):
+        sleeps = []
+        opener = FakeOpener([http_error(403, {"error": "sai key " + KEY})])
+        client = make_client(opener, sleeps)
+        with self.assertRaises(worker.ApiError) as ctx:
+            client.push_transcript("x")
+        self.assertEqual(len(opener.requests), 1)
+        self.assertEqual(sleeps, [])
+        self.assertNotIn(KEY, str(ctx.exception))
+
+    def test_het_retry_thi_raise_retryable(self):
+        opener = FakeOpener([urllib.error.URLError("down")] * 3)
+        client = make_client(opener, [], max_retries=2)
+        with self.assertRaises(worker.ApiError) as ctx:
+            client.poll_jobs()
+        self.assertTrue(ctx.exception.retryable)
+        self.assertEqual(len(opener.requests), 3)
+
+
+class ConfigTest(unittest.TestCase):
+    def test_parse_config_phang_va_long(self):
+        cfg = worker.WorkerConfig.from_api_payload(
+            {"ok": True, "autoChunkSec": 25, "autoSttEngine": "faster-whisper",
+             "autoCommentsPerChunk": 3})
+        self.assertEqual((cfg.chunk_sec, cfg.engine, cfg.comments_per_chunk),
+                         (25, "faster-whisper", 3))
+        cfg2 = worker.WorkerConfig.from_api_payload(
+            {"config": {"chunkSec": 15, "engine": "phowhisper",
+                        "commentsPerChunk": 2}})
+        self.assertEqual((cfg2.chunk_sec, cfg2.engine, cfg2.comments_per_chunk),
+                         (15, "phowhisper", 2))
+
+    def test_config_loi_thi_dung_mac_dinh(self):
+        opener = FakeOpener([http_error(400, {"error": "action la"})])
+        client = make_client(opener, [])
+        cfg = client.fetch_config(worker.WorkerConfig())
+        self.assertEqual((cfg.chunk_sec, cfg.engine, cfg.comments_per_chunk),
+                         (20, "phowhisper", 1))
+
+    def test_cli_ghi_de_config_api(self):
+        args = worker.build_parser().parse_args(
+            ["--email", "a@b.c", "--chunk", "30", "--engine", "faster-whisper"])
+        cfg = worker.apply_cli_overrides(
+            worker.WorkerConfig(25, "phowhisper", 3), args)
+        self.assertEqual((cfg.chunk_sec, cfg.engine, cfg.comments_per_chunk),
+                         (30, "faster-whisper", 3))
+
+
+class HeartbeatTest(unittest.TestCase):
+    def test_heartbeat_fallback_worker_config(self):
+        opener = FakeOpener([
+            http_error(400, {"error": "action la"}),   # workerHeartbeat chua co
+            {"ok": True, "autoChunkSec": 25},          # fallback workerConfig
+            {"ok": True, "autoChunkSec": 25},          # lan sau thang config
+        ])
+        client = make_client(opener, [])
+        self.assertIsNotNone(client.heartbeat())
+        self.assertIsNotNone(client.heartbeat())
+        self.assertEqual(opener.actions(),
+                         ["workerHeartbeat", "workerConfig", "workerConfig"])
+
+
+class TranscriptModeTest(unittest.TestCase):
+    def test_push_tu_dong_transcript(self):
+        opener = FakeOpener([{"ok": True}, {"ok": True}])
+        client = make_client(opener, [])
+        stats = worker.run_transcript_mode(
+            client, worker.WorkerConfig(),
+            stt_pipeline.iter_transcript_lines(
+                ["TRANSCRIPT: cau mot", "", "cau hai"]),
+            use_heartbeat_thread=False)
+        self.assertEqual(stats["pushed"], 2)
+        texts = [r["text"] for r in opener.requests]
+        self.assertEqual(texts, ["cau mot", "cau hai"])
+
+    def test_push_hong_duoc_dem_va_day_lai_khong_crash(self):
+        # Lan 1: het retry (max_retries=0) -> dem. Transcript 2: flush dem
+        # thanh cong roi push tiep.
+        opener = FakeOpener([
+            urllib.error.URLError("down"),
+            {"ok": True}, {"ok": True},
+        ])
+        client = make_client(opener, [], max_retries=0)
+        stats = worker.run_transcript_mode(
+            client, worker.WorkerConfig(), iter(["mot", "hai"]),
+            use_heartbeat_thread=False)
+        self.assertEqual(stats, {"pushed": 2, "buffered": 0, "dropped": 0})
+
+
+class TiktokModeTest(unittest.TestCase):
+    def test_dry_run_poll_ack_dry_run_khong_gia_gui(self):
+        opener = FakeOpener([
+            {"ok": True, "jobs": [{"id": "j1", "text": "hay qua",
+                                   "liveUrl": "https://tiktok.example/live"}]},
+            {"ok": True},  # ack
+        ])
+        client = make_client(opener, [])
+        client.stream = "tiktok"
+        stats = worker.run_tiktok_mode(client, send_real=False, once=True,
+                                       heartbeat_sec=0, sleep=lambda s: None)
+        self.assertEqual(stats["dry_run"], 1)
+        self.assertEqual(stats["acked"], 1)
+        ack = opener.requests[-1]
+        self.assertEqual(ack["action"], "workerAck")
+        self.assertEqual(ack["jobId"], "j1")
+        self.assertEqual(ack["status"], "dry_run")
+        self.assertFalse(ack["ok"])
+        self.assertTrue(ack["dryRun"])
+
+    def test_gui_that_qua_hook_ack_sent(self):
+        opener = FakeOpener([
+            {"ok": True, "jobs": [{"jobId": 7, "comment": "chot don"}]},
+            {"ok": True},
+        ])
+        client = make_client(opener, [])
+        seen = []
+
+        def hook(job):
+            seen.append(job)
+            return {"ok": True, "status": "sent", "externalId": "c123"}
+
+        stats = worker.run_tiktok_mode(client, send_real=True, hook=hook,
+                                       once=True, heartbeat_sec=0,
+                                       sleep=lambda s: None)
+        self.assertEqual(stats["acked"], 1)
+        self.assertEqual(seen[0]["text"], "chot don")
+        ack = opener.requests[-1]
+        self.assertEqual((ack["status"], ack["ok"], ack["externalId"]),
+                         ("sent", True, "c123"))
+
+    def test_hook_loi_ack_failed_khong_crash(self):
+        opener = FakeOpener([
+            {"ok": True, "queue": [{"id": "j9", "text": "x"}]},
+            {"ok": True},
+        ])
+        client = make_client(opener, [])
+
+        def hook(job):
+            raise RuntimeError("trinh duyet sap")
+
+        stats = worker.run_tiktok_mode(client, send_real=True, hook=hook,
+                                       once=True, heartbeat_sec=0,
+                                       sleep=lambda s: None)
+        self.assertEqual(stats["failed"], 1)
+        self.assertEqual(opener.requests[-1]["status"], "failed")
+        self.assertIn("trinh duyet sap", opener.requests[-1]["error"])
+
+    def test_ack_hong_giu_lai_va_khong_thuc_thi_lai_job(self):
+        # Vong 1: poll -> gui that -> ack rot mang (het retry).
+        # Vong 2: poll lai thay cung job -> chi ack lai, khong gui lai.
+        opener = FakeOpener([
+            {"ok": True, "jobs": [{"id": "j1", "text": "mot"}]},
+            urllib.error.URLError("down"),                    # ack vong 1
+            {"ok": True, "jobs": [{"id": "j1", "text": "mot"}]},
+            {"ok": True},                                     # ack lai
+        ])
+        client = make_client(opener, [], max_retries=0)
+        calls = []
+        import time as _time
+        stats = worker.run_tiktok_mode(
+            client, send_real=True,
+            hook=lambda job: calls.append(job["id"]) or {"ok": True},
+            once=False, heartbeat_sec=0, poll_sec=0,
+            deadline=_time.time() + 0.05, sleep=lambda s: _time.sleep(0.01))
+        self.assertEqual(calls, ["j1"])  # chi thuc thi mot lan
+        self.assertEqual(stats["acked"], 1)
+        self.assertEqual(stats["ack_pending"], 0)
+
+
+class SttPipelineTest(unittest.TestCase):
+    def test_capture_chunk_dung_yt_dlp_va_ffmpeg(self):
+        commands = []
+
+        def runner(cmd, capture_output, text, timeout):
+            commands.append(cmd)
+            if "-g" in cmd:
+                return subprocess.CompletedProcess(
+                    cmd, 0, stdout="https://stream.example/x.m3u8?token=bi-mat\n",
+                    stderr="")
+            with open(cmd[-1], "wb") as fh:
+                fh.write(b"RIFFfake")
+            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out = os.path.join(tmp, "chunk.wav")
+            with mock.patch.object(stt_pipeline.shutil, "which",
+                                   lambda name: "/usr/bin/" + name):
+                stt_pipeline.capture_chunk("https://live.example/1", 25, out,
+                                           runner=runner)
+            self.assertTrue(os.path.getsize(out) > 0)
+        self.assertIn("yt-dlp", commands[0][0])
+        self.assertIn("-g", commands[0])
+        ffmpeg_cmd = commands[1]
+        self.assertIn("ffmpeg", ffmpeg_cmd[0])
+        self.assertEqual(ffmpeg_cmd[ffmpeg_cmd.index("-t") + 1], "25")
+        self.assertEqual(ffmpeg_cmd[ffmpeg_cmd.index("-ar") + 1], "16000")
+
+    def test_capture_loi_khong_lo_url_stream(self):
+        def runner(cmd, capture_output, text, timeout):
+            return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="x")
+
+        with mock.patch.object(stt_pipeline.shutil, "which",
+                               lambda name: "/usr/bin/" + name):
+            with self.assertRaises(stt_pipeline.CaptureError) as ctx:
+                stt_pipeline.get_stream_url("https://live.example/1",
+                                            runner=runner)
+        self.assertNotIn("token", str(ctx.exception))
+
+    def test_iter_transcripts_bo_qua_chunk_loi(self):
+        attempts = {"n": 0}
+        sleeps = []
+
+        def capture(url, seconds, out):
+            attempts["n"] += 1
+            if attempts["n"] == 1:
+                raise stt_pipeline.CaptureError("rot mang")
+
+        texts = list(stt_pipeline.iter_transcripts(
+            "https://live.example/1", loops=2, capture_fn=capture,
+            transcribe_fn=lambda wav, engine: "host noi",
+            sleep=sleeps.append))
+        self.assertEqual(texts, ["host noi", "host noi"])
+        self.assertEqual(sleeps, [2.0])  # backoff sau chunk loi
+
+    def test_config_provider_doi_chunk_engine_tung_vong(self):
+        seen = []
+        configs = iter([(15, "faster-whisper"), (30, "phowhisper")])
+
+        def capture(url, seconds, out):
+            seen.append(seconds)
+
+        list(stt_pipeline.iter_transcripts(
+            "https://live.example/1", loops=2, capture_fn=capture,
+            transcribe_fn=lambda wav, engine: seen.append(engine) or "x",
+            config_provider=lambda: next(configs), sleep=lambda s: None))
+        self.assertEqual(seen, [15, "faster-whisper", 30, "phowhisper"])
+
+    def test_parse_transcript_line(self):
+        self.assertEqual(stt_pipeline.parse_transcript_line("TRANSCRIPT: abc"),
+                         "abc")
+        self.assertEqual(stt_pipeline.parse_transcript_line("  thuong  "),
+                         "thuong")
+        self.assertEqual(stt_pipeline.parse_transcript_line(""), "")
+
+
+class MainTest(unittest.TestCase):
+    def test_main_transcript_file_fallback(self):
+        opener = FakeOpener([
+            {"ok": True, "autoChunkSec": 25},   # workerConfig
+            http_error(400),                     # heartbeat chua co
+            {"ok": True},                        # heartbeat fallback config
+            {"ok": True},                        # push transcript
+        ])
+        rc = worker.main(
+            ["--email", "user@example.com", "--minutes", "1"],
+            opener=opener, environ={"WORKER_KEY": KEY},
+            sleep=lambda s: None, transcript_lines=["TRANSCRIPT: xin chao"])
+        self.assertEqual(rc, 0)
+        push = [r for r in opener.requests
+                if r["action"] == "workerTranscript"][0]
+        self.assertEqual(push["text"], "xin chao")
+        self.assertEqual(push["chunkSec"], 25)  # lay tu workerConfig
+
+    def test_main_thieu_worker_key(self):
+        rc = worker.main(["--email", "user@example.com"], environ={})
+        self.assertEqual(rc, 2)
+
+    def test_main_tiktok_dry_run_mac_dinh(self):
+        opener = FakeOpener([
+            http_error(400),                     # workerConfig chua co
+            http_error(400),                     # heartbeat chua co
+            http_error(400),                     # heartbeat fallback config
+            {"ok": True, "jobs": [{"id": "j1", "text": "hi"}]},
+            {"ok": True},                        # ack dry_run
+        ])
+        rc = worker.main(
+            ["--mode", "tiktok-browser", "--email", "user@example.com",
+             "--once", "--minutes", "1", "--heartbeat-sec", "0"],
+            opener=opener, environ={"WORKER_KEY": KEY},
+            sleep=lambda s: None)
+        self.assertEqual(rc, 0)
+        ack = [r for r in opener.requests if r["action"] == "workerAck"][0]
+        self.assertEqual(ack["status"], "dry_run")
+        poll = [r for r in opener.requests if r["action"] == "workerPoll"][0]
+        self.assertEqual(poll["stream"], "tiktok")
+
+
+if __name__ == "__main__":
+    unittest.main()

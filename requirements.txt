@@ -1,0 +1,26 @@
+# Worker Auto Comment Livestream (worker.py + stt_pipeline.py)
+# Bản thân worker chỉ dùng stdlib: đọc transcript file/stdin và poll/ack
+# TikTok dry-run chạy được ngay, không cần cài gì.
+# Các package dưới đây chỉ cần khi tự nghe livestream / gửi TikTok thật.
+#
+# Cài:  pip install -r requirements.txt
+# Ngoài ra cần ffmpeg cài qua hệ điều hành (apt/brew/winget), không có trên PyPI.
+
+# Lấy URL stream livestream để ffmpeg cắt chunk audio.
+yt-dlp>=2024.0
+
+# STT engine "faster-whisper" (CPU int8, model mặc định "small",
+# đổi qua env WHISPER_MODEL).
+faster-whisper>=1.0
+
+# --- Tùy chọn, bỏ comment nếu cần ---
+# STT engine "phowhisper" qua transformers (model mặc định
+# vinai/PhoWhisper-small, đổi qua env PHOWHISPER_MODEL).
+# Kéo theo torch khá nặng; không cài thì đặt engine faster-whisper,
+# hoặc đặt PHOWHISPER_CT2_MODEL trỏ tới bản CTranslate2 của PhoWhisper.
+#transformers>=4.40
+#torch
+
+# Gửi comment TikTok thật qua --send-real --use-playwright
+# (sau khi cài còn cần: playwright install chromium).
+#playwright>=1.44

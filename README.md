@@ -69,3 +69,14 @@ Trong đó `--stream` nhận `fb` hoặc `tiktok`.
 - Luôn kiểm tra `git status` trước khi push; chỉ commit `.env.example` với giá trị rỗng.
 - Không chia sẻ `WORKER_KEY` hoặc token qua chat hay ảnh chụp màn hình.
 - Giao diện web chỉ trả về 4 ký tự cuối của token (`tokenLast4`) để kiểm tra, không hiển thị lại token đầy đủ.
+
+## Vá lỗi audit (22/12/2026)
+- Auto gửi: dispatchDue quét queue cũ + cron Vercel (gói Hobby: cron ngày; khi đang chạy, worker transcript và web poll 5 giây cũng quét comment tới giờ).
+- Giãn cách cộng dồn không dồn lịch; teencode ranh giới từ Unicode, 1 kiểu/comment, dấu chấm cuối câu.
+- Claim dispatching lưu trước khi gọi Graph, retry tối đa 3 lần backoff rồi failed, prune queue/transcript/log, tỉ lệ kho/host theo cửa sổ phiên.
+- Bảo mật: token mã hoá AES-256-GCM, mật khẩu scrypt+salt, session có hạn/thu hồi, rate-limit đăng nhập.
+- Persona + cấu hình worker dùng thật; sinh comment đa dạng, chống trùng gần đây.
+- TikTok: workerPoll/workerAck cho worker trình duyệt (mặc định dry-run, không giả gửi thật).
+- Worker tự chứa trong repo (worker.py + stt_pipeline.py), retry/backoff, heartbeat.
+- Test: `node --test tests/backend.test.mjs` và `python3 tests/worker_test.py`.
+- Env bổ sung: CRON_SECRET, TOKEN_ENC_KEY (tùy chọn, mặc định suy từ AUTH_SECRET).

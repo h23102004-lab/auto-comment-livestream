@@ -1,0 +1,258 @@
+#!/usr/bin/env python3
+"""Pipeline thu audio livestream + STT, tự chứa trong repo auto-cmt-web.
+
+Không phụ thuộc thư mục ngoài repo. Mọi dependency nặng đều tùy chọn và
+import lười (lazy), nên module này import được bằng stdlib thuần:
+
+  - Thu audio: cần `yt-dlp` (lấy URL stream trực tiếp) + `ffmpeg`
+    (cắt chunk WAV 16kHz mono). Thiếu một trong hai -> PipelineUnavailable
+    với hướng dẫn fallback đọc transcript từ stdin/file.
+  - STT engine "faster-whisper": cần package `faster-whisper`.
+  - STT engine "phowhisper": ưu tiên `transformers` pipeline với model
+    vinai/PhoWhisper-* (env PHOWHISPER_MODEL), nếu không có transformers
+    thì thử faster-whisper với model chỉ định qua env PHOWHISPER_CT2_MODEL.
+
+URL stream trực tiếp do yt-dlp trả về có thể chứa token truy cập: tuyệt đối
+không log URL đó hay command line chứa nó. Mọi thông báo lỗi ở đây đều đã
+được làm sạch (không kèm URL/command).
+"""
+import importlib.util
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+ENGINES = ("phowhisper", "faster-whisper")
+DEFAULT_ENGINE = "phowhisper"
+DEFAULT_CHUNK_SEC = 20
+
+
+class PipelineUnavailable(RuntimeError):
+    """Thiếu binary/package cần cho thu audio hoặc STT."""
+
+
+class CaptureError(RuntimeError):
+    """Một chunk thu/STT lỗi (phiên dài nên bỏ chunk này, thử chunk sau)."""
+
+
+def normalize_engine(engine):
+    e = str(engine or "").strip().lower().replace("_", "-")
+    if e in ("phowhisper", "pho-whisper"):
+        return "phowhisper"
+    if e in ("faster-whisper", "fasterwhisper", "whisper"):
+        return "faster-whisper"
+    return DEFAULT_ENGINE
+
+
+def clamp_chunk(seconds, default=DEFAULT_CHUNK_SEC):
+    try:
+        value = int(float(seconds))
+    except (TypeError, ValueError):
+        return default
+    return max(5, min(120, value))
+
+
+def find_ytdlp(which=None):
+    """Trả về argv prefix cho yt-dlp, hoặc None nếu không có."""
+    which = which or shutil.which
+    exe = which("yt-dlp")
+    if exe:
+        return [exe]
+    if importlib.util.find_spec("yt_dlp") is not None:
+        return [sys.executable, "-m", "yt_dlp"]
+    return None
+
+
+def find_ffmpeg(which=None):
+    return (which or shutil.which)("ffmpeg")
+
+
+def capture_available(which=None):
+    return bool(find_ytdlp(which) and find_ffmpeg(which))
+
+
+def stt_available(engine):
+    engine = normalize_engine(engine)
+    if engine == "phowhisper":
+        return (importlib.util.find_spec("transformers") is not None
+                or importlib.util.find_spec("faster_whisper") is not None)
+    return importlib.util.find_spec("faster_whisper") is not None
+
+
+def require_pipeline(engine):
+    """Fail-fast với hướng dẫn rõ ràng thay vì crash giữa phiên."""
+    missing = []
+    if not find_ytdlp():
+        missing.append("yt-dlp")
+    if not find_ffmpeg():
+        missing.append("ffmpeg")
+    if not stt_available(engine):
+        missing.append("faster-whisper (hoặc transformers cho PhoWhisper)")
+    if missing:
+        raise PipelineUnavailable(
+            "Thiếu " + ", ".join(missing) + " để tự nghe livestream. "
+            "Cài bằng: pip install -r requirements.txt (ffmpeg cài qua hệ điều hành), "
+            "hoặc chạy fallback: worker.py --transcript-file <file> / --stdin.")
+
+
+def _run_capture(cmd, runner, timeout):
+    try:
+        return runner(cmd, capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        raise CaptureError("thu audio quá thời gian chờ")
+    except OSError:
+        raise CaptureError("không chạy được công cụ thu audio")
+
+
+def get_stream_url(url, runner=subprocess.run, timeout=60, which=None):
+    """yt-dlp -g lấy URL stream trực tiếp. URL kết quả KHÔNG được log."""
+    ytdlp = find_ytdlp(which)
+    if not ytdlp:
+        raise PipelineUnavailable("Thiếu yt-dlp để lấy stream livestream.")
+    cmd = ytdlp + ["--no-playlist", "--no-warnings", "-f", "bestaudio/best",
+                   "-g", url]
+    proc = _run_capture(cmd, runner, timeout)
+    lines = [ln.strip() for ln in (proc.stdout or "").splitlines() if ln.strip()]
+    if proc.returncode != 0 or not lines:
+        raise CaptureError("yt-dlp không lấy được stream (live chưa chạy, "
+                           "link sai, hoặc nền tảng chặn).")
+    return lines[0]
+
+
+def capture_chunk(url, seconds, out_path, runner=subprocess.run,
+                  which=None):
+    """Cắt một chunk WAV 16kHz mono từ livestream vào out_path."""
+    ffmpeg = find_ffmpeg(which)
+    if not ffmpeg:
+        raise PipelineUnavailable("Thiếu ffmpeg để cắt audio livestream.")
+    seconds = clamp_chunk(seconds)
+    stream_url = get_stream_url(url, runner=runner, which=which)
+    cmd = [ffmpeg, "-nostdin", "-y", "-i", stream_url,
+           "-t", str(seconds), "-vn", "-ar", "16000", "-ac", "1", out_path]
+    proc = _run_capture(cmd, runner, timeout=seconds + 60)
+    if proc.returncode != 0 or not os.path.exists(out_path) \
+            or os.path.getsize(out_path) == 0:
+        raise CaptureError("ffmpeg không cắt được chunk audio từ livestream.")
+    return out_path
+
+
+# --- STT ---------------------------------------------------------------------
+# Cache model theo (engine, model) để phiên 3-4 tiếng không nạp lại mỗi chunk.
+_MODEL_CACHE = {}
+
+
+def _faster_whisper_transcribe(wav_path, model_name):
+    key = ("faster-whisper", model_name)
+    model = _MODEL_CACHE.get(key)
+    if model is None:
+        try:
+            from faster_whisper import WhisperModel
+        except ImportError:
+            raise PipelineUnavailable(
+                "Thiếu package faster-whisper. Cài: pip install -r requirements.txt")
+        model = WhisperModel(model_name, device="cpu", compute_type="int8")
+        _MODEL_CACHE[key] = model
+    segments, _info = model.transcribe(wav_path, language="vi", vad_filter=True)
+    return " ".join(seg.text for seg in segments).strip()
+
+
+def _phowhisper_transcribe(wav_path, model_name):
+    key = ("phowhisper", model_name)
+    pipe = _MODEL_CACHE.get(key)
+    if pipe is None:
+        if importlib.util.find_spec("transformers") is not None:
+            from transformers import pipeline
+            pipe = pipeline("automatic-speech-recognition", model=model_name)
+            _MODEL_CACHE[key] = pipe
+        elif os.environ.get("PHOWHISPER_CT2_MODEL"):
+            return _faster_whisper_transcribe(
+                wav_path, os.environ["PHOWHISPER_CT2_MODEL"])
+        else:
+            raise PipelineUnavailable(
+                "PhoWhisper cần package transformers (xem requirements.txt) "
+                "hoặc đặt PHOWHISPER_CT2_MODEL trỏ tới bản CTranslate2 để "
+                "chạy qua faster-whisper; hoặc đổi engine sang faster-whisper.")
+    result = pipe(wav_path)
+    if isinstance(result, dict):
+        return str(result.get("text", "")).strip()
+    return str(result or "").strip()
+
+
+def transcribe(wav_path, engine=DEFAULT_ENGINE, model=None):
+    """STT một file WAV -> text tiếng Việt (rỗng nếu host không nói gì)."""
+    engine = normalize_engine(engine)
+    if engine == "phowhisper":
+        model = model or os.environ.get("PHOWHISPER_MODEL", "vinai/PhoWhisper-small")
+        return _phowhisper_transcribe(wav_path, model)
+    model = model or os.environ.get("WHISPER_MODEL", "small")
+    return _faster_whisper_transcribe(wav_path, model)
+
+
+# --- Nguồn transcript ---------------------------------------------------------
+
+def parse_transcript_line(line):
+    """'TRANSCRIPT: ...' hoặc dòng text thường -> text; dòng rỗng -> ''."""
+    text = str(line or "").strip()
+    if text.upper().startswith("TRANSCRIPT:"):
+        text = text[len("TRANSCRIPT:"):].strip()
+    return text
+
+
+def iter_transcript_lines(lines):
+    for line in lines:
+        text = parse_transcript_line(line)
+        if text:
+            yield text
+
+
+def iter_transcripts(url, chunk_sec=DEFAULT_CHUNK_SEC, engine=DEFAULT_ENGINE,
+                     loops=0, deadline=None, config_provider=None,
+                     capture_fn=None, transcribe_fn=None,
+                     sleep=time.sleep, log=lambda msg: None,
+                     backoff_base=2.0, backoff_max=60.0):
+    """Generator transcript từ livestream, không bao giờ crash vì 1 chunk lỗi.
+
+    loops=0 nghĩa là chạy tới deadline (epoch giây) hoặc vô hạn.
+    config_provider() -> (chunk_sec, engine) được gọi trước mỗi chunk để
+    cấu hình mới từ API (workerConfig) áp dụng ngay cho chunk kế tiếp.
+    Lỗi thu/STT liên tiếp: nghỉ exponential backoff rồi thử lại.
+    """
+    capture_fn = capture_fn or capture_chunk
+    transcribe_fn = transcribe_fn or transcribe
+    done = 0
+    failures = 0
+    while True:
+        if loops and done >= loops:
+            return
+        if deadline is not None and time.time() >= deadline:
+            return
+        chunk, eng = chunk_sec, engine
+        if config_provider is not None:
+            try:
+                chunk, eng = config_provider()
+            except Exception:
+                pass  # giữ cấu hình hiện tại, không để config giết phiên
+        chunk = clamp_chunk(chunk)
+        eng = normalize_engine(eng)
+        tmpdir = tempfile.mkdtemp(prefix="auto-cmt-chunk-")
+        wav = os.path.join(tmpdir, "chunk.wav")
+        try:
+            capture_fn(url, chunk, wav)
+            text = transcribe_fn(wav, eng)
+        except PipelineUnavailable:
+            raise  # thiếu công cụ: fail-fast, retry cũng không ích gì
+        except Exception as exc:  # rớt mạng/live chập chờn: bỏ chunk, thử lại
+            failures += 1
+            delay = min(backoff_max, backoff_base * (2 ** (failures - 1)))
+            log("chunk lỗi (%s), thử lại sau %.0fs" % (type(exc).__name__, delay))
+            sleep(delay)
+            continue
+        finally:
+            shutil.rmtree(tmpdir, ignore_errors=True)
+        failures = 0
+        done += 1
+        text = (text or "").strip()
+        if text:
+            yield text
