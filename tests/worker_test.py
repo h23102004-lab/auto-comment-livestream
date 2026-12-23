@@ -128,7 +128,7 @@ class ConfigTest(unittest.TestCase):
         client = make_client(opener, [])
         cfg = client.fetch_config(worker.WorkerConfig())
         self.assertEqual((cfg.chunk_sec, cfg.engine, cfg.comments_per_chunk),
-                         (20, "phowhisper", 1))
+                         (20, "faster-whisper", 1))
 
     def test_cli_ghi_de_config_api(self):
         args = worker.build_parser().parse_args(
@@ -327,6 +327,41 @@ class SttPipelineTest(unittest.TestCase):
             transcribe_fn=lambda wav, engine: seen.append(engine) or "x",
             config_provider=lambda: next(configs), sleep=lambda s: None))
         self.assertEqual(seen, [15, "faster-whisper", 30, "phowhisper"])
+
+    def test_phowhisper_thieu_transformers_tu_roi_ve_faster_whisper(self):
+        def fake_find_spec(name):
+            return object() if name == "faster_whisper" else None
+
+        with mock.patch.object(stt_pipeline.importlib.util, "find_spec",
+                               fake_find_spec), \
+                mock.patch.dict(os.environ, {}, clear=False), \
+                mock.patch.object(stt_pipeline, "_faster_whisper_transcribe",
+                                  return_value="host noi") as fw:
+            os.environ.pop("PHOWHISPER_CT2_MODEL", None)
+            self.assertEqual(
+                stt_pipeline.transcribe("chunk.wav", engine="phowhisper"),
+                "host noi")
+        fw.assert_called_once()
+
+    def test_ytdlp_no_check_cert_chi_khi_bat_env(self):
+        commands = []
+
+        def runner(cmd, capture_output, text, timeout):
+            commands.append(cmd)
+            return subprocess.CompletedProcess(
+                cmd, 0, stdout="https://stream.example/x.m3u8\n", stderr="")
+
+        with mock.patch.object(stt_pipeline.shutil, "which",
+                               lambda name: "/usr/bin/" + name):
+            with mock.patch.dict(os.environ, {}, clear=False):
+                os.environ.pop("YTDLP_NO_CHECK_CERT", None)
+                stt_pipeline.get_stream_url("https://live.example/1",
+                                            runner=runner)
+            with mock.patch.dict(os.environ, {"YTDLP_NO_CHECK_CERT": "1"}):
+                stt_pipeline.get_stream_url("https://live.example/1",
+                                            runner=runner)
+        self.assertNotIn("--no-check-certificates", commands[0])
+        self.assertIn("--no-check-certificates", commands[1])
 
     def test_parse_transcript_line(self):
         self.assertEqual(stt_pipeline.parse_transcript_line("TRANSCRIPT: abc"),
