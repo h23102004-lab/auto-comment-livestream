@@ -119,7 +119,7 @@ function streamDef(platform) {
     runState: 'stopped', mode: 'dry_run', bankRatio: 50, bank: [], bankUpdatedAt: 0, pages: [],
     queue: [], transcripts: [], logs: [], spacingMin: 45, spacingMax: 90, hourlyLimit: 30,
     lastPageIdx: -1, hostCount: 0, bankCount: 0, sessionStartedAt: 0, lastScheduledAt: 0,
-    autoApprove: true, autoChunkSec: 20, autoSttEngine: 'phowhisper', autoCommentsPerChunk: 1,
+    autoApprove: true, autoChunkSec: 20, autoSttEngine: 'faster-whisper', autoCommentsPerChunk: 1,
     commentsPerTranscript: 3, lowercaseStart: true, speed: 1,
     rules: [['chị', ['cj', 'c']], ['anh', ['a']], ['em', ['e']], ['không', ['ko', 'k', 'kh']],
       ['mình', ['mk']], ['được', ['đc']], ['với', ['vs']], ['luôn', ['lun']]]
@@ -794,7 +794,7 @@ async function runHandler(req, res) {
       if (p) { p.token = ''; p.verificationStatus = 'awaiting_token'; }
     } else if (b.action === 'saveAutoSettings') {
       st.autoChunkSec = Math.max(15, Math.min(30, +b.autoChunkSec || 20));
-      st.autoSttEngine = b.autoSttEngine === 'faster-whisper' ? 'faster-whisper' : 'phowhisper';
+      st.autoSttEngine = b.autoSttEngine === 'phowhisper' ? 'phowhisper' : 'faster-whisper';
       st.autoCommentsPerChunk = Math.max(1, Math.min(20, +b.autoCommentsPerChunk || 1));
       st.commentsPerTranscript = Math.max(1, Math.min(20, +b.commentsPerTranscript || 3));
       st.lowercaseStart = !!b.lowercaseStart;
