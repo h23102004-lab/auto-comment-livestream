@@ -162,9 +162,14 @@ const clampCommentLimit = (v, fallback = MAX_COMMENTS_PER_TRANSCRIPT) => {
   return Math.max(MIN_COMMENTS_PER_TRANSCRIPT,
     Math.min(MAX_COMMENTS_PER_TRANSCRIPT, Number.isFinite(n) && n > 0 ? Math.round(n) : fallback));
 };
-const DEFAULT_GEMINI_MODEL = 'gemini-2.5-flash';
+// 23/12/2026: gemini-2.5-flash trả 404 "no longer available to new users"
+// với project/key mới. Flash Lite là model thay thế Google chỉ định; nếu
+// model cấu hình vẫn 404, server tự ListModels và chuyển sang Flash khả dụng.
+const DEFAULT_GEMINI_MODEL = 'gemini-3.5-flash-lite';
+const DEPRECATED_GEMINI_MODELS = { 'gemini-2.5-flash': DEFAULT_GEMINI_MODEL };
 const validGeminiModel = v => {
-  const m = String(v || process.env.GEMINI_MODEL || DEFAULT_GEMINI_MODEL).trim();
+  const raw = String(v || process.env.GEMINI_MODEL || DEFAULT_GEMINI_MODEL).trim().replace(/^models\//i, '');
+  const m = DEPRECATED_GEMINI_MODELS[raw.toLowerCase()] || raw;
   return /^[a-z0-9][a-z0-9._-]{1,80}$/i.test(m) ? m : DEFAULT_GEMINI_MODEL;
 };
 function streamDef(platform) {
@@ -175,7 +180,7 @@ function streamDef(platform) {
     lastPageIdx: -1, hostCount: 0, bankCount: 0, sessionStartedAt: 0, lastScheduledAt: 0,
     autoApprove: true, autoChunkSec: 20, autoSttEngine: 'faster-whisper', autoCommentsPerChunk: 2,
     commentsPerTranscript: 2, lowercaseStart: true, speed: 1,
-    geminiApiKey: '', geminiKeyLast4: '', geminiModel: 'gemini-2.5-flash',
+    geminiApiKey: '', geminiKeyLast4: '', geminiModel: DEFAULT_GEMINI_MODEL,
     rules: [['chị', ['cj', 'c']], ['anh', ['a']], ['em', ['e']], ['không', ['ko', 'k', 'kh']],
       ['mình', ['mk']], ['được', ['đc']], ['với', ['vs']], ['luôn', ['lun']]]
       .map((r, i) => ({ id: 'r' + i, fromText: r[0], toText: r[1][0], toVariants: r[1], enabled: true })),
@@ -399,7 +404,13 @@ function normalize(t, st, page) {
       if (h % 4 === 0) s = stripDiacritics(s);
     }
   }
-  if (s && st?.lowercaseStart !== false && !correct) s = s[0].toLowerCase() + s.slice(1);
+  // Persona sai/thiếu dấu (hoặc lowercaseStart bật) phải giống người thường gõ
+  // vội: viết thường TOÀN BỘ, kể cả tên dịch vụ/thương hiệu/thực thể trích từ
+  // transcript (Restylen -> restylen, Tam -> tam). Persona đúng dấu được giữ
+  // nguyên hoa tên riêng.
+  const forceLowercase = !correct
+    && (page?.personaSpelling === 'natural' || st?.lowercaseStart !== false);
+  if (s && forceLowercase) s = s.toLowerCase();
   s = s.replace(/[!?…]+$/u, '').replace(/\.+$/u, '');
   if (s) s += '.';
   return s;
@@ -476,7 +487,7 @@ const ENTITY_STOP = new Set([
 ]);
 const KNOWN_HOST_TERMS = [
   'rejuran healer', 'rejuran', 'healer', 'hido ludo', 'ludo', 'fuller', 'filler',
-  'skin booster', 'skim putter', 'resilido', 'peel', 'makeup', 'combo',
+  'skin booster', 'skim putter', 'resilido', 'restylen', 'peel', 'makeup', 'combo',
 ];
 const HOST_IDEA_PATTERNS = [
   /bù đắp(?:\s+\p{L}+){0,4}/iu,
@@ -641,6 +652,10 @@ function validateAiComments(raw, { text, count, recentKeys = new Set(), st = nul
       && !/(?:cam kết|chính hãng|\d)/iu.test(String(text || '')))
       return { ok: false, error: 'comment bịa giá/cam kết ngoài transcript' };
     const normalized = normalize(original, st, page);
+    const forceLowercase = page?.personaSpelling !== 'correct'
+      && (page?.personaSpelling === 'natural' || st?.lowercaseStart !== false);
+    if (forceLowercase && /\p{Lu}/u.test(normalized))
+      return { ok: false, error: 'comment còn chữ hoa ở persona sai/thiếu dấu' };
     if (!normalized.endsWith('.') || normalized.endsWith('..'))
       return { ok: false, error: 'comment thiếu dấu chấm cuối' };
     const key = textKey(normalized);
@@ -661,15 +676,21 @@ function validateAiComments(raw, { text, count, recentKeys = new Set(), st = nul
   }
   return { ok: true, comments };
 }
-function buildGeminiPrompt({ text, count, recentTranscripts = [], recentComments = [], pages = [], repairError = '', previous = '' }) {
-  const personas = pages.filter(p => p.enabled).slice(0, 8).map(p =>
+function buildGeminiPrompt({ text, count, recentTranscripts = [], recentComments = [], pages = [], page = null, repairError = '', previous = '' }) {
+  const selectedPages = page ? [page] : pages.filter(p => p.enabled).slice(0, 8);
+  const correctSpelling = selectedPages.length > 0
+    && selectedPages.every(p => p.personaSpelling === 'correct');
+  const personas = selectedPages.map(p =>
     `- hiểu biết ${p.personaKnowledge === 'medium' ? 'trung' : 'thấp'}, gõ ${p.personaSpelling === 'correct' ? 'đúng dấu' : 'sai/thiếu dấu tự nhiên'}${p.personaProfile ? ', hồ sơ: ' + String(p.personaProfile).slice(0, 120) : ''}${p.personaNotes ? ', lưu ý: ' + String(p.personaNotes).slice(0, 120) : ''}`).join('\n');
   return [
     'Bạn viết comment livestream tiếng Việt dưới vai người xem thường.',
     `Trả JSON đúng schema {"comments":[...]} gồm ĐÚNG ${count} comment.`,
     'Mỗi comment chỉ hỏi đúng một ý/thực thể host vừa nói trong transcript mới nhất; dùng ngữ cảnh gần đây chỉ để hiểu, không hỏi ý cũ đã qua.',
     'Người xem hiểu biết thấp, đời thường. Teencode nhất quán một kiểu trong từng comment (chị=cj hoặc c; em=e; không=ko/k/kh chọn một kiểu), kết thúc bằng dấu chấm.',
-    'Cấm thuật ngữ hoá học. Cấm bịa giá, cam kết, hiệu quả hoặc thông tin ngoài transcript. STT có thể nhiễu: hỏi lại đúng cụm host nói, không tự khẳng định cụm đó là gì.',
+    correctSpelling
+      ? 'Persona đúng dấu: được viết hoa tên riêng/dịch vụ đúng chính tả.'
+      : 'Persona sai/thiếu dấu: viết thường TOÀN BỘ comment, kể cả chữ đầu câu và tên dịch vụ/thương hiệu/thực thể; ví dụ restylen, không viết Restylen. Không viết hoa bất kỳ chữ nào.',
+    'Cấm thuật ngữ hoá học. Cấm bịa giá, cam kết, hiệu quả hoặc thông tin ngoài transcript. STT có thể nhiễu: hỏi lại đúng cụm host nói, không tự khẳng định cụm đó là gì. Cụm nghe chưa rõ kiểu “Tam” có thể là “tặng kèm”: hỏi lại host vừa nói tặng kèm hay tên riêng, tuyệt đối không khẳng định Tam là tên dịch vụ/thương hiệu.',
     'Cấm câu generic như “e hỏi chút”, “c ơi e hỏi cái này”, “chị tư vấn giúp em với ạ” nếu không gắn thực thể/ý cụ thể.',
     personas ? `Persona Page:\n${personas}` : 'Persona Page: hiểu biết thấp, gõ sai/thiếu dấu tự nhiên.',
     recentTranscripts.length ? `Transcript gần đây:\n${recentTranscripts.slice(0, 4).map(x => '- ' + String(x).slice(0, 500)).join('\n')}` : '',
@@ -685,10 +706,51 @@ function parseGeminiResponse(json) {
   const cleaned = text.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '');
   return JSON.parse(cleaned);
 }
-async function callGeminiOnce(st, prompt, count) {
+function safeGeminiMessage(v) {
+  return String(v || '').replace(/AIza[0-9A-Za-z_-]{10,}/g, '[key]')
+    .replace(/\s+/g, ' ').trim().slice(0, 260);
+}
+function geminiHttpError(status, json, model = '') {
+  const detail = safeGeminiMessage(json?.error?.message || json?.error?.status || '');
+  const e = Error(`Gemini HTTP ${status}${model ? ` (model ${model})` : ''}${detail ? ': ' + detail : ''}`);
+  e.status = status;
+  e.model = model;
+  e.retryable = status === 429 || status >= 500;
+  return e;
+}
+async function listGeminiModels(st) {
   const ai = geminiKeyInfo(st);
   if (!ai.key) throw Error('chưa cấu hình Gemini API key');
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(ai.model)}:generateContent`;
+  const r = await doFetch('https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000', {
+    method: 'GET',
+    headers: { 'x-goog-api-key': ai.key },
+    signal: AbortSignal.timeout(8000),
+  });
+  let json = {};
+  try { json = await r.json(); } catch { /* xử lý theo status dưới */ }
+  if (!r.ok) throw geminiHttpError(r.status, json);
+  return (Array.isArray(json.models) ? json.models : [])
+    .filter(m => !m.supportedGenerationMethods
+      || m.supportedGenerationMethods.includes('generateContent'))
+    .map(m => String(m.name || '').replace(/^models\//, ''))
+    .filter(Boolean);
+}
+function geminiFlashCandidates(available, configured) {
+  const usable = [...new Set(available.map(validGeminiModel))]
+    .filter(m => /flash/i.test(m) && !/(pro|image|audio|live|tts|embedding)/i.test(m));
+  const preferred = [configured, DEFAULT_GEMINI_MODEL, 'gemini-3.5-flash-lite',
+    'gemini-3.8-flash', 'gemini-2.5-flash-lite'];
+  const ranked = usable.sort((a, b) => {
+    const lite = Number(/lite/i.test(b)) - Number(/lite/i.test(a));
+    return lite || b.localeCompare(a, undefined, { numeric: true });
+  });
+  return [...new Set([...preferred.filter(m => usable.includes(m)), ...ranked])];
+}
+async function callGeminiOnce(st, prompt, count, modelOverride = '') {
+  const ai = geminiKeyInfo(st);
+  if (!ai.key) throw Error('chưa cấu hình Gemini API key');
+  const model = validGeminiModel(modelOverride || ai.model);
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
   const r = await doFetch(url, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'x-goog-api-key': ai.key },
@@ -714,27 +776,43 @@ async function callGeminiOnce(st, prompt, count) {
   });
   let json = {};
   try { json = await r.json(); } catch { /* xử lý theo status dưới */ }
-  if (!r.ok) {
-    const e = Error(`Gemini HTTP ${r.status}`);
-    e.status = r.status;
-    e.retryable = r.status === 429 || r.status >= 500;
-    throw e;
-  }
+  if (!r.ok) throw geminiHttpError(r.status, json, model);
   return parseGeminiResponse(json);
 }
 async function generateAiHostComments(st, { text, count, recentTranscripts = [], recentComments = [], recentKeys = new Set(), page = null }) {
   const pages = st.pages || [];
   let repairError = '', previous = '', transientRetried = false;
-  for (let attempt = 0; attempt < 3; attempt++) {
-    const prompt = buildGeminiPrompt({ text, count, recentTranscripts, recentComments, pages, repairError, previous });
+  let model = geminiKeyInfo(st).model;
+  let modelFallbackTried = false;
+  let availableModels = [];
+  for (let attempt = 0; attempt < 6; attempt++) {
+    const prompt = buildGeminiPrompt({ text, count, recentTranscripts, recentComments, pages, page, repairError, previous });
     try {
-      const raw = await callGeminiOnce(st, prompt, count);
+      const raw = await callGeminiOnce(st, prompt, count, model);
       const valid = validateAiComments(raw, { text, count, recentKeys, st, page });
-      if (valid.ok) return { comments: valid.comments, source: 'ai-host' };
+      if (valid.ok) {
+        st.geminiModel = model; // tự chữa cấu hình cũ/404 cho các lượt sau
+        return { comments: valid.comments, source: 'ai-host', model, availableModels };
+      }
       if (repairError) throw Error('Gemini output không đạt sau sửa: ' + valid.error);
       repairError = valid.error;
       previous = JSON.stringify(raw).slice(0, 500);
     } catch (e) {
+      if (e?.status === 404 && !modelFallbackTried) {
+        modelFallbackTried = true;
+        try {
+          availableModels = await listGeminiModels(st);
+        } catch (listErr) {
+          throw Error(`${e.message}; ListModels cũng lỗi: ${listErr.message}`);
+        }
+        const candidates = geminiFlashCandidates(availableModels, model)
+          .filter(m => m !== model);
+        if (!candidates.length)
+          throw Error(`${e.message}; ListModels không có Flash generateContent khả dụng (${availableModels.slice(0, 12).join(', ') || 'rỗng'})`);
+        model = candidates[0];
+        repairError = ''; previous = '';
+        continue;
+      }
       if (e?.retryable && !transientRetried) {
         transientRetried = true;
         await new Promise(r => setTimeout(r, 300));
@@ -744,6 +822,40 @@ async function generateAiHostComments(st, { text, count, recentTranscripts = [],
     }
   }
   throw Error('Gemini output không đạt');
+}
+// Test AI thật phía server: ListModels + generateContent transcript mẫu.
+// Không ghi queue, không dispatch, không trả key; chỉ trả model/comment mẫu.
+async function testGemini(st, { text = '', page = null } = {}) {
+  const ai = geminiKeyInfo(st);
+  if (!ai.configured) return { ok: false, source: 'fallback-host', model: ai.model,
+    configuredModel: ai.model, availableFlashModels: [], comments: [],
+    error: 'chưa cấu hình Gemini API key' };
+  const sample = String(text || '').trim().slice(0, 1200)
+    || 'Chị nói Restylen được tặng kèm hay Tam là tên dịch vụ vậy, đoạn tặng kèm em chưa nghe rõ, chị nhắc lại giúp em với ạ.';
+  const testPage = page || st.pages.find(p => p.enabled) || {
+    personaKnowledge: 'low', personaSpelling: 'natural', personaProfile: '', personaNotes: '',
+  };
+  let availableModels = [];
+  let listError = '';
+  try { availableModels = await listGeminiModels(st); }
+  catch (e) { listError = String(e.message || e).slice(0, 320); }
+  try {
+    const made = await generateAiHostComments(st, {
+      text: sample, count: 1, recentTranscripts: [], recentComments: [],
+      recentKeys: new Set(), page: testPage,
+    });
+    return { ok: true, source: made.source, model: made.model,
+      configuredModel: ai.model,
+      availableFlashModels: geminiFlashCandidates(
+        availableModels.length ? availableModels : made.availableModels || [], made.model),
+      comments: made.comments, sample, listError };
+  } catch (e) {
+    return { ok: false, source: 'fallback-host', model: st.geminiModel || ai.model,
+      configuredModel: ai.model,
+      availableFlashModels: geminiFlashCandidates(availableModels, ai.model),
+      comments: [], sample, listError,
+      error: String(e.message || e).slice(0, 420) };
+  }
 }
 async function generateHostComments(st, { text, count, recentTranscripts = [], recentKeys = new Set(), page = null }) {
   const recentComments = st.queue.slice(-12).map(q => q.text);
@@ -756,7 +868,7 @@ async function generateHostComments(st, { text, count, recentTranscripts = [], r
         .map(c => normalize(c, st, page))
         .filter((c, i, arr) => !recentKeys.has(textKey(c)) && arr.findIndex(x => textKey(x) === textKey(c)) === i)
         .slice(0, count);
-      return { comments: fallback, source: 'fallback-host', fallbackReason: String(e.message || e).slice(0, 160) };
+      return { comments: fallback, source: 'fallback-host', fallbackReason: String(e.message || e).slice(0, 420) };
     }
   }
   const fallback = hostComments(text, page, recentKeys)
@@ -1237,7 +1349,7 @@ async function runHandler(req, res, parsedBody) {
     }
 
     // Worker endpoints (WORKER_KEY): transcript vào, TikTok pull/ack ra
-    if (['workerTranscript', 'workerPoll', 'workerAck', 'workerConfig', 'workerHeartbeat'].includes(b.action)) {
+    if (['workerTranscript', 'workerPoll', 'workerAck', 'workerConfig', 'workerHeartbeat', 'workerGeminiTest'].includes(b.action)) {
       if (!safeEq(b.key, process.env.WORKER_KEY)) return send(403, { error: 'worker key sai' });
       const email = String(b.email || '').toLowerCase();
       if (!ACCOUNTS[email]) return send(403, { error: 'email sai' });
@@ -1245,7 +1357,25 @@ async function runHandler(req, res, parsedBody) {
       const config = {
         autoChunkSec: st.autoChunkSec, autoSttEngine: st.autoSttEngine,
         autoCommentsPerChunk: clampCommentLimit(st.autoCommentsPerChunk), commentsPerTranscript: clampCommentLimit(st.commentsPerTranscript), runState: st.runState, mode: st.mode,
+        geminiConfigured: geminiKeyInfo(st).configured, geminiModel: geminiKeyInfo(st).model,
+        pending: st.queue.filter(q => q.status === 'pending').length,
+        dispatching: st.queue.filter(q => q.status === 'dispatching').length,
+        enabledPages: st.pages.filter(pg => pg.enabled).length,
       };
+      if (b.action === 'workerGeminiTest') {
+        // Chẩn đoán bằng WORKER_KEY: ListModels + generateContent mẫu, tuyệt đối
+        // không ghi queue/dispatch/gửi live. Chỉ trả model + comment mẫu.
+        const result = await testGemini(st, { text: b.text });
+        log(st, result.ok ? 'ok' : 'warn', result.ok
+          ? `Test Gemini ai-host đạt · model ${result.model} · “${result.comments[0] || ''}”`
+          : `Test Gemini chưa đạt · ${result.error || 'lỗi không rõ'}`);
+        pruneAll(s); await save(s);
+        return send(200, { ok: result.ok, ...result,
+          config: { ...config, geminiModel: result.model,
+            pending: st.queue.filter(q => q.status === 'pending').length,
+            dispatching: st.queue.filter(q => q.status === 'dispatching').length },
+          runState: st.runState, mode: st.mode });
+      }
       if (b.action === 'workerConfig' || b.action === 'workerHeartbeat') {
         st.workerLastSeenAt = now(); st.workerStatus = String(b.status || 'running').slice(0, 50);
         // Heartbeat worker = nhịp scheduler thay cron Vercel Hobby (1 lần/ngày):
@@ -1571,6 +1701,14 @@ async function runHandler(req, res, parsedBody) {
       }
       const ai = geminiKeyInfo(st);
       extra = { geminiConfigured: ai.configured, geminiKeySource: ai.source, geminiKeyLast4: ai.last4, geminiModel: ai.model };
+    } else if (b.action === 'testGemini') {
+      const result = await testGemini(st, { text: b.text });
+      const ai = geminiKeyInfo(st);
+      extra = { geminiTest: result, geminiConfigured: ai.configured,
+        geminiKeySource: ai.source, geminiKeyLast4: ai.last4, geminiModel: result.model };
+      log(st, result.ok ? 'ok' : 'warn', result.ok
+        ? `Test Gemini ai-host đạt · model ${result.model} · “${result.comments[0] || ''}”`
+        : `Test Gemini chưa đạt · ${result.error || 'lỗi không rõ'}`);
     } else if (b.action === 'saveRule') {
       const fromText = String(b.fromText || '').trim();
       const toVariants = parseVariants(b.toVariants?.length ? b.toVariants : b.toText);
@@ -1624,6 +1762,7 @@ export const _test = {
   MIN_COMMENTS_PER_TRANSCRIPT, MAX_COMMENTS_PER_TRANSCRIPT,
   geminiKeyInfo, validGeminiModel, buildGeminiPrompt, validateAiComments,
   generateAiHostComments, generateHostComments, DEFAULT_GEMINI_MODEL,
+  listGeminiModels, geminiFlashCandidates, testGemini,
   setStore(store) { storeOverride = store; },
   setFetch(fn) { fetchOverride = fn; },
 };

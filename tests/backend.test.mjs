@@ -308,6 +308,7 @@ test('Gemini: key lưu mã hoá, API/UI state không lộ key rõ', async () => 
   assert.equal(r.code, 200);
   assert.equal(r.json.geminiConfigured, true);
   assert.equal(r.json.geminiKeyLast4, 'abcd');
+  assert.equal(r.json.geminiModel, 'gemini-3.5-flash-lite', 'model 2.5-flash đã đóng tự chuyển Flash Lite');
   assert.equal(r.json.fb.geminiApiKey, undefined);
   assert.ok(!JSON.stringify(r.json).includes(secret));
   const stored = store.state.data['admin@test.vn'].fb.geminiApiKey;
@@ -319,7 +320,7 @@ test('Gemini mock: transcript Hido Ludo sinh ai-host bám ý, đúng 2', async (
   let calls = 0;
   T.setFetch(async (url, opts) => {
     calls++;
-    assert.match(url, /generativelanguage\.googleapis\.com\/v1beta\/models\/gemini-2\.5-flash:generateContent/);
+    assert.match(url, /generativelanguage\.googleapis\.com\/v1beta\/models\/gemini-3\.5-flash-lite:generateContent/);
     assert.equal(opts.headers['x-goog-api-key'], 'AIza-test-gemini-key-1234567890abcd');
     const body = JSON.parse(opts.body);
     assert.match(body.contents[0].parts[0].text, /Hido Ludo/);
@@ -334,7 +335,8 @@ test('Gemini mock: transcript Hido Ludo sinh ai-host bám ý, đúng 2', async (
   assert.equal(calls, 1);
   assert.equal(made.length, 2);
   assert.ok(made.every(m => m.generationSource === 'ai-host'));
-  assert.match(made[0].text, /Hido Ludo|Fuller/);
+  assert.match(made[0].text, /hido ludo|fuller/);
+  assert.doesNotMatch(made.map(m => m.text).join(' '), /\p{Lu}/u, 'persona sai/thiếu dấu viết thường toàn bộ');
   assert.doesNotMatch(made.map(m => m.text).join(' '), /e hỏi chút|c hỏi cái này/);
 });
 test('Gemini mock: output generic được sửa tối đa 1 lần', async () => {
@@ -373,6 +375,93 @@ test('chưa có Gemini key: transcript không ý cụ thể thì SKIP, không ge
   const st = mkStream({ pages: [mkPage()], bank: [], bankRatio: 0 });
   const made = await T.genQueue(st, 'host nói chuyện thường ngày hôm nay', 'auto-stt', { count: 2 });
   assert.equal(made.length, 0);
+});
+
+test('persona: Restylen/Tam viết thường toàn bộ; đúng dấu giữ hoa tên riêng', async () => {
+  const st = mkStream({ lowercaseStart: true });
+  const natural = T.normalize('Da em phân vân Restylen với Tam, chị tư vấn giúp em với ạ', st, mkPage());
+  assert.doesNotMatch(natural, /\p{Lu}/u, natural);
+  assert.match(natural, /restylen/);
+  assert.match(natural, /tam/);
+  const correct = T.normalize('Em phân vân Restylen với Tam, chị tư vấn giúp em với ạ', st,
+    mkPage({ personaSpelling: 'correct' }));
+  assert.match(correct, /Restylen/);
+  assert.match(correct, /Tam/);
+  // Fallback không biến cụm STT nhiễu Tam thành tên dịch vụ chắc chắn.
+  const fallbackStream = mkStream({ pages: [mkPage()], bank: [], bankRatio: 0 });
+  const made = await T.genQueue(fallbackStream,
+    'Chị nói Restylen được tặng kèm hay Tam là tên dịch vụ vậy, đoạn tặng kèm em chưa nghe rõ',
+    'auto-stt', { count: 1 });
+  assert.equal(made.length, 1);
+  assert.equal(made[0].generationSource, 'fallback-host');
+  assert.doesNotMatch(made[0].text, /\p{Lu}/u, made[0].text);
+  assert.match(made[0].text, /restylen/);
+  assert.doesNotMatch(made[0].text, /\btam\b/, made[0].text);
+  const prompt = T.buildGeminiPrompt({ text: 'Restylen tặng kèm hay Tam', count: 1,
+    pages: [mkPage()], page: mkPage() });
+  assert.match(prompt, /viết thường TOÀN BỘ/);
+  assert.match(prompt, /restylen, không viết Restylen/);
+  assert.match(prompt, /không khẳng định Tam là tên dịch vụ/);
+});
+test('Gemini 404: log message Google, ListModels tự chuyển Flash khả dụng', async () => {
+  const st = mkStream({ pages: [mkPage()], bank: [], bankRatio: 0,
+    geminiApiKey: T.encryptToken('AIza-test-gemini-key-1234567890abcd'),
+    geminiModel: 'gemini-9.9-flash' });
+  const urls = [];
+  T.setFetch(async url => {
+    urls.push(url);
+    if (url.includes('gemini-9.9-flash:generateContent')) return {
+      ok: false, status: 404,
+      json: async () => ({ error: { status: 'NOT_FOUND',
+        message: 'This model models/gemini-9.9-flash is no longer available to new users.' } }),
+    };
+    if (url.endsWith('/v1beta/models?pageSize=1000')) return {
+      ok: true, status: 200,
+      json: async () => ({ models: [
+        { name: 'models/gemini-3.8-flash', supportedGenerationMethods: ['generateContent'] },
+        { name: 'models/gemini-3.5-flash-lite', supportedGenerationMethods: ['generateContent'] },
+        { name: 'models/gemini-3.8-pro', supportedGenerationMethods: ['generateContent'] },
+      ] }),
+    };
+    assert.match(url, /gemini-3\.5-flash-lite:generateContent/);
+    return geminiResponse(['c ơi restylen được tặng kèm hay e nghe nhầm vậy c.']);
+  });
+  const made = await T.genQueue(st,
+    'Chị nói Restylen được tặng kèm hay Tam là tên dịch vụ vậy, đoạn tặng kèm em chưa nghe rõ',
+    'auto-stt', { count: 1 });
+  T.setFetch(null);
+  assert.equal(urls.length, 3);
+  assert.equal(st.geminiModel, 'gemini-3.5-flash-lite');
+  assert.equal(made[0].generationSource, 'ai-host');
+  assert.doesNotMatch(made[0].text, /\p{Lu}/u, made[0].text);
+  assert.doesNotMatch(st.logs.map(l => l.message).join(' '), /Gemini fallback-host/);
+});
+test('Gemini test action: ai-host mẫu, không vào hàng chờ, không lộ key', async () => {
+  const store = freshStore();
+  const cookie = await login();
+  const secret = 'AIza-test-gemini-key-1234567890abcd';
+  await call({ action: 'saveAiSettings', stream: 'fb', geminiApiKey: secret,
+    geminiModel: 'gemini-2.5-flash' }, { cookie });
+  T.setFetch(async url => {
+    if (url.endsWith('/v1beta/models?pageSize=1000')) return {
+      ok: true, status: 200,
+      json: async () => ({ models: [
+        { name: 'models/gemini-3.5-flash-lite', supportedGenerationMethods: ['generateContent'] },
+      ] }),
+    };
+    assert.match(url, /gemini-3\.5-flash-lite:generateContent/);
+    return geminiResponse(['c ơi restylen được tặng kèm hay e nghe nhầm vậy c.']);
+  });
+  const r = await call({ action: 'testGemini', stream: 'fb' }, { cookie });
+  T.setFetch(null);
+  assert.equal(r.code, 200, JSON.stringify(r.json));
+  assert.equal(r.json.geminiTest.ok, true);
+  assert.equal(r.json.geminiTest.source, 'ai-host');
+  assert.equal(r.json.geminiTest.model, 'gemini-3.5-flash-lite');
+  assert.deepEqual(r.json.geminiTest.availableFlashModels, ['gemini-3.5-flash-lite']);
+  assert.equal(r.json.fb.queue.length, 0, 'comment test không vào hàng chờ live');
+  assert.ok(!JSON.stringify(r.json).includes(secret));
+  assert.equal(store.state.data['admin@test.vn'].fb.queue.length, 0);
 });
 
 test('handler: transcript dán tay ngắn=1, dài=2', async () => {

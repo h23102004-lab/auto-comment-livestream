@@ -15,7 +15,7 @@ comment cố định, gửi bằng token EAA từng Page (Facebook) / worker tr�
 ## Biến môi trường (Vercel)
 Xem `.env.example`: ADMIN_EMAIL, USER2_EMAIL, AUTH_SECRET, TOKEN_KEY,
 SETUP_CODE, WORKER_KEY, CRON_SECRET, BLOB_READ_WRITE_TOKEN, GEMINI_API_KEY
-(tuỳ chọn), GEMINI_MODEL (mặc định gemini-2.5-flash).
+(tuỳ chọn), GEMINI_MODEL (mặc định gemini-3.5-flash-lite).
 Thiếu AUTH_SECRET/TOKEN_KEY server trả 503; đặt mật khẩu lần đầu cần SETUP_CODE.
 
 ## Chạy
@@ -34,12 +34,12 @@ Thiếu AUTH_SECRET/TOKEN_KEY server trả 503; đặt mật khẩu lần đầu
   sinh 2; transcript rỗng/thưa/`[SKIP]` sinh 0. Trần cấu hình
   `autoCommentsPerChunk`/`commentsPerTranscript` chỉ 1 hoặc 2.
 - Gemini AI là bộ sinh comment theo host chính khi có key: dán key vào
-  **Cài đặt chung → Gemini AI sinh comment theo host → Gemini API key**
+  **Chạy tool → ⚙ Cấu hình chung → Gemini AI sinh comment theo host → Gemini API key**
   (ô mật khẩu, lưu mã hoá phía server, UI chỉ hiện trạng thái + đuôi che)
-  hoặc đặt `GEMINI_API_KEY` trong env. Model mặc định `gemini-2.5-flash`,
-  sửa được trong cùng màn Cài đặt. Prompt gồm transcript mới nhất, ngữ cảnh
+  hoặc đặt `GEMINI_API_KEY` trong env. Model mặc định `gemini-3.5-flash-lite`,
+  sửa được trong cùng màn Cấu hình. Model cũ `gemini-2.5-flash` đã bị Google đóng với project/key mới (404) nên tự chuyển sang Flash Lite; nếu model cấu hình vẫn 404, server gọi ListModels, chọn Flash generateContent khả dụng và lưu lại. Nút **Test Gemini thật (không gửi live)** kiểm chứng key/model bằng transcript mẫu, không đưa comment vào hàng chờ. Prompt gồm transcript mới nhất, ngữ cảnh
   gần đây, comment gần đây chống trùng và persona Page; output JSON được
-  validate 1–2 câu, bám thực thể/ý, không generic/thuật ngữ hoá học/bịa giá
+  validate 1–2 câu, bám thực thể/ý, persona sai/thiếu dấu viết thường toàn bộ kể cả tên dịch vụ/thương hiệu, không generic/thuật ngữ hoá học/bịa giá
   hay cam kết, lỗi output sửa tối đa 1 lần. Chưa có key/Gemini lỗi/timeout/
   hết quota thì fallback trích ý cụ thể (`fallback-host`), không bám được ý
   thì SKIP; phần kho theo tỉ lệ vẫn lấy kho đã nạp (`bank`), phần AI log

@@ -806,6 +806,11 @@ async function bulkPagesDelete(){const ids=DATA[cur].pages.filter(p=>selPages.ha
  catch(e){infoModal('Có lỗi xảy ra',e.message);render()}}
 /* Modal cấu hình kiểu MaxPage */
 function closeCfg(){$('cfgModal').hidden=true;cfgSaveFn=null}
+async function testGeminiAi(btn){const out=$('cfgGeminiTestOut');btn.disabled=true;out.textContent='Đang ListModels + gọi Gemini bằng transcript mẫu…';
+ try{const j=await api({action:'testGemini',stream:cur});DATA=j;const t=j.geminiTest||{};
+  out.textContent=t.ok?('AI thật đạt · '+t.source+' · model '+t.model+' · comment mẫu: '+(t.comments?.[0]||'')):('AI chưa đạt · '+(t.error||'lỗi không rõ'));
+  if(t.ok&&$('cfgGeminiModel'))$('cfgGeminiModel').value=t.model;
+ }catch(e){out.textContent='Test lỗi: '+e.message}finally{btn.disabled=false}}
 function openCfg(kind){const st=DATA[cur],isFb=cur==='fb';let title='',sub='',body='',save=null,saveLabel='Lưu';
  if(kind==='general'){title='Cấu hình chung';sub='Luồng chạy, giãn cách, giới hạn và worker nghe host.';
   body=`<div class="cfggrid">
@@ -825,9 +830,11 @@ function openCfg(kind){const st=DATA[cur],isFb=cur==='fb';let title='',sub='',bo
    <p class="muted" style="margin:0 0 8px">Trạng thái: <b>${st.geminiConfigured?'Đã cấu hình':'Chưa cấu hình'}</b>${st.geminiConfigured?` · nguồn ${st.geminiKeySource==='env'?'biến môi trường':'tool'} · đuôi ••••${esc(st.geminiKeyLast4||'')}`:' · dán key vào ô dưới rồi bấm Lưu để bật AI thật'}.</p>
    <label>Gemini API key (ô mật khẩu, dán thẳng vào đây, không qua chat)</label>
    <input id="cfgGeminiKey" type="password" autocomplete="off" placeholder="${st.geminiConfigured?'Để trống nếu giữ key hiện tại':'Dán Gemini API key vào đây'}" style="width:100%">
-   <label>Model Gemini</label><input id="cfgGeminiModel" type="text" value="${esc(st.geminiModel||'gemini-2.5-flash')}" style="width:100%">
+   <label>Model Gemini</label><input id="cfgGeminiModel" type="text" value="${esc(st.geminiModel||'gemini-3.5-flash-lite')}" style="width:100%">
    <label class="editcheck"><input id="cfgClearGeminiKey" type="checkbox"> Xoá key đã lưu trong tool</label>
-   <p class="muted" style="margin:8px 0 0">Key lưu mã hoá phía server, giao diện chỉ hiện trạng thái + đuôi che. Chưa có key/lỗi Gemini thì tool fallback trích ý cụ thể, không sinh câu generic.</p></div>
+   <p class="muted" style="margin:8px 0 0">Key lưu mã hoá phía server, giao diện chỉ hiện trạng thái + đuôi che. Chưa có key/lỗi Gemini thì tool fallback trích ý cụ thể, không sinh câu generic.</p>
+   <div class="row" style="margin-top:10px"><button type="button" class="ghost" onclick="testGeminiAi(this)">Test Gemini thật (không gửi live)</button></div>
+   <p class="muted" id="cfgGeminiTestOut" style="margin:8px 0 0">Test dùng transcript mẫu, không đưa comment vào hàng chờ.</p></div>
   <div class="cfgbox full"><h4>Bảo mật hiển thị</h4><p class="muted" style="margin:0">Token/key chỉ hiện dạng che •••• + 4 ký tự cuối. Không hiển thị cookie, mật khẩu, token hay API key đầy đủ ở bất kỳ bảng/modal nào.</p></div></div>`;
   save=async()=>{await api({action:'saveSettings',stream:cur,bankRatio:st.bankRatio,mode:$('cfgMode').value,spacingMin:+$('cfgSpMin').value,spacingMax:+$('cfgSpMax').value,hourlyLimit:+$('cfgHourly').value});
    await api({action:'saveAutoSettings',stream:cur,autoChunkSec:+$('cfgChunk').value,autoSttEngine:$('cfgStt').value,autoCommentsPerChunk:Math.min(2,Math.max(1,+$('cfgPerChunk').value||2)),commentsPerTranscript:Math.min(2,Math.max(1,+$('cfgPerTr').value||2)),lowercaseStart:$('cfgLower').checked,autoApprove:$('cfgAuto').checked});
