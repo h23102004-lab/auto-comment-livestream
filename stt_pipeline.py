@@ -133,10 +133,11 @@ def capture_chunk(url, seconds, out_path, runner=subprocess.run,
     """Cắt một chunk WAV 16kHz mono từ livestream vào out_path.
 
     Tải audio bằng downloader native của yt-dlp (tôn trọng proxy env),
-    ffmpeg chỉ convert file local. KHÔNG để ffmpeg mở manifest DASH
-    trực tiếp: ffmpeg không đọc https_proxy nên sau proxy egress sẽ
-    lỗi "Unable to read to manifest / Input/output error" dù yt-dlp
-    lấy được stream URL.
+    ffmpeg chỉ cắt/convert file local. KHÔNG dùng --download-sections:
+    yt-dlp giao đoạn cắt cho ffmpeg mở manifest DASH trực tiếp, ffmpeg
+    không qua proxy egress nên lỗi "Input/output error" (test live
+    23/12, live Vinamilk). Native download live DASH chỉ lấy cửa sổ
+    manifest gần nhất (~40 giây), ffmpeg -sseof cắt đoạn cuối local.
     """
     ffmpeg = find_ffmpeg(which)
     if not ffmpeg:
@@ -146,31 +147,28 @@ def capture_chunk(url, seconds, out_path, runner=subprocess.run,
         raise PipelineUnavailable("Thiếu yt-dlp để lấy stream livestream.")
     seconds = clamp_chunk(seconds)
     tmp_audio = out_path + ".src.m4a"
-    offset = _CAPTURE_OFFSETS.get(url, 0)  # VOD/replay: đoạn kế tiếp, không lặp đầu video
     try:
         cmd = ytdlp + ["--no-playlist", "--no-warnings", "--no-part",
                        "--downloader", "native"]
         if os.environ.get("YTDLP_NO_CHECK_CERT", "").strip().lower() in ("1", "true", "yes"):
             cmd.append("--no-check-certificates")
-        # Giới hạn đoạn tải + dung lượng: không tải cả VOD/live dài mỗi chunk
-        cmd += ["--download-sections", "*%d-%d" % (offset, offset + seconds),
-                "--max-filesize", "30M",
+        # Giới hạn dung lượng: live DASH native chỉ tải cửa sổ gần nhất;
+        # VOD dài quá giới hạn sẽ lỗi rõ thay vì tải cả video mỗi chunk.
+        cmd += ["--max-filesize", "60M",
                 "-f", "bestaudio/best", "-o", tmp_audio, url]
-        proc = _run_capture(cmd, runner, timeout=seconds + 90)
+        proc = _run_capture(cmd, runner, timeout=seconds + 120)
         if proc.returncode != 0 or not os.path.exists(tmp_audio) \
                 or os.path.getsize(tmp_audio) == 0:
             raise CaptureError("yt-dlp không tải được audio livestream "
                                "(live chưa chạy, link sai, hoặc nền tảng chặn).")
-        cmd = [ffmpeg, "-nostdin", "-y", "-i", tmp_audio,
+        # Cắt đoạn cuối (host vừa nói) từ file local
+        cmd = [ffmpeg, "-nostdin", "-y", "-sseof", "-%d" % seconds,
+               "-i", tmp_audio,
                "-t", str(seconds), "-vn", "-ar", "16000", "-ac", "1", out_path]
         proc = _run_capture(cmd, runner, timeout=seconds + 60)
         if proc.returncode != 0 or not os.path.exists(out_path) \
                 or os.path.getsize(out_path) == 0:
             raise CaptureError("ffmpeg không cắt được chunk audio từ livestream.")
-        # Chỉ tiến offset khi chunk thành công; cap dict tránh phình phiên dài
-        if len(_CAPTURE_OFFSETS) > 50:
-            _CAPTURE_OFFSETS.clear()
-        _CAPTURE_OFFSETS[url] = offset + seconds
         return out_path
     finally:
         try:
@@ -257,13 +255,16 @@ def iter_transcripts(url, chunk_sec=DEFAULT_CHUNK_SEC, engine=DEFAULT_ENGINE,
                      loops=0, deadline=None, config_provider=None,
                      capture_fn=None, transcribe_fn=None,
                      sleep=time.sleep, log=lambda msg: None,
-                     backoff_base=2.0, backoff_max=60.0):
-    """Generator transcript từ livestream, không bao giờ crash vì 1 chunk lỗi.
+                     backoff_base=2.0, backoff_max=60.0, max_failures=5):
+    """Generator transcript từ livestream, không crash vì 1 chunk lỗi.
 
     loops=0 nghĩa là chạy tới deadline (epoch giây) hoặc vô hạn.
     config_provider() -> (chunk_sec, engine) được gọi trước mỗi chunk để
     cấu hình mới từ API (workerConfig) áp dụng ngay cho chunk kế tiếp.
-    Lỗi thu/STT liên tiếp: nghỉ exponential backoff rồi thử lại.
+    Lỗi thu/STT: nghỉ exponential backoff rồi thử lại, nhưng lỗi liên tiếp
+    quá max_failures lần (live đã kết thúc/bị chặn) thì dừng hẳn bằng
+    CaptureError thay vì retry vô hạn không transcript (test live 23/12:
+    yt-dlp báo No video found, worker treo 6 phút không báo gì).
     """
     capture_fn = capture_fn or capture_chunk
     transcribe_fn = transcribe_fn or transcribe
@@ -291,8 +292,14 @@ def iter_transcripts(url, chunk_sec=DEFAULT_CHUNK_SEC, engine=DEFAULT_ENGINE,
             raise  # thiếu công cụ: fail-fast, retry cũng không ích gì
         except Exception as exc:  # rớt mạng/live chập chờn: bỏ chunk, thử lại
             failures += 1
+            if max_failures and failures >= max_failures:
+                raise CaptureError(
+                    "Thu audio/STT lỗi %d lần liên tiếp, dừng worker "
+                    "(live có thể đã kết thúc hoặc bị nền tảng chặn): %s"
+                    % (failures, exc)) from exc
             delay = min(backoff_max, backoff_base * (2 ** (failures - 1)))
-            log("chunk lỗi (%s), thử lại sau %.0fs" % (type(exc).__name__, delay))
+            log("chunk lỗi %d/%d (%s: %s), thử lại sau %.0fs"
+                % (failures, max_failures, type(exc).__name__, exc, delay))
             sleep(delay)
             continue
         finally:
