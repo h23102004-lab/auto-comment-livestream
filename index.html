@@ -873,7 +873,7 @@ $('cfgSave').addEventListener('click',async()=>{if(!cfgSaveFn)return closeCfg();
 /* Tự gửi comment tới giờ khi đang chạy + làm mới nhẹ, không phá chữ đang gõ */
 let dispatchBusy=false;
 async function dispatchDueAuto(){if(!DATA||dispatchBusy)return;
- const dueStreams=['fb','tiktok'].filter(s=>DATA[s].runState==='running'&&DATA[s].queue.some(q=>q.status==='pending'&&(q.scheduledAt||0)<=Date.now()));
+ const dueStreams=['fb'].filter /* TikTok do worker pull, UI không giành job */(s=>DATA[s].runState==='running'&&DATA[s].queue.some(q=>q.status==='pending'&&(q.scheduledAt||0)<=Date.now()));
  if(!dueStreams.length)return;dispatchBusy=true;
  try{for(const s of dueStreams){const j=await api({action:'dispatchDue',stream:s});if(j.fb)DATA=j}
   render({soft:true})}
