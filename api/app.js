@@ -573,7 +573,12 @@ function hostSpecificComments(text) {
     'chỉ định khác nhau là mình chọn theo tình trạng nào vậy chị',
     'chị nói rõ phần chỉ định khác nhau giúp em với ạ',
   );
-  for (const e of entities.filter(x => !proper.includes(x) && !/^(bù đắp|chỉ định|khác nhau)/iu.test(x)).slice(0, 3)) {
+  // Đã có thực thể rõ (vd restylen) thì không lấy thêm tên riêng một từ chưa
+  // chắc chắn do STT nhiễu (vd Tam có thể là "tặng kèm") làm thực thể riêng.
+  const ideaEntities = entities.filter(x => !proper.includes(x)
+    && !/^(bù đắp|chỉ định|khác nhau)/iu.test(x)
+    && !(strongProper.length && /^\p{Lu}\p{Ll}+$/u.test(x)));
+  for (const e of ideaEntities.slice(0, 3)) {
     out.push(`chị giải thích lại chỗ ${e} giúp em với ạ`, `${e} là sao vậy chị`);
   }
   return [...new Set(out)];
