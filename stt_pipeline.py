@@ -25,7 +25,9 @@ import tempfile
 import time
 
 ENGINES = ("phowhisper", "faster-whisper")
-DEFAULT_ENGINE = "phowhisper"
+# faster-whisper là mặc định chạy được ngay với requirements.txt;
+# PhoWhisper cần thêm transformers hoặc bản CTranslate2 riêng.
+DEFAULT_ENGINE = "faster-whisper"
 DEFAULT_CHUNK_SEC = 20
 
 
@@ -111,8 +113,12 @@ def get_stream_url(url, runner=subprocess.run, timeout=60, which=None):
     ytdlp = find_ytdlp(which)
     if not ytdlp:
         raise PipelineUnavailable("Thiếu yt-dlp để lấy stream livestream.")
-    cmd = ytdlp + ["--no-playlist", "--no-warnings", "-f", "bestaudio/best",
-                   "-g", url]
+    cmd = ytdlp + ["--no-playlist", "--no-warnings"]
+    # Chỉ bỏ kiểm tra chứng chỉ khi người chạy chủ động bật qua env
+    # (vd máy sau proxy MITM báo SSL CERTIFICATE_VERIFY_FAILED).
+    if os.environ.get("YTDLP_NO_CHECK_CERT", "").strip().lower() in ("1", "true", "yes"):
+        cmd.append("--no-check-certificates")
+    cmd += ["-f", "bestaudio/best", "-g", url]
     proc = _run_capture(cmd, runner, timeout)
     lines = [ln.strip() for ln in (proc.stdout or "").splitlines() if ln.strip()]
     if proc.returncode != 0 or not lines:
@@ -169,6 +175,11 @@ def _phowhisper_transcribe(wav_path, model_name):
         elif os.environ.get("PHOWHISPER_CT2_MODEL"):
             return _faster_whisper_transcribe(
                 wav_path, os.environ["PHOWHISPER_CT2_MODEL"])
+        elif importlib.util.find_spec("faster_whisper") is not None:
+            # Cấu hình cũ còn để phowhisper mà máy không có transformers/CT2:
+            # tự rơi về faster-whisper thay vì chết ngay chunk đầu.
+            return _faster_whisper_transcribe(
+                wav_path, os.environ.get("WHISPER_MODEL", "small"))
         else:
             raise PipelineUnavailable(
                 "PhoWhisper cần package transformers (xem requirements.txt) "
