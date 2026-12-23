@@ -130,6 +130,8 @@ def normalize_job(raw):
         "liveUrl": raw.get("liveUrl") or raw.get("url") or raw.get("streamUrl") or "",
         "pageId": raw.get("pageId") or "",
         "pageName": raw.get("pageName") or "",
+        "claimId": raw.get("claimId") or "",
+        "idempotencyKey": raw.get("idempotencyKey") or "",
         "raw": raw,
     }
 
@@ -254,9 +256,11 @@ class ApiClient:
     def poll_jobs(self, limit=5):
         return extract_jobs(self.call("workerPoll", limit=limit))
 
-    def ack_job(self, job_id, status, ok, error="", external_id=""):
+    def ack_job(self, job_id, status, ok, error="", external_id="",
+                claim_id=""):
         return self.call(
             "workerAck", jobId=str(job_id), id=str(job_id), status=status,
+            claimId=str(claim_id or ""),
             ok=bool(ok), dryRun=(status == "dry_run"),
             error=self.sanitize(error)[:500], externalId=str(external_id or ""))
 
@@ -497,10 +501,11 @@ def run_tiktok_mode(client, send_real=False, hook=None, poll_sec=10,
 
     def flush_acks():
         for job_id in list(pending_acks):
-            status, ok, error, external_id = pending_acks[job_id]
+            status, ok, error, external_id, *rest = pending_acks[job_id]
             try:
                 client.ack_job(job_id, status, ok, error=error,
-                               external_id=external_id)
+                               external_id=external_id,
+                               claim_id=rest[0] if rest else "")
             except Exception as exc:
                 log("Ack job %s vẫn lỗi, giữ lại vòng sau: %s"
                     % (job_id, client.sanitize(exc)))
@@ -542,7 +547,7 @@ def run_tiktok_mode(client, send_real=False, hook=None, poll_sec=10,
                     continue
             if not ok and status != "dry_run":
                 stats["failed"] += 1
-            pending_acks[job["id"]] = (status, ok, error, external_id)
+            pending_acks[job["id"]] = (status, ok, error, external_id, job.get("claimId", ""))
             log("Job %s -> %s" % (job["id"], status))
         flush_acks()
         if once:
