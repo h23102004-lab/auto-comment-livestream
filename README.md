@@ -46,3 +46,24 @@ Thiếu AUTH_SECRET/TOKEN_KEY server trả 503; đặt mật khẩu lần đầu
 - Comment `cancelled`/`dry_run`/`needs_review` là trạng thái kết thúc, không gửi lại;
   Graph timeout sau POST chuyển `needs_review` để kiểm tra tay, không tự retry gây trùng.
   Worker transcript có `chunkId` chống trùng khi retry mất phản hồi; transcript đệm quá 5 phút bị bỏ.
+
+## Quy mô ~80 Page
+- Nạp hàng loạt ở Bước 1.2b (mỗi dòng `Graph ID | token`, tối đa 100 dòng/lượt,
+  trần 200 Page): trùng Graph ID tự bỏ qua, lỗi từng dòng báo riêng, lô còn lại vẫn nạp.
+  Token System User quản lý >100 Page được phân trang `/me/accounts` để tìm đúng Page.
+- Phân bổ Page theo LRU (Page lâu chưa được gán nhất đi trước) nên 80 Page chia đều;
+  thêm/tắt/xoá Page giữa chừng không lệch vòng. Bật/tắt/xoá hàng loạt và kho hàng loạt
+  là 1 request (không còn vòng lặp từng dòng ghi đè state).
+- Page token hết hạn/bị thu hồi (Graph 190/102/463/467) tự bị tắt + comment trả hàng
+  chờ gán Page khác, không đốt lượt thử. Page bị Graph rate-limit (4/17/32/613/80004)
+  nghỉ cooldown 15 phút, comment gán lại Page khác.
+- Chống backlog: sinh comment (1/chunk 15–30s) nhanh hơn gửi (giãn 45–90s) nên tool
+  dừng sinh khi hàng chờ ≥120 pending hoặc đã hẹn xa hơn 12 phút — tránh comment gửi
+  sau hàng giờ lạc chủ đề host. Muốn chạy dày hơn ở 80 Page thì giảm giãn cách và
+  tăng giới hạn/giờ tương ứng (mặc định 30/giờ là trần toàn live, không phải mỗi Page);
+  giãn dưới ~15s cần mở web (poll 5s), worker heartbeat 30s một mình không đủ nhịp.
+- Cửa sổ chống trùng câu tự mở rộng theo số Page (tối đa 240 câu gần nhất).
+- State vẫn 1 JSON Blob: 80 Page + hàng đợi/kho lớn làm mỗi lần ghi nặng hơn và tăng
+  khả năng xung đột ETag khi web + worker + heartbeat ghi cùng lúc (đã có tự retry).
+  Nếu chạy 80 Page nhiều live song song hoặc cần >~2 comment/phút bền vững, nên
+  chuyển state sang database và tách hàng đợi theo live.

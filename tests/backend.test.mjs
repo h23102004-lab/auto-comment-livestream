@@ -352,7 +352,7 @@ test('handler: tương thích action cũ (bank/settings/rules/preview/clearDone)
 
 /* ----- vòng audit 23/12: từng lỗi ----- */
 test('audit1: pool host không cạn sau 40 chunk', () => {
-  const st = mkStream({ pages: [mkPage()], bankRatio: 0 });
+  const st = mkStream({ pages: [mkPage()], bankRatio: 0, spacingMin: 5, spacingMax: 5 });
   let total = 0;
   for (let i = 0; i < 40; i++) total += T.genQueue(st, 'host nói chuyện thường ngày hôm nay', 'auto-stt', { count: 1 }).length;
   assert.equal(total, 40);
@@ -572,4 +572,80 @@ test('live 23/12: hostComments không lặp ạ ạ / chị ơi chị ơi', () =
       assert.ok(!/^chị ơi chị/.test(c), c);
     }
   }
+});
+
+/* ----- quy mô ~80 Page ----- */
+test('scale80: backlog horizon chặn sinh comment hẹn quá xa (lạc ngữ cảnh)', () => {
+  const st = mkStream({ bankRatio: 0, spacingMin: 45, spacingMax: 90,
+    pages: Array.from({ length: 80 }, (_, i) => mkPage({ id: 'p' + i, name: 'Page ' + i, graphId: String(1000 + i) })) });
+  let made = 0;
+  for (let c = 0; c < 60; c++) made += T.genQueue(st, 'host nói giá ưu đãi hôm nay chốt đơn', 'auto-stt', { count: 1 }).length;
+  assert.ok(made < 60, 'phải dừng sinh khi hàng chờ hẹn quá xa, made=' + made);
+  const horizon = Math.max(...st.queue.map(q => q.scheduledAt));
+  assert.ok(horizon < Date.now() + 20 * 60e3, 'horizon không phình tới hàng giờ');
+  assert.equal(new Set(st.queue.map(q => q.pageId)).size, made, 'LRU chia đều, không Page nào bị dùng 2 lần trước khi hết vòng');
+});
+test('scale80: token chết tự tắt Page + trả comment gán Page khác, không đốt attempts', async () => {
+  const st = mkStream({ mode: 'eaa_live', liveObjectId: '123456', hourlyLimit: 100,
+    pages: [mkPage({ id: 'dead', graphId: '111' }), mkPage({ id: 'ok', name: 'Page OK', graphId: '222' })] });
+  const item = mkItem({ pageId: 'dead', pageName: 'Page 1' }); st.queue = [item];
+  T.setFetch(async () => ({ ok: false, status: 400, json: async () => ({ error: { message: 'Session expired', code: 190 } }) }));
+  const r = await T.dispatch(st, item, { save: async () => {} });
+  T.setFetch(null);
+  assert.equal(r.reassigned, true);
+  assert.equal(st.pages[0].enabled, false);
+  assert.equal(item.status, 'pending'); assert.equal(item.pageId, null); assert.equal(item.attempts, 0);
+});
+test('scale80: Graph rate-limit cho Page cooldown + gán lại, không failed', async () => {
+  const st = mkStream({ mode: 'eaa_live', liveObjectId: '123456', hourlyLimit: 100, pages: [mkPage()] });
+  const item = mkItem({}); st.queue = [item];
+  T.setFetch(async () => ({ ok: false, status: 400, json: async () => ({ error: { message: 'rate limit', code: 613 } }) }));
+  const r = await T.dispatch(st, item, { save: async () => {} });
+  T.setFetch(null);
+  assert.equal(r.reassigned, true);
+  assert.ok(st.pages[0].cooldownUntil > Date.now());
+  assert.equal(item.status, 'pending');
+});
+test('scale80: addPages hàng loạt dedupe trùng + lỗi từng dòng không hỏng lô; bulkPages/bulkBank 1 request', async () => {
+  const store = freshStore(); const cookie = await login();
+  T.setFetch(async url => {
+    const u = String(url);
+    if (u.includes('/me/accounts')) return { ok: true, json: async () => ({ data: [] }) };
+    if (u.includes('/me/permissions')) return { ok: true, json: async () => ({ data: [{ permission: 'pages_manage_engagement', status: 'granted' }] }) };
+    const tok = decodeURIComponent(u.split('access_token=')[1] || '');
+    if (tok === 'bad') return { ok: false, status: 400, json: async () => ({ error: { message: 'bad token' } }) };
+    return { ok: true, json: async () => ({ id: 'gid-' + tok, name: 'Page ' + tok }) };
+  });
+  const r = await call({ action: 'addPages', stream: 'fb', pages: [
+    { token: 't1' }, { token: 't2' }, { token: 't1' }, { token: 'bad' },
+  ] }, { cookie });
+  T.setFetch(null);
+  assert.equal(r.code, 200, JSON.stringify(r.json));
+  assert.equal(r.json.addedPages, 2);
+  assert.equal(r.json.fb.pages.length, 2);
+  assert.ok(r.json.fb.pages.every(p => p.token === undefined && p.tokenLast4));
+  const ids = r.json.fb.pages.map(p => p.id);
+  const off = await call({ action: 'bulkPages', stream: 'fb', ids, enabled: false }, { cookie });
+  assert.equal(off.json.changed, 2);
+  assert.ok(off.json.fb.pages.every(p => !p.enabled));
+  await call({ action: 'saveBank', stream: 'fb', text: 'câu một\ncâu hai\ncâu một' }, { cookie });
+  const bankIds = store.state.data['admin@test.vn'].fb.bank.map(b => b.id);
+  assert.equal(bankIds.length, 2, 'kho dedupe');
+  const del = await call({ action: 'bulkBank', stream: 'fb', ids: bankIds, op: 'delete' }, { cookie });
+  assert.equal(del.json.changed, 2);
+});
+test('scale80: verifyFbToken phân trang /me/accounts quá 100 Page', async () => {
+  let calls = 0;
+  T.setFetch(async url => {
+    const u = String(url); calls++;
+    if (u.includes('/me?')) return { ok: true, json: async () => ({ id: 'su1', name: 'SU' }) };
+    if (u.includes('after=page2')) return { ok: true, json: async () => ({ data: [{ id: '999', name: 'Page đích', access_token: 'tok999', tasks: ['MODERATE'] }] }) };
+    return { ok: true, json: async () => ({
+      data: Array.from({ length: 100 }, (_, i) => ({ id: String(i), name: 'P' + i, access_token: 't' + i, tasks: ['MODERATE'] })),
+      paging: { next: 'https://graph.facebook.com/v21.0/me/accounts?after=page2' },
+    }) };
+  });
+  const v = await T.verifyFbToken('sutoken', '999');
+  T.setFetch(null);
+  assert.equal(v.id, '999'); assert.equal(v.token, 'tok999'); assert.ok(calls >= 3);
 });

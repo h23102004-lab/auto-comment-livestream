@@ -12,7 +12,11 @@ const CLAIM_LEASE_MS = 5 * 60e3;      // dispatching quá hạn này coi như cr
 const WORKER_LEASE_MS = 2 * 60e3;     // lease cho worker TikTok pull
 const RATIO_WINDOW = 20;
 const OVERDUE_MS = 5 * 60e3; // pending quá hạn này -> bỏ, không burst gửi dồn
-const GRAPH_TIMEOUT_MS = 10000;              // tỉ lệ kho/host tính trên cửa sổ gần nhất, không cộng dồn vĩnh viễn
+const GRAPH_TIMEOUT_MS = 10000;
+const MAX_PAGES = 200;              // quy mô dự kiến ~80 Page, chừa trần an toàn
+const MAX_BANK = 5000;
+const MAX_PENDING = 120;            // backlog tối đa: sinh nhanh hơn gửi thì dừng sinh, tránh comment cũ/lạc ngữ cảnh
+const BACKLOG_HORIZON_MS = 12 * 60e3; // không hẹn comment xa hơn 12 phút (host đã đổi chủ đề)              // tỉ lệ kho/host tính trên cửa sổ gần nhất, không cộng dồn vĩnh viễn
 
 /* ---------- store (Blob; test inject qua _test.setStore) ---------- */
 let storeOverride = null, fetchOverride = null;
@@ -191,7 +195,9 @@ function pruneStream(st, at = now()) {
   const live = st.queue.filter(q => q.status === 'pending' || q.status === 'dispatching');
   const terminal = st.queue.filter(q => q.status !== 'pending' && q.status !== 'dispatching')
     .filter(q => (q.sentAt || q.failedAt || q.createdAt || 0) > at - 7 * 24 * 3600e3).slice(-200); // giữ 200 mục đã xử lý (patch Claude đợt 2)
-  st.queue = [...terminal, ...live].sort((x, y) => (x.createdAt || 0) - (y.createdAt || 0)).slice(-600);
+  // Trần 600 chỉ cắt terminal; pending/dispatching không bao giờ bị slice rơi mất lặng lẽ
+  const termCap = Math.max(0, 600 - live.length);
+  st.queue = [...terminal.slice(-termCap), ...live].sort((x, y) => (x.createdAt || 0) - (y.createdAt || 0));
   st.transcripts = (st.transcripts || []).slice(0, 100)
     .map(t => ({ ...t, text: String(t.text || '').slice(0, 2000) }));
   st.logs = (st.logs || []).slice(0, 200);
@@ -231,6 +237,8 @@ function normalizeState(s) {
     for (const key of ['fb', 'tiktok']) {
       for (const pg of s.data[email]?.[key]?.pages || []) {
         if (pg.token && !isEncrypted(pg.token)) { pg.token = encryptToken(pg.token); changed = true; }
+        if (pg.token && !pg.tokenLast4) { pg.tokenLast4 = decryptToken(pg.token).slice(-4); changed = true; }
+        if (!pg.token && pg.tokenLast4) { pg.tokenLast4 = ''; changed = true; }
       }
     }
   }
@@ -248,10 +256,8 @@ function normalizeState(s) {
 function pubStream(st) {
   return {
     ...st,
-    pages: st.pages.map(p => {
-      const plain = decryptToken(p.token);
-      return { ...p, token: undefined, tokenLast4: plain ? plain.slice(-4) : '', hasToken: !!p.token };
-    }),
+    // tokenLast4 cache sẵn lúc nạp token: 80 Page không phải giải mã 80 token mỗi response/poll
+    pages: st.pages.map(p => ({ ...p, token: undefined, tokenLast4: p.tokenLast4 || '', hasToken: !!p.token })),
   };
 }
 function log(st, level, message) {
@@ -422,6 +428,8 @@ function hostComments(text, page, recentKeys = new Set()) {
     if (!/^chị(\s|$)/.test(b)) pool.push('chị ơi ' + b);
     pool.push(b + (/ạ$/.test(b) ? ' em cảm ơn chị' : ' ạ em cảm ơn chị'));
     pool.push('em hỏi chút, ' + b);
+    if (!/chị$/.test(b)) pool.push(b + (/ạ$/.test(b) ? ' chị nhé' : ' ạ chị nhé'));
+    if (!/^(dạ|chị)(\s|$)/.test(b)) pool.push('dạ ' + b);
   }
   pool = [...new Set(pool)];
   // xáo trộn rồi đẩy câu chưa xuất hiện gần đây lên trước
@@ -459,14 +467,33 @@ const isSkippableTranscript = text => {
 function genQueue(st, text, source, opts = {}) {
   if (isSkippableTranscript(text)) { log(st, 'info', 'Transcript rỗng/thưa — SKIP, không sinh comment'); return []; }
   const count = Math.max(0, Math.min(20, opts.count ?? st.commentsPerTranscript ?? 3));
-  const pages = st.pages.filter(p => p.enabled && (st.platform === 'tiktok' || p.token));
-  const recentKeys = new Set(st.queue.slice(-30).map(q => textKey(q.text)));
+  const pendingNow = st.queue.filter(q => q.status === 'pending' || q.status === 'dispatching');
+  const horizon = Math.max(0, ...pendingNow.map(q => q.scheduledAt || 0));
+  if (pendingNow.length >= MAX_PENDING || horizon > now() + BACKLOG_HORIZON_MS) {
+    // Sinh (1 chunk/15-30s) nhanh hơn gửi (giãn 45-90s) thì backlog phình vô hạn,
+    // comment hẹn 1 tiếng sau mới gửi sẽ lạc chủ đề host. Dừng sinh tới khi hàng chờ rút.
+    if (!st.lastBacklogLogAt || now() - st.lastBacklogLogAt > 60e3) {
+      st.lastBacklogLogAt = now();
+      log(st, 'warn', `Hàng chờ đã đủ (${pendingNow.length} pending, hẹn tới ${horizon ? new Date(horizon).toLocaleTimeString('vi-VN') : '—'}) — tạm dừng sinh comment mới`);
+    }
+    return [];
+  }
+  const pages = st.pages.filter(p => p.enabled && (st.platform === 'tiktok' || p.token)
+    && !(p.cooldownUntil > now()));
+  const recentWindow = Math.min(240, Math.max(30, pages.length * 2));
+  const recentKeys = new Set(st.queue.slice(-recentWindow).map(q => textKey(q.text)));
   const made = [];
   const lo = Math.min(st.spacingMin || 45, st.spacingMax || 90);
   const hi = Math.max(st.spacingMin || 45, st.spacingMax || 90);
   for (let n = 0; n < count; n++) {
-    st.lastPageIdx = pages.length ? (st.lastPageIdx + 1) % pages.length : -1;
-    const page = pages[st.lastPageIdx] || null;
+    // Chọn Page lâu chưa được gán nhất (LRU) thay round-robin theo index:
+    // thêm/tắt/xoá Page giữa chừng không làm lệch vòng, 80 Page chia đều,
+    // Page đang cooldown (rate-limit) tự bị loại ở filter trên.
+    const page = pages.length
+      ? [...pages].sort((a, b) => (a.lastAssignedAt || a.lastUsedAt || 0) - (b.lastAssignedAt || b.lastUsedAt || 0)
+          || (a.sentCount || 0) - (b.sentCount || 0))[0]
+      : null;
+    if (page) { page.lastAssignedAt = now() + n; st.lastPageIdx = pages.indexOf(page); }
     let txt = '', src = '';
     if (shouldUseBank(st)) {
       const avail = st.bank.filter(b => b.enabled && !b.used && !recentKeys.has(textKey(normalize(b.text, st, page))));
@@ -539,7 +566,8 @@ async function dispatch(st, item, opts = {}) {
     return { cancelled: true, error: item.error };
   }
   if (!assignedPage) {
-    assignedPage = st.pages.find(p => p.enabled && (st.platform === 'tiktok' || p.token));
+    assignedPage = st.pages.filter(p => p.enabled && (st.platform === 'tiktok' || p.token) && !(p.cooldownUntil > now()))
+      .sort((a, b) => (a.lastAssignedAt || a.lastUsedAt || 0) - (b.lastAssignedAt || b.lastUsedAt || 0))[0];
     if (!assignedPage && st.mode === 'eaa_live' && st.platform === 'facebook')
       return { postponed: true, error: 'Chưa có Page bật để gán' }; // không đốt attempts
     if (assignedPage) { item.pageId = assignedPage.id; item.pageName = assignedPage.name; }
@@ -572,7 +600,11 @@ async function dispatch(st, item, opts = {}) {
         if (r.ok) { const e = Error('Graph đã nhận nhưng không đọc được phản hồi'); e.needsReview = true; throw e; }
         throw Error('Graph API lỗi ' + r.status);
       }
-      if (!r.ok || j.error) throw Error(j.error?.message || 'Graph API lỗi');
+      if (!r.ok || j.error) {
+        const e = Error(j.error?.message || 'Graph API lỗi');
+        e.graphCode = j.error?.code; e.graphSubcode = j.error?.error_subcode;
+        throw e;
+      }
       item.externalId = j.id || '';
     } else if (st.mode === 'eaa_live' && st.platform === 'tiktok') {
       throw Error('TikTok gửi thật qua worker trình duyệt (workerPoll/workerAck)');
@@ -589,6 +621,29 @@ async function dispatch(st, item, opts = {}) {
       item.error = 'Kết quả gửi không rõ (timeout/mất phản hồi) — kiểm tra live trước khi gửi lại tay';
       log(st, 'warn', `Comment needs_review, không tự gửi lại: “${item.text}”`);
       return { needsReview: true, error: item.error };
+    }
+    // Token chết / rate-limit ở quy mô 80 Page: 1 Page hỏng không được đốt
+    // attempts của comment rồi lặp lại mỗi vòng. Tắt/cooldown Page đó và
+    // trả comment về hàng chờ để gán Page khác, không tính lần thử này.
+    const code = e?.graphCode;
+    const pg = st.pages.find(p => p.id === item.pageId);
+    if (pg && [190, 102, 463, 467].includes(code)) {
+      pg.enabled = false; pg.verificationStatus = 'token_invalid'; pg.tokenError = String(e.message || e);
+      item.status = 'pending'; item.pageId = null; item.pageName = ''; item.claimedAt = 0;
+      item.attempts = Math.max(0, (item.attempts || 1) - 1); item.retryAt = now() + 1000;
+      item.scheduledAt = Math.max(item.scheduledAt || 0, item.retryAt);
+      item.error = 'Page token hết hạn/bị thu hồi — đã tắt Page, comment chờ gán Page khác';
+      log(st, 'error', `Tắt Page ${pg.name}: token lỗi (${code}). Comment trả hàng chờ gán Page khác.`);
+      return { postponed: true, reassigned: true, error: item.error };
+    }
+    if (pg && [4, 17, 32, 613, 80004].includes(code)) {
+      pg.cooldownUntil = now() + 15 * 60e3; pg.tokenError = 'Graph rate-limit, nghỉ 15 phút';
+      item.status = 'pending'; item.pageId = null; item.pageName = ''; item.claimedAt = 0;
+      item.attempts = Math.max(0, (item.attempts || 1) - 1); item.retryAt = now() + 1000;
+      item.scheduledAt = Math.max(item.scheduledAt || 0, item.retryAt);
+      item.error = 'Page bị Graph rate-limit — Page nghỉ 15 phút, comment chờ gán Page khác';
+      log(st, 'warn', `Page ${pg.name} rate-limit (${code}), cooldown 15 phút, comment gán lại Page khác.`);
+      return { postponed: true, reassigned: true, error: item.error };
     }
     return failItem(st, item, e.message || e);
   }
@@ -622,11 +677,21 @@ async function verifyFbToken(plainToken, hint = '') {
   const me = await meR.json();
   if (!meR.ok || me.error) return { error: 'Token không đạt: ' + (me.error?.message || meR.status) };
   try {
-    const accR = await graphFetch('https://graph.facebook.com/v21.0/me/accounts?fields=id,name,access_token,tasks&limit=100&access_token=' + encodeURIComponent(plainToken));
-    const acc = await accR.json();
-    if (acc?.error && acc.error.code !== 100)
-      return { error: 'Không đọc được danh sách Page của token: ' + (acc.error.message || accR.status) };
-    const pages = Array.isArray(acc?.data) ? acc.data.filter(x => x.access_token) : [];
+    // Phân trang /me/accounts: quy mô ~80 Page, BM có thể >100 Page nên
+    // limit=100 trang đầu không đủ. Chỉ follow paging.next trên graph.facebook.com.
+    let accUrl = 'https://graph.facebook.com/v21.0/me/accounts?fields=id,name,access_token,tasks&limit=100&access_token=' + encodeURIComponent(plainToken);
+    const pages = [];
+    for (let hop = 0; hop < 10 && accUrl; hop++) {
+      const accR = await graphFetch(accUrl);
+      const acc = await accR.json();
+      if (acc?.error && acc.error.code !== 100)
+        return { error: 'Không đọc được danh sách Page của token: ' + (acc.error.message || accR.status) };
+      if (Array.isArray(acc?.data)) pages.push(...acc.data.filter(x => x.access_token));
+      const next = acc?.paging?.next;
+      accUrl = next && /^https:\/\/graph\.facebook\.com\//.test(next) ? next : '';
+      // Đã thấy Page cần tìm thì dừng phân trang sớm
+      if (hint && pages.some(x => String(x.id) === String(hint) || x.name === hint)) break;
+    }
     if (pages.length) {
       const pick = pages.find(x => String(x.id) === String(hint) || x.name === hint) || (pages.length === 1 ? pages[0] : null);
       if (!pick) return { error: 'Token quản lý nhiều Page — nhập đúng tên/Graph ID Page cần dùng' };
@@ -645,6 +710,23 @@ async function verifyFbToken(plainToken, hint = '') {
   } catch (e) { return { error: 'Không kiểm tra được quyền token: ' + String(e.message || e) }; }
   return { id: me.id, name: me.name, token: plainToken };
 }
+
+/* ---------- helper quy mô lớn ---------- */
+function addBankLines(st, text) {
+  const seen = new Set(st.bank.map(x => x.text));
+  let added = 0;
+  for (const t of String(text || '').split('\n').map(x => x.trim().slice(0, 500)).filter(Boolean)) {
+    if (st.bank.length >= MAX_BANK) break;
+    if (!seen.has(t)) {
+      seen.add(t);
+      st.bank.push({ id: id(), text: t, enabled: true, used: false, createdAt: now(), updatedAt: now(), usedAt: 0 });
+      added++;
+    }
+  }
+  return added;
+}
+const dupGraphId = (st, graphId, exceptId) => graphId
+  ? st.pages.find(p => p.id !== exceptId && String(p.graphId || '') === String(graphId)) : null;
 
 /* ---------- handler ---------- */
 // Dừng khẩn cấp đi đường ưu tiên ngoài mutex: tự load -> ghi có điều kiện ETag,
@@ -703,6 +785,7 @@ const REPLAY_SAFE_ACTIONS = new Set([
   'saveAutoSettings', 'saveRule', 'deleteRule', 'previewNormalize',
   'updateBank', 'deleteBank', 'updateQueue', 'clearLogs',
   'workerConfig', 'workerHeartbeat', 'workerTranscript', 'workerPoll', 'workerAck',
+  'addPages', 'bulkPages', 'bulkBank',
 ]);
 async function runWithConflictRetry(req, res, parsedBody) {
   const replaySafe = req.method === 'GET' || REPLAY_SAFE_ACTIONS.has(parsedBody?.action);
@@ -956,12 +1039,7 @@ async function runHandler(req, res, parsedBody) {
           ? ` — link rút gọn (${st.liveSlug}) chưa resolve được, cần dán Graph object ID thật`
           : st.liveObjectId ? ' · Graph ID ' + st.liveObjectId : ''));
     } else if (b.action === 'saveSettings' || b.action === 'saveBankSettings') {
-      let added = 0;
-      if (b.action === 'saveBankSettings') {
-        for (const t of String(b.text || '').split('\n').map(x => x.trim()).filter(Boolean)) {
-          if (!st.bank.some(x => x.text === t)) { st.bank.push({ id: id(), text: t, enabled: true, used: false, createdAt: now(), updatedAt: now(), usedAt: 0 }); added++; }
-        }
-      }
+      const added = b.action === 'saveBankSettings' ? addBankLines(st, b.text) : 0;
       if (b.bankRatio !== undefined) st.bankRatio = Math.max(0, Math.min(100, +b.bankRatio || 0));
       if (b.spacingMin !== undefined) st.spacingMin = Math.max(5, Math.min(3600, +b.spacingMin || st.spacingMin || 45));
       if (b.spacingMax !== undefined) st.spacingMax = Math.max(st.spacingMin, Math.min(3600, +b.spacingMax || st.spacingMax || 90));
@@ -969,21 +1047,77 @@ async function runHandler(req, res, parsedBody) {
       if (b.mode) st.mode = b.mode === 'eaa_live' ? 'eaa_live' : 'dry_run';
       st.bankUpdatedAt = now();
       log(st, 'ok', `Lưu kho cố định: +${added} câu mới, tổng ${st.bank.length} câu, tỉ lệ kho ${st.bankRatio}%`);
+    } else if (b.action === 'addPages') {
+      // Nạp hàng loạt (quy mô ~80 Page): 1 request, lỗi từng Page không hỏng cả lô,
+      // trùng Graph ID (trong lô hoặc đã có) tự bỏ qua thay vì nhân đôi vòng luân phiên.
+      const list = Array.isArray(b.pages) ? b.pages.slice(0, 100) : [];
+      const results = [];
+      for (const entry of list) {
+        if (st.pages.length >= MAX_PAGES) { results.push({ name: entry?.name || '', ok: false, error: 'Đã đạt trần ' + MAX_PAGES + ' Page' }); continue; }
+        const plainToken = String(entry?.token || '');
+        const page = {
+          id: id(), name: String(entry?.name || '').slice(0, 200), url: entry?.url || '', graphId: entry?.graphId || '',
+          token: plainToken ? encryptToken(plainToken) : '', tokenLast4: plainToken.slice(-4), enabled: true,
+          personaKnowledge: entry?.personaKnowledge || 'low', personaSpelling: entry?.personaSpelling || 'natural',
+          personaProfile: entry?.personaProfile || '', personaNotes: entry?.personaNotes || '', note: entry?.note || '',
+          sentCount: 0, verificationStatus: plainToken ? 'verified' : 'awaiting_token', tokenError: '',
+        };
+        try {
+          if (st.platform === 'facebook' && plainToken) {
+            const v = await verifyFbToken(plainToken, entry?.graphId || entry?.name || '');
+            if (v.error) { results.push({ name: page.name, ok: false, error: v.error }); continue; }
+            page.graphId = v.id; page.name = v.name; page.verifiedAt = now();
+            page.token = encryptToken(v.token); page.tokenLast4 = v.token.slice(-4);
+          }
+          const dup = dupGraphId(st, page.graphId);
+          if (dup) { results.push({ name: page.name, ok: false, error: 'Page đã có trong tool: ' + dup.name }); continue; }
+          st.pages.push(page);
+          results.push({ name: page.name, graphId: page.graphId, ok: true });
+        } catch (e) { results.push({ name: page.name, ok: false, error: String(e.message || e) }); }
+      }
+      extra = { bulkResults: results, addedPages: results.filter(r => r.ok).length };
+      log(st, 'ok', `Nạp hàng loạt: +${extra.addedPages}/${list.length} Page (tổng ${st.pages.length})`);
+    } else if (b.action === 'bulkPages') {
+      const ids = new Set(Array.isArray(b.ids) ? b.ids : []);
+      let changed = 0;
+      if (b.op === 'delete') {
+        const before = st.pages.length;
+        st.pages = st.pages.filter(x => !ids.has(x.id)); changed = before - st.pages.length;
+        for (const q of st.queue) if (q.status === 'pending' && ids.has(q.pageId)) {
+          q.status = 'cancelled'; q.failedAt = now(); q.error = 'Page đã bị xoá trước khi gửi';
+        }
+      } else {
+        for (const p of st.pages) if (ids.has(p.id)) { p.enabled = !!b.enabled; changed++; }
+      }
+      extra = { changed };
+    } else if (b.action === 'bulkBank') {
+      const ids = new Set(Array.isArray(b.ids) ? b.ids : []);
+      let changed = 0;
+      if (b.op === 'delete') {
+        const before = st.bank.length;
+        st.bank = st.bank.filter(x => !ids.has(x.id)); changed = before - st.bank.length;
+      } else {
+        for (const x of st.bank) if (ids.has(x.id)) { x.enabled = !!b.enabled; x.updatedAt = now(); changed++; }
+      }
+      st.bankUpdatedAt = now(); extra = { changed };
     } else if (b.action === 'addPage') {
+      if (st.pages.length >= MAX_PAGES) return send(400, { error: 'Đã đạt trần ' + MAX_PAGES + ' Page' });
       const plainToken = b.token || '';
       const page = {
         id: id(), name: b.name || '', url: b.url || '', graphId: b.graphId || '',
         token: plainToken ? encryptToken(plainToken) : '', enabled: true, persona: b.persona || '',
         personaKnowledge: b.personaKnowledge || 'low', personaSpelling: b.personaSpelling || 'natural',
         personaProfile: b.personaProfile || '', personaNotes: b.personaNotes || '', note: b.note || '',
-        sentCount: 0, verificationStatus: plainToken ? 'verified' : 'awaiting_token', tokenError: '',
+        sentCount: 0, verificationStatus: plainToken ? 'verified' : 'awaiting_token', tokenError: '', tokenLast4: plainToken.slice(-4),
       };
       if (st.platform === 'facebook' && plainToken) {
         const v = await verifyFbToken(plainToken, b.graphId || b.name || '');
         if (v.error) return send(400, { error: v.error });
         page.graphId = v.id; page.name = v.name; page.verifiedAt = now();
-        page.token = encryptToken(v.token); page.verificationStatus = 'verified';
+        page.token = encryptToken(v.token); page.tokenLast4 = v.token.slice(-4); page.verificationStatus = 'verified';
       }
+      const dupPage = dupGraphId(st, page.graphId);
+      if (dupPage) return send(400, { error: 'Page đã có trong tool: ' + dupPage.name + ' — không thêm trùng' });
       st.pages.push(page);
       log(st, 'ok', 'Thêm ' + (st.platform === 'facebook' ? 'Page ' : 'tài khoản ') + page.name);
     } else if (b.action === 'togglePage') {
@@ -994,10 +1128,7 @@ async function runHandler(req, res, parsedBody) {
         q.status = 'cancelled'; q.failedAt = now(); q.error = 'Page đã bị xoá trước khi gửi';
       }
     } else if (b.action === 'saveBank') {
-      let added = 0;
-      for (const t of String(b.text || '').split('\n').map(x => x.trim()).filter(Boolean)) {
-        if (!st.bank.some(x => x.text === t)) { st.bank.push({ id: id(), text: t, enabled: true, used: false, createdAt: now(), updatedAt: now(), usedAt: 0 }); added++; }
-      }
+      const added = addBankLines(st, b.text);
       st.bankUpdatedAt = now();
       log(st, 'ok', `Lưu kho cố định: +${added} câu mới, tổng ${st.bank.length} câu`);
     } else if (b.action === 'resetBank') {
@@ -1045,11 +1176,13 @@ async function runHandler(req, res, parsedBody) {
           if (st.platform === 'facebook') {
             const v = await verifyFbToken(b.token, p.graphId || p.name);
             if (v.error) return send(400, { error: v.error });
-            p.token = encryptToken(v.token); p.graphId = v.id; p.name = v.name;
+            const dupU = dupGraphId(st, v.id, p.id);
+            if (dupU) return send(400, { error: 'Token thuộc Page đã có trong tool: ' + dupU.name });
+            p.token = encryptToken(v.token); p.tokenLast4 = v.token.slice(-4); p.graphId = v.id; p.name = v.name;
             p.verificationStatus = 'verified'; p.tokenError = ''; p.verifiedAt = now();
-          } else { p.token = encryptToken(b.token); p.verificationStatus = 'verified'; }
+          } else { p.token = encryptToken(b.token); p.tokenLast4 = String(b.token).slice(-4); p.verificationStatus = 'verified'; }
         } else if (b.token !== undefined) {
-          p.token = ''; p.verificationStatus = 'awaiting_token'; p.tokenError = '';
+          p.token = ''; p.tokenLast4 = ''; p.verificationStatus = 'awaiting_token'; p.tokenError = '';
         }
       }
     } else if (b.action === 'verifyPage') {
@@ -1062,12 +1195,14 @@ async function runHandler(req, res, parsedBody) {
         p.verificationStatus = 'token_invalid'; p.tokenError = j.error?.message || 'Token lỗi';
         log(st, 'error', 'Token ' + p.name + ' lỗi: ' + p.tokenError);
       } else {
-        p.verificationStatus = 'verified'; p.tokenError = ''; p.graphId = j.id; p.verifiedAt = now();
+        const dupV = dupGraphId(st, j.id, p.id);
+        if (dupV) { p.verificationStatus = 'token_invalid'; p.tokenError = 'Token trùng Page ' + dupV.name; }
+        else { p.verificationStatus = 'verified'; p.tokenError = ''; p.graphId = j.id; p.verifiedAt = now(); }
         log(st, 'ok', 'Token ' + p.name + ' kiểm tra đạt (Graph ID ' + j.id + ')');
       }
     } else if (b.action === 'removeToken') {
       const p = st.pages.find(x => x.id === b.id);
-      if (p) { p.token = ''; p.verificationStatus = 'awaiting_token'; }
+      if (p) { p.token = ''; p.tokenLast4 = ''; p.verificationStatus = 'awaiting_token'; }
     } else if (b.action === 'saveAutoSettings') {
       st.autoChunkSec = Math.max(15, Math.min(30, +b.autoChunkSec || 20));
       st.autoSttEngine = b.autoSttEngine === 'phowhisper' ? 'phowhisper' : 'faster-whisper';
@@ -1125,7 +1260,7 @@ export const _test = {
   normalize, hostComments, genQueue, dispatch, dispatchDue, parseFbId, resolveFbUrl,
   encryptToken, decryptToken, isEncrypted, hashPassword, verifyPassword, legacyHash,
   makeSession, parseSession, streamDef, ws, pubStream, pruneStream, shouldUseBank,
-  ratioWindow, nextScheduledAt, textKey, normalizeState, ACCOUNTS, isSkippableTranscript, verifyFbToken, hasPhrase, isStateConflict, strongEtag,
+  ratioWindow, nextScheduledAt, textKey, normalizeState, ACCOUNTS, isSkippableTranscript, verifyFbToken, hasPhrase, isStateConflict, strongEtag, addBankLines, dupGraphId, MAX_PAGES, MAX_PENDING,
   setStore(store) { storeOverride = store; },
   setFetch(fn) { fetchOverride = fn; },
 };

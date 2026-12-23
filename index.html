@@ -505,12 +505,12 @@ function toggleBankSelPage(on){const st=DATA[cur];const list=bankFiltered(st);
  const slice=list.slice((bankPage[cur]-1)*BANK_PAGE_SIZE,bankPage[cur]*BANK_PAGE_SIZE);
  for(const b of slice)on?selBank.add(selKey(b.id)):selBank.delete(selKey(b.id));refreshBankWrap()}
 async function bulkBank(enabled){const ids=DATA[cur].bank.filter(b=>selBank.has(selKey(b.id))).map(b=>b.id);
- if(!ids.length)return;try{for(const id of ids)DATA=await api({action:'updateBank',stream:cur,id,enabled});
+ if(!ids.length)return;try{DATA=await api({action:'bulkBank',stream:cur,ids,enabled});
   toast((enabled?'Đã bật ':'Đã tắt ')+ids.length+' câu kho.');render()}catch(e){infoModal('Có lỗi xảy ra',e.message);render()}}
 async function bulkBankDelete(){const ids=DATA[cur].bank.filter(b=>selBank.has(selKey(b.id))).map(b=>b.id);
  if(!ids.length)return;
  if(!await confirmModal('Xoá câu kho đã chọn','Xoá '+ids.length+' câu khỏi kho cố định? Không khôi phục được.','Xoá'))return;
- try{for(const id of ids){DATA=await api({action:'deleteBank',stream:cur,id});selBank.delete(selKey(id))}
+ try{DATA=await api({action:'bulkBank',stream:cur,ids,op:'delete'});ids.forEach(id=>selBank.delete(selKey(id)));
   toast('Đã xoá '+ids.length+' câu kho.');render()}catch(e){infoModal('Có lỗi xảy ra',e.message);render()}}
 async function deleteBankAsk(id){if(await confirmModal('Xoá câu kho','Xoá câu này khỏi kho cố định?','Xoá')){
  selBank.delete(selKey(id));act({action:'deleteBank',stream:cur,id})}}
@@ -556,6 +556,11 @@ ${isFb?'<div class="row"><input id="ptoken" type="password" autocomplete="off" p
 <select id="pSpell"><option value="natural">Gõ sai/thiếu dấu tự nhiên</option><option value="correct">Gõ đúng dấu</option></select>
 <input id="pProfile" placeholder="Nghề / độ tuổi persona"><input id="pNotes" placeholder="Thói quen riêng"></div><br>
 <button onclick="addPage()">Thêm ${isFb?'+ kiểm tra token':''}</button>
+${isFb?`<details class="subsec" id="s1-bulkpages"><summary><span class="n">1.2b</span> Nạp hàng loạt Page (quy mô ~80 Page)<span class="chev">›</span></summary><div class="subin">
+<label>Mỗi dòng: Graph ID Page | token EAA &nbsp;(token dán thẳng vào đây, không qua chat; trùng Page tự bỏ qua, lỗi từng dòng báo riêng)</label>
+<textarea id="bulkPages" rows="6" style="width:100%" placeholder="123456789 | EAA..."></textarea>
+<button onclick="addPagesBulk()">Nạp hàng loạt + kiểm tra token</button>
+<p class="muted" id="bulkPagesOut"></p></div></details>`:''}
 <div class="tblcap">Bảng ${isFb?'Page luân phiên':'tài khoản TikTok'} <span class="count">${st.pages.length}</span></div>
 ${tbl([['Page/tài khoản'],['Trạng thái'],['Token'],['Graph ID'],['Đã gửi','num'],['Persona'],['Kiểm tra'],['Thao tác']],pageRows,'Chưa có Page/tài khoản.')}
 <p class="muted">Sửa tên/persona hoặc thay token: bấm <b>Sửa</b> ở từng dòng — token mới nhập ở ô mật khẩu trong modal, bảng chỉ hiện dạng che •••• + 4 ký tự cuối.</p>
@@ -638,6 +643,14 @@ async function deleteRuleAsk(id){if(await confirmModal('Xoá quy tắc teencode'
 function saveSession(){act({action:'saveSession',stream:cur,liveUrl:$('liveUrl').value,liveTitle:$('liveTitle').value,liveObjectId:$('liveObjectId').value})}
 function addPage(){const payload={action:'addPage',stream:cur,name:$('pname').value,url:$('purl').value,token:$('ptoken')?$('ptoken').value:'',personaKnowledge:$('pKnow').value,personaSpelling:$('pSpell').value,personaProfile:$('pProfile').value,personaNotes:$('pNotes').value};
  clearDirty(['pname','purl','ptoken','pProfile','pNotes']);act(payload)}
+async function addPagesBulk(){const lines=$('bulkPages').value.split('\n').map(x=>x.trim()).filter(Boolean);
+ const pages=lines.map(l=>{const i=l.indexOf('|');return i<0?{token:l}:{graphId:l.slice(0,i).trim(),token:l.slice(i+1).trim()}});
+ if(!pages.length)return toast('Chưa có dòng Page nào');
+ try{const j=await api({action:'addPages',stream:cur,pages});DATA=j;
+  const bad=(j.bulkResults||[]).filter(r=>!r.ok);
+  toast('Đã nạp '+(j.addedPages||0)+'/'+pages.length+' Page'+(bad.length?', lỗi '+bad.length+' dòng':''));
+  render();const out=$('bulkPagesOut');if(out&&bad.length)out.textContent='Dòng lỗi: '+bad.map(r=>(r.name||'?')+': '+r.error).join(' · ');
+ }catch(e){infoModal('Nạp hàng loạt lỗi',e.message)}}
 async function saveBankSettings(){const payload={action:'saveBankSettings',stream:cur,text:$('bank').value,bankRatio:+$('ratio').value,mode:$('mode').value,spacingMin:+$('spacingMin').value,spacingMax:+$('spacingMax').value,hourlyLimit:+$('hourly').value};
  clearDirty(['bank']);await act(payload)}
 async function saveRatio(){await act({action:'saveSettings',stream:cur,bankRatio:+$('ratio').value})}
@@ -782,13 +795,13 @@ function toggleSelAll(on){const st=DATA[cur];
  const pages=st.pages.filter(p=>consoleFilter==='all'||(consoleFilter==='on'?p.enabled:!p.enabled));
  for(const p of pages)on?selPages.add(selKey(p.id)):selPages.delete(selKey(p.id));render()}
 async function bulkPages(enabled){const ids=DATA[cur].pages.filter(p=>selPages.has(selKey(p.id))).map(p=>p.id);
- if(!ids.length)return;try{for(const id of ids)DATA=await api({action:'updatePage',stream:cur,id,enabled});
+ if(!ids.length)return;try{DATA=await api({action:'bulkPages',stream:cur,ids,enabled});
   toast((enabled?'Đã bật (Mở) ':'Đã tắt ')+ids.length+' Page/tài khoản.');render()}
  catch(e){infoModal('Có lỗi xảy ra',e.message);render()}}
 async function bulkPagesDelete(){const ids=DATA[cur].pages.filter(p=>selPages.has(selKey(p.id))).map(p=>p.id);
  if(!ids.length)return;
  if(!await confirmModal('Xoá Page/tài khoản đã chọn','Xoá '+ids.length+' mục khỏi danh sách luân phiên? Không khôi phục được.','Xoá'))return;
- try{for(const id of ids){DATA=await api({action:'deletePage',stream:cur,id});selPages.delete(selKey(id))}
+ try{DATA=await api({action:'bulkPages',stream:cur,ids,op:'delete'});ids.forEach(id=>selPages.delete(selKey(id)));
   toast('Đã xoá '+ids.length+' Page/tài khoản.');render()}
  catch(e){infoModal('Có lỗi xảy ra',e.message);render()}}
 /* Modal cấu hình kiểu MaxPage */
