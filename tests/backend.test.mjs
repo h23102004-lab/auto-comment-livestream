@@ -410,3 +410,65 @@ test('audit9+16: claim hết hạn không tự gửi lại; normalize hoa; parse
   assert.equal(T.normalize('CHỊ ƠI KHÔNG ĐƯỢC', mkStream()).includes('ƠI'), false);
   assert.equal(T.parseFbId('https://evil.com/videos/123456789').id, '');
 });
+
+/* ----- Gemini P0-P2: ranh giới từ khóa / dừng khẩn cấp / pool dài / xung đột state ----- */
+test('gemini: khớp chủ đề theo ranh giới từ, không khớp trong từ khác', () => {
+  assert.equal(T.hasPhrase('đang xem system mạnh mẽ', ['da', 'tem', 'mã']), false);
+  assert.equal(T.hasPhrase('da khô, có tem, nhập mã giảm', ['da', 'tem', 'mã']), true);
+  const generic = T.hostComments('đang xem system này mạnh mẽ thật', mkPage());
+  assert.ok(!generic.some(c => /chính hãng|tem không|mã giảm/.test(c)), 'không kích hoạt nhầm chủ đề tem/mã');
+  const price = T.hostComments('nhập mã giảm giá hôm nay', mkPage());
+  assert.ok(price.some(c => /mã|giá|giảm/.test(c)));
+});
+test('gemini: pool host đủ đa dạng cho live dài (120 lượt không lặp trong cửa sổ 30)', () => {
+  const st = mkStream({ pages: [mkPage()], bank: [], bankRatio: 0, spacingMin: 5, spacingMax: 5 });
+  const seen = [];
+  for (let i = 0; i < 120; i++) {
+    const made = T.genQueue(st, 'chị tư vấn tiếp giúp em nhé', 'paste', { count: 1 });
+    assert.equal(made.length, 1, 'chunk ' + i + ' vẫn sinh comment');
+    const key = T.textKey(made[0].text);
+    assert.ok(!seen.slice(-30).includes(key), 'không lặp trong 30 câu gần nhất: ' + made[0].text);
+    seen.push(key);
+  }
+  assert.ok(new Set(seen).size >= 60, 'đa dạng thật, không chỉ vài câu quay vòng: ' + new Set(seen).size);
+});
+test('gemini: Dừng khẩn cấp tự ghi lại khi xung đột state, huỷ pending, không bị từ chối', async () => {
+  const st = T.streamDef('facebook');
+  st.runState = 'running';
+  st.queue = [mkItem({ id: 'qstop1' }), mkItem({ id: 'qstop2', status: 'sent', sentAt: Date.now() })];
+  let state = { users: {}, data: { 'admin@test.vn': { fb: st, tiktok: T.streamDef('tiktok') } } };
+  let saveCalls = 0;
+  T.setStore({
+    load: async () => structuredClone(state),
+    save: async s => {
+      saveCalls++;
+      // Lần ghi đầu của lượt dừng giả lập instance khác vừa ghi trước (xung đột ETag)
+      if (saveCalls === 2) { const e = Error('etag mismatch'); e.code = 'STATE_CONFLICT'; throw e; }
+      state = structuredClone(s);
+    },
+  });
+  const cookie = await login(); // saveCalls=1
+  const r = await call({ action: 'setRun', stream: 'fb', state: 'stopped' }, { cookie });
+  assert.equal(r.code, 200, JSON.stringify(r.json));
+  assert.equal(r.json.emergencyStop, true);
+  assert.equal(r.json.cancelled, 1);
+  assert.equal(state.data['admin@test.vn'].fb.runState, 'stopped');
+  assert.equal(state.data['admin@test.vn'].fb.queue.find(q => q.id === 'qstop1').status, 'cancelled');
+  assert.equal(state.data['admin@test.vn'].fb.queue.find(q => q.id === 'qstop2').status, 'sent');
+});
+test('gemini: xung đột state ở handler thường trả 409 retryable, không ghi đè', async () => {
+  let state = { users: {}, data: {} };
+  let failSave = false;
+  T.setStore({
+    load: async () => structuredClone(state),
+    save: async s => {
+      if (failSave) { const e = Error('precondition failed'); e.code = 'STATE_CONFLICT'; throw e; }
+      state = structuredClone(s);
+    },
+  });
+  const cookie = await login();
+  failSave = true;
+  const r = await call({ action: 'saveSettings', stream: 'fb', bankRatio: 10 }, { cookie });
+  assert.equal(r.code, 409);
+  assert.equal(r.json.retryable, true);
+});

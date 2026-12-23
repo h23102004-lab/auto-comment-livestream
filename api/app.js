@@ -16,27 +16,51 @@ const GRAPH_TIMEOUT_MS = 10000;              // tỉ lệ kho/host tính trên c
 
 /* ---------- store (Blob; test inject qua _test.setStore) ---------- */
 let storeOverride = null, fetchOverride = null;
+const stateEtags = new WeakMap(); // state object -> ETag Blob lúc load (optimistic concurrency)
 const doFetch = (...a) => (fetchOverride || fetch)(...a);
 const graphFetch = (url, opts = {}) => doFetch(url, { ...opts, signal: opts.signal || AbortSignal.timeout(GRAPH_TIMEOUT_MS) });
+const isStateConflict = e => e?.code === 'STATE_CONFLICT'
+  || /etag|if-?match|precondition|conflict|already exists/i.test(String(e?.message || e || ''));
 async function load() {
   if (storeOverride) return storeOverride.load();
   const { get } = await import('@vercel/blob');
   try {
     const r = await get(FILE, { access: 'private', useCache: false });
-    if (!r) return { users: {}, data: {} };
-    return JSON.parse(await new Response(r.stream).text());
+    if (!r) { const s = { users: {}, data: {} }; stateEtags.set(s, null); return s; }
+    const s = JSON.parse(await new Response(r.stream).text());
+    stateEtags.set(s, r.blob?.etag || null);
+    return s;
   } catch (e) {
-    if (!e || /not.?found|404/i.test(String(e.message || e))) return { users: {}, data: {} };
+    if (!e || /not.?found|404/i.test(String(e.message || e))) {
+      const s = { users: {}, data: {} }; stateEtags.set(s, null); return s;
+    }
     throw e;
   }
 }
 async function save(s) {
   if (storeOverride) return storeOverride.save(s);
   const { put } = await import('@vercel/blob');
-  await put(FILE, JSON.stringify(s), { access: 'private', addRandomSuffix: false, allowOverwrite: true, contentType: 'application/json', cacheControlMaxAge: 0 });
+  const etag = stateEtags.get(s);
+  try {
+    // Ghi có điều kiện theo ETag: instance khác đã ghi trước thì put bị từ chối
+    // thay vì ghi đè lặng lẽ. Chưa có blob (etag null) thì chỉ tạo mới, không đè.
+    const r = await put(FILE, JSON.stringify(s), {
+      access: 'private', addRandomSuffix: false, contentType: 'application/json', cacheControlMaxAge: 0,
+      ...(etag ? { ifMatch: etag } : { allowOverwrite: false }),
+    });
+    if (r?.etag) stateEtags.set(s, r.etag);
+    return r;
+  } catch (e) {
+    if (isStateConflict(e)) {
+      const err = Error('State đã thay đổi bởi tiến trình khác, hãy thử lại');
+      err.code = 'STATE_CONFLICT'; throw err;
+    }
+    throw e;
+  }
 }
-// Mutex trong 1 instance: 1 JSON dùng chung nên serialize mọi handler để tránh ghi đè nhau.
-// (Nhiều instance song song vẫn có thể race ở Blob — claim dispatching lưu trước khi gọi Graph giảm thiểu trùng gửi.)
+// Mutex trong 1 instance + ghi Blob có điều kiện theo ETag giữa các instance.
+// Vẫn chưa phải DB transaction: handler thường nhận 409 khi xung đột để thử lại,
+// riêng Dừng khẩn cấp tự load/ghi lại nhiều lần ngoài mutex (xem emergencyStop).
 let chain = Promise.resolve();
 function withLock(fn) { const run = chain.then(fn, fn); chain = run.then(() => {}, () => {}); return run; }
 
@@ -272,6 +296,8 @@ const TEEN = [['chị', ['cj', 'c']], ['anh', ['a']], ['em', ['e']], ['không', 
 const escRe = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 // (?<![\p{L}\p{M}]) ... (?![\p{L}\p{M}]): "kem" không thành "ke", "nhanh" không thành "nha", "chịu" không thành "cju"
 const wordRe = phrase => new RegExp(`(?<![\\p{L}\\p{M}])${escRe(phrase)}(?![\\p{L}\\p{M}])`, 'giu');
+// Khớp từ khóa theo ranh giới từ: 'da' không khớp 'dang', 'tem' không khớp 'system', 'mã' không khớp 'mạnh'
+const hasPhrase = (text, phrases) => phrases.some(ph => wordRe(ph).test(String(text || '')));
 const stripDiacritics = s => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/g, 'd').replace(/Đ/g, 'D');
 const KEY_MAP = { cj: 'chi', c: 'chi', ko: 'khong', k: 'khong', kh: 'khong', dc: 'duoc', vs: 'voi', lun: 'luon', mk: 'minh', hnay: 'hom nay', bn: 'bao nhieu', e: 'em', a: 'anh' };
 const textKey = s => stripDiacritics(String(s || '').toLowerCase()).replace(/[^\p{L}\p{N} ]/gu, '')
@@ -311,30 +337,30 @@ function normalize(t, st, page) {
 
 /* ---------- sinh comment theo host + persona, đa dạng, không lặp gần đây ---------- */
 const TOPICS = [
-  [/giá|ưu đãi|giảm|khuyến mãi|sale|voucher|mã/, [
+  [['giá','ưu đãi','giảm','khuyến mãi','sale','voucher','mã'], [
     'chị ơi giá này còn giảm nữa không ạ', 'ưu đãi hôm nay còn bao nhiêu vậy chị',
     'giá trên live rẻ hơn mua ngoài nhiều không chị', 'em mua hai cái có được giảm thêm không ạ',
     'mã giảm còn dùng được không chị ơi', 'chị báo lại giá giúp em với ạ em mới vào']],
-  [/khô|cấp ẩm|bong|nứt|thiếu ẩm/, [
+  [['khô','cấp ẩm','bong','nứt','thiếu ẩm'], [
     'da em khô bong nhẹ bôi có châm chích không ạ', 'bôi mỗi lần ít thôi hay nhiều mới đỡ khô ạ',
     'da khô dùng mấy hôm thì mềm lại vậy chị', 'mùa này da em khô lắm dùng có đỡ không chị']],
-  [/nhạy cảm|đỏ|rát|kích ứng|mẩn/, [
+  [['nhạy cảm','đỏ','rát','kích ứng','mẩn'], [
     'da em hay đỏ dùng có xót không chị', 'da nhạy cảm có dùng được không ạ',
     'em sợ kích ứng, chị hướng dẫn em test trước với ạ']],
-  [/chốt|đăng kí|đăng ký|đặt hàng|inbox|nhắn tin/, [
+  [['chốt','đăng kí','đăng ký','đặt hàng','inbox','nhắn tin'], [
     'em chốt một cái rồi chị kiểm tra giúp em', 'em đặt rồi ạ chị xác nhận giúp em với',
     'chị hướng dẫn em cách đặt với ạ']],
-  [/ship|giao hàng|vận chuyển|phí ship|cod/, [
+  [['ship','giao hàng','vận chuyển','phí ship','cod'], [
     'ship về tỉnh mất mấy ngày vậy chị', 'có freeship không chị ơi', 'nhận hàng kiểm tra rồi mới trả tiền được không ạ']],
-  [/chính hãng|hàng thật|tem|bảo hành|đổi trả/, [
+  [['chính hãng','hàng thật','tem','bảo hành','đổi trả'], [
     'hàng chính hãng có tem không chị', 'dùng không hợp có đổi được không ạ', 'bảo hành bao lâu vậy chị']],
-  [/dầu|mụn|lỗ chân lông|nhờn/, [
+  [['dầu','mụn','lỗ chân lông','nhờn'], [
     'da dầu dùng có bị bí không chị', 'em hay lên mụn dùng được không ạ', 'dùng xong có nhờn rít không chị']],
-  [/nám|sạm|tàn nhang|trắng|sáng da|thâm/, [
+  [['nám','sạm','tàn nhang','trắng','sáng da','thâm'], [
     'da em sạm dùng bao lâu thì sáng lên ạ', 'vết thâm có mờ được không chị', 'dùng có bị bắt nắng không chị ơi']],
-  [/combo|bộ|kết hợp|routine|thứ tự/, [
+  [['combo','bộ','kết hợp','routine','thứ tự'], [
     'dùng chung với đồ em đang có được không chị', 'thứ tự bôi sao cho đúng vậy chị', 'mua combo có lợi hơn mua lẻ không ạ']],
-  [/tặng|quà|freeship|miễn phí/, [
+  [['tặng','quà','freeship','miễn phí'], [
     'quà tặng kèm còn không chị', 'mua hôm nay được tặng gì vậy ạ']],
 ];
 const GENERIC = [
@@ -343,6 +369,14 @@ const GENERIC = [
   'dùng buổi sáng hay buổi tối tốt hơn vậy chị', 'một cái dùng được bao lâu vậy chị',
   'chị cho em hỏi thêm chút ạ', 'em đang phân vân quá chị khuyên em với',
   'ai dùng rồi cho em xin cảm nhận với ạ', 'chị ơi em hỏi cái này chút ạ',
+  'em xem từ đầu giờ vẫn chưa rõ chị giải thích lại giúp em', 'dùng hằng ngày có sao không chị',
+  'em mua cho mẹ dùng có hợp không chị', 'chị quay cận giúp em xem với ạ',
+  'em đang cân nhắc giữa hai loại chị gợi ý giúp em', 'dùng bao lâu thì nên mua tiếp vậy chị',
+  'em hỏi thêm về cách bảo quản với ạ', 'chị nói chậm lại đoạn vừa rồi giúp em với',
+  'người mới bắt đầu nên dùng từ đâu trước chị', 'em dùng thử một thời gian rồi quay lại hỏi tiếp được không chị',
+  'chị nhắc lại những điểm chính giúp em với ạ', 'em sợ dùng sai cách chị hướng dẫn kỹ giúp em',
+  'có cần kiêng gì khi dùng không chị', 'em bận ít thời gian dùng có tiện không chị',
+  'chị cho em xem phản hồi của khách trước với ạ', 'em chốt sau khi chị tư vấn kỹ hơn được không ạ',
 ];
 const MEDIUM_EXTRA = [
   'kết cấu thấm nhanh không chị, em không thích bết dính', 'da em đang dùng treatment nhẹ, kết hợp được không ạ',
@@ -351,21 +385,21 @@ const MEDIUM_EXTRA = [
 function personaVariants(page) {
   const out = [];
   const profile = `${page?.personaProfile || ''} ${page?.personaNotes || ''}`.toLowerCase();
-  if (/da dầu|dầu nhờn/.test(profile)) out.push('da em dầu lắm bôi có bóng mặt không chị');
-  if (/da khô/.test(profile)) out.push('da em khô quanh năm dùng cái này đủ ẩm không chị');
-  if (/nhạy cảm/.test(profile)) out.push('da em nhạy cảm dễ đỏ, chị tư vấn kỹ giúp em với ạ');
-  if (/mẹ bỉm|sau sinh|con nhỏ/.test(profile)) out.push('em mới sinh xong dùng có an toàn không chị', 'mẹ bỉm ít thời gian dùng có nhanh gọn không chị');
-  if (/học sinh|sinh viên/.test(profile)) out.push('em sinh viên ngân sách ít, mua một cái dùng lâu không chị');
-  if (/hỏi giá|so giá|tiết kiệm/.test(profile)) out.push('chị so giá giúp em với chỗ khác được không ạ');
-  if (/mụn/.test(profile)) out.push('mặt em đang mụn ẩn dùng có đẩy mụn không chị');
-  if (/nám|sạm/.test(profile)) out.push('em bị sạm hai bên má dùng có cải thiện không chị');
-  if (/40|50|trung niên|lớn tuổi/.test(profile)) out.push('tuổi em dùng còn kịp không chị ơi');
+  if (hasPhrase(profile, ['da dầu','dầu nhờn'])) out.push('da em dầu lắm bôi có bóng mặt không chị');
+  if (hasPhrase(profile, ['da khô'])) out.push('da em khô quanh năm dùng cái này đủ ẩm không chị');
+  if (hasPhrase(profile, ['nhạy cảm'])) out.push('da em nhạy cảm dễ đỏ, chị tư vấn kỹ giúp em với ạ');
+  if (hasPhrase(profile, ['mẹ bỉm','sau sinh','con nhỏ'])) out.push('em mới sinh xong dùng có an toàn không chị', 'mẹ bỉm ít thời gian dùng có nhanh gọn không chị');
+  if (hasPhrase(profile, ['học sinh','sinh viên'])) out.push('em sinh viên ngân sách ít, mua một cái dùng lâu không chị');
+  if (hasPhrase(profile, ['hỏi giá','so giá','tiết kiệm'])) out.push('chị so giá giúp em với chỗ khác được không ạ');
+  if (hasPhrase(profile, ['mụn'])) out.push('mặt em đang mụn ẩn dùng có đẩy mụn không chị');
+  if (hasPhrase(profile, ['nám','sạm'])) out.push('em bị sạm hai bên má dùng có cải thiện không chị');
+  if (hasPhrase(profile, ['40','50','trung niên','lớn tuổi'])) out.push('tuổi em dùng còn kịp không chị ơi');
   return out;
 }
 function hostComments(text, page, recentKeys = new Set()) {
   const t = String(text || '').toLowerCase();
   let pool = [];
-  for (const [re, variants] of TOPICS) if (re.test(t)) pool.push(...variants);
+  for (const [phrases, variants] of TOPICS) if (hasPhrase(t, phrases)) pool.push(...variants);
   if (!pool.length) pool = [...GENERIC];
   else pool.push(...GENERIC.slice(0, 4));
   if (page?.personaKnowledge === 'medium') pool.push(...MEDIUM_EXTRA);
@@ -582,9 +616,55 @@ async function verifyFbToken(plainToken, hint = '') {
 }
 
 /* ---------- handler ---------- */
-export default function handler(req, res) { return withLock(() => runHandler(req, res)); }
+// Dừng khẩn cấp đi đường ưu tiên ngoài mutex: tự load -> ghi có điều kiện ETag,
+// xung đột thì load lại và ghi lại (tối đa 10 lần), không trả lỗi "hãy thử lại"
+// chỉ vì trùng lúc tiến trình khác đang ghi. Nếu một comment đã claim và đang
+// gọi Graph trước thời điểm dừng thì lượt đó không thu hồi được; mọi pending
+// còn lại bị huỷ và dispatch sau đó bị chặn bởi runState='stopped'.
+async function emergencyStop(req, res, b) {
+  const send = (code, obj) => {
+    res.writeHead(code, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify(obj));
+  };
+  if (!authSecret()) return send(503, { error: 'Chưa cấu hình AUTH_SECRET/TOKEN_KEY trên server' });
+  let lastErr = null;
+  for (let attempt = 0; attempt < 10; attempt++) {
+    try {
+      const s = await load();
+      normalizeState(s);
+      const sess = auth(req, s);
+      if (!sess) return send(401, { error: 'Chưa đăng nhập' });
+      const w = ws(s, sess.email);
+      const st = w[b.stream === 'tiktok' ? 'tiktok' : 'fb'];
+      st.runState = 'stopped';
+      let cancelled = 0;
+      for (const q of st.queue) if (q.status === 'pending') {
+        q.status = 'cancelled'; q.failedAt = now(); q.error = 'Dừng khẩn cấp'; cancelled++;
+      }
+      log(st, 'warn', `DỪNG KHẨN CẤP: đã huỷ ${cancelled} comment chờ gửi`);
+      pruneAll(s);
+      await save(s); // ghi có điều kiện ETag; xung đột -> vòng lặp load lại
+      return send(200, { ok: true, emergencyStop: true, cancelled, fb: pubStream(w.fb), tiktok: pubStream(w.tiktok) });
+    } catch (e) {
+      lastErr = e;
+      if (!isStateConflict(e)) break;
+      await new Promise(r => setTimeout(r, 30 + Math.random() * 120));
+    }
+  }
+  return send(500, { error: 'Dừng khẩn cấp chưa ghi được state: ' + String(lastErr?.message || lastErr) });
+}
+export default async function handler(req, res) {
+  let parsedBody;
+  if (req.method === 'POST') {
+    let raw = ''; for await (const c of req) raw += c;
+    try { parsedBody = raw ? JSON.parse(raw) : {}; } catch { parsedBody = {}; }
+    if (parsedBody.action === 'setRun' && parsedBody.state === 'stopped')
+      return emergencyStop(req, res, parsedBody);
+  }
+  return withLock(() => runHandler(req, res, parsedBody));
+}
 
-async function runHandler(req, res) {
+async function runHandler(req, res, parsedBody) {
   const send = (code, obj, headers = {}) => {
     res.writeHead(code, { 'Content-Type': 'application/json', ...headers });
     res.end(JSON.stringify(obj));
@@ -622,8 +702,7 @@ async function runHandler(req, res) {
       return send(200, { authed: true, email: sess.email, role: ACCOUNTS[sess.email], fb: pubStream(w.fb), tiktok: pubStream(w.tiktok) });
     }
 
-    let body = ''; for await (const c of req) body += c;
-    const b = body ? JSON.parse(body) : {};
+    const b = parsedBody ?? {};
 
     if (b.action === 'cronDispatch') { // gọi tay/cron ngoài bằng header hoặc secret
       if (!cronSecret) return send(503, { error: 'Chưa cấu hình CRON_SECRET' });
@@ -940,6 +1019,7 @@ async function runHandler(req, res) {
     await save(s);
     return send(200, { ok: true, ...extra, fb: pubStream(w.fb), tiktok: pubStream(w.tiktok) });
   } catch (e) {
+    if (isStateConflict(e)) return send(409, { error: 'State vừa thay đổi bởi tiến trình khác, hãy thử lại', retryable: true });
     return send(500, { error: String(e.message || e) });
   }
 }
@@ -953,7 +1033,7 @@ export const _test = {
   normalize, hostComments, genQueue, dispatch, dispatchDue, parseFbId, resolveFbUrl,
   encryptToken, decryptToken, isEncrypted, hashPassword, verifyPassword, legacyHash,
   makeSession, parseSession, streamDef, ws, pubStream, pruneStream, shouldUseBank,
-  ratioWindow, nextScheduledAt, textKey, normalizeState, ACCOUNTS, isSkippableTranscript, verifyFbToken,
+  ratioWindow, nextScheduledAt, textKey, normalizeState, ACCOUNTS, isSkippableTranscript, verifyFbToken, hasPhrase, isStateConflict,
   setStore(store) { storeOverride = store; },
   setFetch(fn) { fetchOverride = fn; },
 };

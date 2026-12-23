@@ -24,7 +24,15 @@ Thiếu AUTH_SECRET/TOKEN_KEY server trả 503; đặt mật khẩu lần đầu
 - Test: `node --test tests/backend.test.mjs` và `python3 tests/worker_test.py`
 
 ## Giới hạn đã biết
-- State 1 JSON trên Vercel Blob: mutex trong 1 instance + claim lưu trước khi gửi
-  giảm thiểu race/trùng, chưa triệt để như DB transaction.
-- Cron Vercel Hobby 1 lần/ngày: khi live cần mở web hoặc chạy worker để quét comment tới giờ.
+- State 1 JSON trên Vercel Blob: mutex trong 1 instance + ghi có điều kiện theo
+  ETag (`ifMatch`) giữa các instance + claim lưu trước khi gửi. Xung đột ghi ở
+  handler thường trả 409 để thử lại; Dừng khẩn cấp tự load/ghi lại ngoài mutex
+  và huỷ toàn bộ pending. Vẫn chưa triệt để như DB transaction: một comment đã
+  claim và đang gọi Graph trước thời điểm dừng không thu hồi được, và handler
+  thường bị 409 cần thao tác lại. Muốn dứt điểm cần chuyển state sang database.
+- Cron Vercel Hobby 1 lần/ngày: khi live cần mở web (poll quét comment tới giờ)
+  hoặc chạy worker (transcript/heartbeat kích hoạt dispatch). Không mở web và
+  không chạy worker thì comment tới giờ nằm chờ, quá hạn >5 phút bị bỏ để
+  không gửi dồn. Muốn tự gửi 24/7 cần cron ngoài gọi `cronDispatch` bằng
+  CRON_SECRET hoặc nâng gói Vercel.
 - TikTok chưa gửi thật mặc định (dry-run), gửi thật qua worker trình duyệt.
