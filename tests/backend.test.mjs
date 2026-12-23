@@ -472,3 +472,57 @@ test('gemini: xung đột state ở handler thường trả 409 retryable, khôn
   assert.equal(r.code, 409);
   assert.equal(r.json.retryable, true);
 });
+
+/* ----- chu trình audit 23/12 vòng 2 ----- */
+test('audit-v2: comment cancelled/dry_run/needs_review không gửi lại được', async () => {
+  for (const status of ['cancelled', 'dry_run', 'needs_review']) {
+    const st = mkStream({ mode: 'dry_run', pages: [mkPage()] });
+    const item = mkItem({ status });
+    const r = await T.dispatch(st, item, { force: true, manual: true });
+    assert.equal(r.terminal, true, status); assert.equal(item.status, status);
+  }
+});
+test('audit-v2: liveObjectId không phải số bị chặn trước Graph (không chèn đường khác)', async () => {
+  let called = 0; T.setFetch(async () => { called++; return { ok: true, json: async () => ({ id: '9' }) }; });
+  const st = mkStream({ mode: 'eaa_live', liveObjectId: 'me/feed#', pages: [mkPage()] });
+  const item = mkItem();
+  const r = await T.dispatch(st, item, {});
+  assert.equal(called, 0); assert.match(r.error, /Graph object ID/);
+  T.setFetch(null);
+});
+test('audit-v2: Graph timeout -> needs_review, không tự retry', async () => {
+  T.setFetch(async () => { const e = Error('timeout'); e.name = 'TimeoutError'; throw e; });
+  const st = mkStream({ mode: 'eaa_live', liveObjectId: '123456789', pages: [mkPage()] });
+  const item = mkItem();
+  const r = await T.dispatch(st, item, {});
+  assert.equal(r.needsReview, true); assert.equal(item.status, 'needs_review'); assert.equal(item.retryAt, 0);
+  T.setFetch(null);
+});
+test('audit-v2: workerAck bắt claimId + dispatching; workerTranscript dedupe chunkId', async () => {
+  const tt = Object.assign(T.streamDef('tiktok'), { runState: 'running', mode: 'dry_run', pages: [mkPage()],
+    queue: [mkItem({ id: 'j1', status: 'pending' })] });
+  const fb = T.streamDef('facebook'); fb.runState = 'running'; fb.pages = [mkPage()]; fb.bankRatio = 0;
+  freshStore({ users: {}, data: { 'admin@test.vn': { fb, tiktok: tt } } });
+  const ackNoClaim = await call({ action: 'workerAck', key: 'worker-secret', email: 'admin@test.vn', stream: 'tiktok', id: 'j1', ok: true });
+  assert.equal(ackNoClaim.code, 409);
+  const poll = await call({ action: 'workerPoll', key: 'worker-secret', email: 'admin@test.vn', stream: 'tiktok' });
+  const claimId = poll.json.items[0].claimId; assert.ok(claimId);
+  const ackWrong = await call({ action: 'workerAck', key: 'worker-secret', email: 'admin@test.vn', stream: 'tiktok', id: 'j1', ok: true, claimId: 'sai' });
+  assert.equal(ackWrong.code, 409);
+  const ackOk = await call({ action: 'workerAck', key: 'worker-secret', email: 'admin@test.vn', stream: 'tiktok', id: 'j1', ok: false, dryRun: true, status: 'dry_run', claimId });
+  assert.equal(ackOk.code, 200); assert.equal(ackOk.json.status, 'dry_run');
+  const t1 = await call({ action: 'workerTranscript', key: 'worker-secret', email: 'admin@test.vn', stream: 'fb', text: 'host đang nói về giá ưu đãi hôm nay', chunkId: 'chunk-1' });
+  const t2 = await call({ action: 'workerTranscript', key: 'worker-secret', email: 'admin@test.vn', stream: 'fb', text: 'host đang nói về giá ưu đãi hôm nay', chunkId: 'chunk-1' });
+  assert.equal(t1.json.made.length, 1); assert.equal(t2.json.duplicate, true); assert.equal(t2.json.made.length, 0);
+});
+test('audit-v2: deletePage huỷ pending của Page; saveSession chặn Graph ID lạ; setRun chặn state lạ', async () => {
+  const fb = T.streamDef('facebook'); fb.pages = [mkPage()]; fb.queue = [mkItem({ id: 'q-del' })];
+  const store = freshStore({ users: {}, data: { 'admin@test.vn': { fb, tiktok: T.streamDef('tiktok') } } });
+  const cookie = await login();
+  const bad = await call({ action: 'saveSession', stream: 'fb', liveUrl: 'https://facebook.com/x', liveObjectId: 'me/feed' }, { cookie });
+  assert.equal(bad.code, 400);
+  const badRun = await call({ action: 'setRun', stream: 'fb', state: 'hack' }, { cookie });
+  assert.equal(badRun.code, 400);
+  await call({ action: 'deletePage', stream: 'fb', id: 'p1' }, { cookie });
+  assert.equal(store.state.data['admin@test.vn'].fb.queue[0].status, 'cancelled');
+});

@@ -171,7 +171,8 @@ function pruneStream(st, at = now()) {
       q.error = 'Claim hết hạn, kết quả gửi không rõ — kiểm tra live trước khi gửi lại tay';
       log(st, 'warn', `Comment kẹt dispatching chuyển failed (không tự gửi lại): “${q.text}”`);
     }
-    if (q.status === 'pending' && q.scheduledAt && q.scheduledAt < at - OVERDUE_MS && !q.retryAt) {
+    if (q.status === 'pending' && Math.max(q.scheduledAt || 0, q.retryAt || 0)
+        && Math.max(q.scheduledAt || 0, q.retryAt || 0) < at - OVERDUE_MS) {
       q.status = 'cancelled'; q.failedAt = at; q.error = 'Quá hạn chờ >5 phút, bỏ để không gửi dồn';
     }
     if (q.status === 'pending' && q.scheduledAt && q.scheduledAt < at - 24 * 3600e3) {
@@ -228,8 +229,9 @@ function normalizeState(s) {
   for (const [k, v] of Object.entries(s.loginAttempts)) if ((v.lockedUntil || 0) < now() && (v.windowStart || 0) < now() - 3600e3) { delete s.loginAttempts[k]; changed = true; }
   const attKeys = Object.keys(s.loginAttempts);
   if (attKeys.length > 500) { // chặn phình state do nhiều email/IP giả
-    attKeys.sort((a, b) => (s.loginAttempts[a].windowStart || 0) - (s.loginAttempts[b].windowStart || 0))
-      .slice(0, attKeys.length - 500).forEach(k => delete s.loginAttempts[k]);
+    attKeys.filter(k => !(s.loginAttempts[k].lockedUntil > now()))
+      .sort((a, b) => (s.loginAttempts[a].windowStart || 0) - (s.loginAttempts[b].windowStart || 0))
+      .slice(0, Math.max(0, attKeys.length - 500)).forEach(k => delete s.loginAttempts[k]);
     changed = true;
   }
   return changed;
@@ -511,15 +513,17 @@ function failItem(st, item, message) {
 async function dispatch(st, item, opts = {}) {
   const saveFn = opts.save || (async () => {});
   if (item.status === 'sent') return { duplicate: true, externalId: item.externalId };
-  if (item.status === 'failed') return { duplicate: true, failed: true };
+  if (['failed', 'cancelled', 'dry_run', 'needs_review'].includes(item.status))
+    return { duplicate: true, terminal: true, status: item.status };
   if (item.status === 'dispatching') return { duplicate: true, dispatching: true };
   if (item.approved === false && !opts.force) return { held: true };
   if (item.retryAt && item.retryAt > now() && !opts.force) return { postponed: true, retryAt: item.retryAt };
   if (st.platform === 'tiktok' && !opts.manual) return { waitingWorker: true }; // TikTok do worker pull/ack
   // Page tắt sau khi xếp hàng -> huỷ, không gửi; item chưa có Page -> gán Page đang bật
   let assignedPage = st.pages.find(p => p.id === item.pageId);
-  if (item.pageId && assignedPage && !assignedPage.enabled) {
-    item.status = 'cancelled'; item.failedAt = now(); item.error = 'Page đã tắt trước khi gửi';
+  if (item.pageId && (!assignedPage || !assignedPage.enabled)) {
+    item.status = 'cancelled'; item.failedAt = now();
+    item.error = assignedPage ? 'Page đã tắt trước khi gửi' : 'Page đã bị xoá trước khi gửi';
     return { cancelled: true, error: item.error };
   }
   if (!assignedPage) {
@@ -528,7 +532,8 @@ async function dispatch(st, item, opts = {}) {
       return { postponed: true, error: 'Chưa có Page bật để gán' }; // không đốt attempts
     if (assignedPage) { item.pageId = assignedPage.id; item.pageName = assignedPage.name; }
   }
-  const sentHour = st.queue.filter(q => q.status === 'sent' && q.sentAt > now() - 3600e3).length;
+  const sentHour = st.queue.filter(q => q.status === 'sent' && q.sentMode !== 'dry_run'
+    && q.sentAt > now() - 3600e3).length;
   if (sentHour >= st.hourlyLimit) { item.error = 'Đạt giới hạn/giờ'; return { postponed: true }; }
   // Claim + lưu TRƯỚC khi gọi Graph: crash/race sau bước này không gửi trùng lặng lẽ
   item.status = 'dispatching'; item.claimedAt = now(); item.claimId = id();
@@ -543,25 +548,36 @@ async function dispatch(st, item, opts = {}) {
       const page = st.pages.find(p => p.id === item.pageId);
       const token = decryptToken(page?.token);
       if (!page || !token) throw Error('Chưa có Page/token');
-      if (!st.liveObjectId) throw Error(st.liveNeedsResolve
+      if (!/^\d{5,}$/.test(String(st.liveObjectId || ''))) throw Error(st.liveNeedsResolve
         ? 'Link live dạng rút gọn chưa resolve được Graph ID — dán Graph object ID thật vào ô Live Object ID'
         : 'Chưa có Graph object ID của live');
-      const r = await graphFetch(`https://graph.facebook.com/v21.0/${st.liveObjectId}/comments`, {
+      const r = await graphFetch(`https://graph.facebook.com/v21.0/${encodeURIComponent(st.liveObjectId)}/comments`, {
         method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
         body: new URLSearchParams({ message: item.text, access_token: token }),
       });
-      const j = await r.json();
+      let j;
+      try { j = await r.json(); } catch {
+        if (r.ok) { const e = Error('Graph đã nhận nhưng không đọc được phản hồi'); e.needsReview = true; throw e; }
+        throw Error('Graph API lỗi ' + r.status);
+      }
       if (!r.ok || j.error) throw Error(j.error?.message || 'Graph API lỗi');
       item.externalId = j.id || '';
     } else if (st.mode === 'eaa_live' && st.platform === 'tiktok') {
       throw Error('TikTok gửi thật qua worker trình duyệt (workerPoll/workerAck)');
     }
-    item.status = 'sent'; item.sentAt = now(); item.error = ''; item.claimedAt = 0; item.retryAt = 0;
+    item.status = 'sent'; item.sentAt = now(); item.sentMode = st.mode; item.error = ''; item.claimedAt = 0; item.retryAt = 0;
     const pg = st.pages.find(p => p.id === item.pageId);
     if (pg) { pg.sentCount = (pg.sentCount || 0) + 1; pg.lastUsedAt = now(); }
     log(st, 'ok', `${st.mode === 'eaa_live' ? 'THẬT' : 'DRY-RUN'} · ${item.pageName || st.platform}: “${item.text}” ${item.externalId ? '· ' + item.externalId : ''}`);
     return { ok: true, externalId: item.externalId };
   } catch (e) {
+    // Timeout sau khi POST: Graph có thể đã đăng -> needs_review, tuyệt đối không tự retry gây trùng
+    if (e?.needsReview || e?.name === 'TimeoutError' || e?.name === 'AbortError') {
+      item.status = 'needs_review'; item.failedAt = now(); item.claimedAt = 0; item.retryAt = 0;
+      item.error = 'Kết quả gửi không rõ (timeout/mất phản hồi) — kiểm tra live trước khi gửi lại tay';
+      log(st, 'warn', `Comment needs_review, không tự gửi lại: “${item.text}”`);
+      return { needsReview: true, error: item.error };
+    }
     return failItem(st, item, e.message || e);
   }
 }
@@ -596,6 +612,8 @@ async function verifyFbToken(plainToken, hint = '') {
   try {
     const accR = await graphFetch('https://graph.facebook.com/v21.0/me/accounts?fields=id,name,access_token,tasks&limit=100&access_token=' + encodeURIComponent(plainToken));
     const acc = await accR.json();
+    if (acc?.error && acc.error.code !== 100)
+      return { error: 'Không đọc được danh sách Page của token: ' + (acc.error.message || accR.status) };
     const pages = Array.isArray(acc?.data) ? acc.data.filter(x => x.access_token) : [];
     if (pages.length) {
       const pick = pages.find(x => String(x.id) === String(hint) || x.name === hint) || (pages.length === 1 ? pages[0] : null);
@@ -608,10 +626,11 @@ async function verifyFbToken(plainToken, hint = '') {
   try {
     const pR = await graphFetch('https://graph.facebook.com/v21.0/me/permissions?access_token=' + encodeURIComponent(plainToken));
     const pJ = await pR.json();
+    if (pJ?.error) return { error: 'Không kiểm tra được quyền token: ' + (pJ.error.message || pR.status) };
     const granted = Array.isArray(pJ?.data) ? pJ.data.filter(x => x.status === 'granted').map(x => x.permission) : [];
-    if (granted.length && !granted.includes('pages_manage_engagement'))
+    if (!granted.includes('pages_manage_engagement'))
       return { error: 'Token thiếu quyền pages_manage_engagement' };
-  } catch { /* không đọc được quyền thì để dispatch báo lỗi thật */ }
+  } catch (e) { return { error: 'Không kiểm tra được quyền token: ' + String(e.message || e) }; }
   return { id: me.id, name: me.name, token: plainToken };
 }
 
@@ -769,9 +788,13 @@ async function runHandler(req, res, parsedBody) {
       }
       if (b.action === 'workerTranscript') {
         if (st.runState !== 'running') return send(200, { ok: true, skipped: true, reason: 'stopped', made: [], config });
+        st.recentChunkIds = Array.isArray(st.recentChunkIds) ? st.recentChunkIds : [];
+        if (b.chunkId && st.recentChunkIds.includes(String(b.chunkId)))
+          return send(200, { ok: true, duplicate: true, made: [], config });
         if (isSkippableTranscript(b.text)) return send(200, { ok: true, skipped: true, reason: 'skip-empty', made: [], config });
         st.transcripts.unshift({ id: id(), text: String(b.text || '').slice(0, 2000), at: now(), source: 'auto-stt' });
         // worker config thật: mỗi chunk sinh autoCommentsPerChunk comment
+        if (b.chunkId) { st.recentChunkIds.push(String(b.chunkId)); st.recentChunkIds = st.recentChunkIds.slice(-200); }
         const made = genQueue(st, b.text, 'auto-stt', { count: st.autoCommentsPerChunk || 1 });
         const due = await dispatchDue(st, { save: saveState }); // quét cả queue cũ tới giờ
         pruneAll(s); await save(s);
@@ -781,7 +804,14 @@ async function runHandler(req, res, parsedBody) {
       if (b.action === 'workerPoll') {
         pruneStream(st);
         const limit = 1; // chống burst: worker nhận từng job một, job còn lại giãn lại
-        const items = st.runState === 'running'
+        for (const q of st.queue) { // Page tắt/xoá sau xếp hàng: huỷ, worker không nhận job
+          if (q.status === 'pending' && q.pageId) {
+            const pg = st.pages.find(x => x.id === q.pageId);
+            if (!pg || !pg.enabled) { q.status = 'cancelled'; q.failedAt = now(); q.error = pg ? 'Page đã tắt trước khi gửi' : 'Page đã bị xoá trước khi gửi'; }
+          }
+        }
+        const sentHour = st.queue.filter(q => q.status === 'sent' && q.sentMode !== 'dry_run' && q.sentAt > now() - 3600e3).length;
+        const items = st.runState === 'running' && sentHour < st.hourlyLimit
           ? st.queue.filter(q => q.status === 'pending' && q.approved !== false
               && (q.scheduledAt || 0) <= now() && (!q.retryAt || q.retryAt <= now()))
               .sort((a, b2) => (a.scheduledAt || 0) - (b2.scheduledAt || 0))
@@ -805,15 +835,16 @@ async function runHandler(req, res, parsedBody) {
       // workerAck
       const item = st.queue.find(q => q.id === b.id);
       if (!item) return send(404, { error: 'không thấy comment' });
-      if (item.status === 'sent') { await save(s); return send(200, { ok: true, duplicate: true, externalId: item.externalId }); }
-      if (b.claimId && item.claimId && b.claimId !== item.claimId) return send(409, { error: 'claim đã hết hạn/đã được worker khác nhận' });
+      if (item.status === 'sent' || item.status === 'dry_run') { await save(s); return send(200, { ok: true, duplicate: true, status: item.status, externalId: item.externalId }); }
+      if (item.status !== 'dispatching') return send(409, { error: 'comment không ở trạng thái đang gửi (status=' + item.status + ')' });
+      if (!b.claimId || !item.claimId || b.claimId !== item.claimId) return send(409, { error: 'claim đã hết hạn/đã được worker khác nhận' });
       let result;
       if (b.dryRun || b.status === 'dry_run') {
         item.status = 'dry_run'; item.sentAt = now(); item.error = ''; item.claimedAt = 0; item.retryAt = 0;
         log(st, 'info', `DRY-RUN · TikTok worker · ${item.pageName}: “${item.text}” (chưa gửi thật)`);
         result = { ok: true, dryRun: true };
       } else if (b.ok) {
-        item.status = 'sent'; item.sentAt = now(); item.externalId = String(b.externalId || '');
+        item.status = 'sent'; item.sentAt = now(); item.sentMode = st.mode; item.externalId = String(b.externalId || '');
         item.error = ''; item.claimedAt = 0; item.retryAt = 0;
         const pg = st.pages.find(p => p.id === item.pageId);
         if (pg) { pg.sentCount = (pg.sentCount || 0) + 1; pg.lastUsedAt = now(); }
@@ -844,6 +875,7 @@ async function runHandler(req, res, parsedBody) {
       st.liveUrl = b.liveUrl || ''; st.liveTitle = b.liveTitle || '';
       const manual = String(b.liveObjectId || '').trim();
       if (manual) {
+        if (!/^\d{5,}$/.test(manual)) return send(400, { error: 'Graph object ID phải là dãy số (từ 5 chữ số)' });
         st.liveObjectId = manual; st.liveSlug = ''; st.liveNeedsResolve = false;
       } else {
         const parsed = parseFbId(st.liveUrl);
@@ -903,6 +935,9 @@ async function runHandler(req, res, parsedBody) {
       const p = st.pages.find(x => x.id === b.id); if (p) p.enabled = !p.enabled;
     } else if (b.action === 'deletePage') {
       st.pages = st.pages.filter(x => x.id !== b.id);
+      for (const q of st.queue) if (q.status === 'pending' && q.pageId === b.id) {
+        q.status = 'cancelled'; q.failedAt = now(); q.error = 'Page đã bị xoá trước khi gửi';
+      }
     } else if (b.action === 'saveBank') {
       let added = 0;
       for (const t of String(b.text || '').split('\n').map(x => x.trim()).filter(Boolean)) {
@@ -914,11 +949,13 @@ async function runHandler(req, res, parsedBody) {
       st.bank.forEach(x => { x.used = false; x.usedAt = 0; x.updatedAt = now(); });
       st.bankUpdatedAt = now(); log(st, 'info', 'Reset trạng thái đã dùng của kho cố định');
     } else if (b.action === 'addTranscript') {
+      if (isSkippableTranscript(b.text)) { extra = { skipped: true, dispatched: [] }; pruneAll(s); await save(s); return send(200, { ok: true, ...extra, fb: pubStream(w.fb), tiktok: pubStream(w.tiktok) }); }
       st.transcripts.unshift({ id: id(), text: String(b.text || '').slice(0, 2000), at: now(), source: 'paste' });
       genQueue(st, b.text, 'paste', { count: st.commentsPerTranscript || 3 });
       const due = await dispatchDue(st, { save: saveState });
       extra = { dispatched: due.results || [] };
     } else if (b.action === 'setRun') {
+      if (!['running', 'paused', 'stopped'].includes(b.state)) return send(400, { error: 'state chạy không hợp lệ' });
       st.runState = b.state;
       if (b.state === 'running') st.sessionStartedAt = now(); // cửa sổ tỉ lệ tính từ phiên này
       log(st, 'warn', 'Trạng thái chạy: ' + b.state);

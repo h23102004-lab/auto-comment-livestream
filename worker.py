@@ -44,6 +44,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+import uuid
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import stt_pipeline
@@ -229,8 +230,10 @@ class ApiClient:
 
     # --- Các action worker ---------------------------------------------------
 
-    def push_transcript(self, text, config=None):
-        fields = {"text": text}
+    def push_transcript(self, text, config=None, chunk_id=None):
+        # chunkId cố định cho 1 chunk: retry sau khi server đã xử lý mà mất
+        # phản hồi sẽ bị backend dedupe, không sinh comment trùng.
+        fields = {"text": text, "chunkId": chunk_id or uuid.uuid4().hex}
         if config is not None:
             fields.update({
                 "chunkSec": config.chunk_sec,
@@ -348,9 +351,13 @@ def run_transcript_mode(client, config, source, heartbeat_sec=60,
 
     def flush_pending():
         while pending:
-            text = pending[0]
+            text, chunk_id, queued_at = pending[0]
+            if time.time() - queued_at > 300:  # transcript cũ >5 phút: bỏ, tránh comment lạc phiên
+                pending.popleft(); stats["dropped"] += 1
+                log("Bỏ transcript đệm quá 5 phút (tránh sinh comment lạc ngữ cảnh).")
+                continue
             try:
-                client.push_transcript(text, config=state["config"])
+                client.push_transcript(text, config=state["config"], chunk_id=chunk_id)
             except Exception as exc:
                 log("Đẩy lại transcript đệm vẫn lỗi: %s" % client.sanitize(exc))
                 return False
@@ -364,8 +371,9 @@ def run_transcript_mode(client, config, source, heartbeat_sec=60,
             if not text:
                 continue
             flush_pending()
+            chunk_id = uuid.uuid4().hex
             try:
-                result = client.push_transcript(text, config=state["config"])
+                result = client.push_transcript(text, config=state["config"], chunk_id=chunk_id)
                 stats["pushed"] += 1
                 log("Đã đẩy transcript (%d ký tự) -> %s"
                     % (len(text), client.sanitize(result)[:200]))
@@ -374,7 +382,7 @@ def run_transcript_mode(client, config, source, heartbeat_sec=60,
                     pending.popleft()
                     stats["dropped"] += 1
                     log("Bộ đệm transcript đầy, bỏ bản cũ nhất.")
-                pending.append(text)
+                pending.append((text, chunk_id, time.time()))
                 log("Push transcript lỗi, đã đệm để đẩy lại: %s"
                     % client.sanitize(exc))
         flush_pending()
@@ -507,10 +515,16 @@ def run_tiktok_mode(client, send_real=False, hook=None, poll_sec=10,
                                external_id=external_id,
                                claim_id=rest[0] if rest else "")
             except Exception as exc:
+                if getattr(exc, "status", None) in (404, 409):
+                    # Job không còn tồn tại/claim đã đổi: ack lại vô hạn không ích gì
+                    log("Ack job %s bị từ chối vĩnh viễn (%s), bỏ ack."
+                        % (job_id, client.sanitize(exc)))
+                    del pending_acks[job_id]; executed_ids.discard(job_id)
+                    continue
                 log("Ack job %s vẫn lỗi, giữ lại vòng sau: %s"
                     % (job_id, client.sanitize(exc)))
                 continue
-            del pending_acks[job_id]
+            del pending_acks[job_id]; executed_ids.discard(job_id)
             stats["acked"] += 1
 
     while True:

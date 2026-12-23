@@ -533,7 +533,7 @@ const qRow=q=>`<tr><td><b>${esc(q.pageName||'chưa gán')}</b></td>
 <td class="num">${q.scheduledAt?new Date(q.scheduledAt).toLocaleTimeString('vi-VN'):''}<br><span class="muted">giãn ${q.gapSec||''}s</span></td>
 <td>${esc(q.text)}${q.error?'<br><span class="log-error">'+esc(q.error)+'</span>':''}</td>
 <td>${esc(q.externalId||'—')}</td>
-<td class="act"><button class="alt sm" onclick="act({action:'dispatchOne',stream:cur,id:'${q.id}'})">Gửi</button>
+<td class="act">${q.status==='pending'?`<button class="alt sm" onclick="act({action:'dispatchOne',stream:cur,id:'${q.id}'})">Gửi</button>`:''}
 ${q.status==='pending'?`<button class="alt sm" onclick="editQueue('${q.id}')">Sửa</button>
 <button class="red sm" onclick="act({action:'deleteQueue',stream:cur,id:'${q.id}'})">Huỷ</button>`:''}</td></tr>`;
 const qGroup=list=>list.slice(-50).reverse().map(qRow).join('');

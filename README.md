@@ -21,7 +21,7 @@ Thiếu AUTH_SECRET/TOKEN_KEY server trả 503; đặt mật khẩu lần đầu
 - Web: deploy Vercel, mở https://auto-comment-livestream.vercel.app
 - Worker nghe host: `WORKER_KEY=... python3 worker.py --email <email> --url <link live>`
   (cần yt-dlp + ffmpeg + faster-whisper; `YTDLP_NO_CHECK_CERT=1` chỉ khi máy sau proxy MITM)
-- Test: `node --test tests/backend.test.mjs` và `python3 tests/worker_test.py`
+- Test: `npm test` (backend), `npm run test:py` (worker), `npm run test:all`
 
 ## Giới hạn đã biết
 - State 1 JSON trên Vercel Blob: mutex trong 1 instance + ghi có điều kiện theo
@@ -36,3 +36,7 @@ Thiếu AUTH_SECRET/TOKEN_KEY server trả 503; đặt mật khẩu lần đầu
   không gửi dồn. Muốn tự gửi 24/7 cần cron ngoài gọi `cronDispatch` bằng
   CRON_SECRET hoặc nâng gói Vercel.
 - TikTok chưa gửi thật mặc định (dry-run), gửi thật qua worker trình duyệt.
+
+- Comment `cancelled`/`dry_run`/`needs_review` là trạng thái kết thúc, không gửi lại;
+  Graph timeout sau POST chuyển `needs_review` để kiểm tra tay, không tự retry gây trùng.
+  Worker transcript có `chunkId` chống trùng khi retry mất phản hồi; transcript đệm quá 5 phút bị bỏ.

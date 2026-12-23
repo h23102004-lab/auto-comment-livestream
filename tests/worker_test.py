@@ -428,3 +428,23 @@ class AuditFixTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class AuditV2Test(unittest.TestCase):
+    def test_push_transcript_gui_chunk_id_co_dinh(self):
+        opener = FakeOpener([{"ok": True}])
+        client = make_client(opener)
+        client.push_transcript("host noi gia", chunk_id="chunk-abc")
+        self.assertEqual(opener.requests[0]["chunkId"], "chunk-abc")
+
+    def test_ack_409_bo_vinh_vien_khong_retry_vo_han(self):
+        opener = FakeOpener([
+            {"items": [{"id": "j1", "text": "hi.", "claimId": "c1"}]},
+            http_error(409, {"error": "claim het han"}),
+        ])
+        client = worker.ApiClient(
+            "https://example.invalid", KEY, "user@example.com", "tiktok",
+            opener=opener, max_retries=0, sleep=lambda s: None, jitter=lambda a, b: 0)
+        stats = worker.run_tiktok_mode(client, send_real=False, once=True,
+                                       heartbeat_sec=0, sleep=lambda s: None)
+        self.assertEqual(stats["ack_pending"], 0)

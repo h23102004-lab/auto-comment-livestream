@@ -163,11 +163,14 @@ def capture_chunk(url, seconds, out_path, runner=subprocess.run,
                                "(live chưa chạy, link sai, hoặc nền tảng chặn).")
         cmd = [ffmpeg, "-nostdin", "-y", "-i", tmp_audio,
                "-t", str(seconds), "-vn", "-ar", "16000", "-ac", "1", out_path]
-        _CAPTURE_OFFSETS[url] = offset + seconds
         proc = _run_capture(cmd, runner, timeout=seconds + 60)
         if proc.returncode != 0 or not os.path.exists(out_path) \
                 or os.path.getsize(out_path) == 0:
             raise CaptureError("ffmpeg không cắt được chunk audio từ livestream.")
+        # Chỉ tiến offset khi chunk thành công; cap dict tránh phình phiên dài
+        if len(_CAPTURE_OFFSETS) > 50:
+            _CAPTURE_OFFSETS.clear()
+        _CAPTURE_OFFSETS[url] = offset + seconds
         return out_path
     finally:
         try:
