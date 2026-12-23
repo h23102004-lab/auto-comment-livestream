@@ -129,19 +129,45 @@ def get_stream_url(url, runner=subprocess.run, timeout=60, which=None):
 
 def capture_chunk(url, seconds, out_path, runner=subprocess.run,
                   which=None):
-    """Cắt một chunk WAV 16kHz mono từ livestream vào out_path."""
+    """Cắt một chunk WAV 16kHz mono từ livestream vào out_path.
+
+    Tải audio bằng downloader native của yt-dlp (tôn trọng proxy env),
+    ffmpeg chỉ convert file local. KHÔNG để ffmpeg mở manifest DASH
+    trực tiếp: ffmpeg không đọc https_proxy nên sau proxy egress sẽ
+    lỗi "Unable to read to manifest / Input/output error" dù yt-dlp
+    lấy được stream URL.
+    """
     ffmpeg = find_ffmpeg(which)
     if not ffmpeg:
         raise PipelineUnavailable("Thiếu ffmpeg để cắt audio livestream.")
+    ytdlp = find_ytdlp(which)
+    if not ytdlp:
+        raise PipelineUnavailable("Thiếu yt-dlp để lấy stream livestream.")
     seconds = clamp_chunk(seconds)
-    stream_url = get_stream_url(url, runner=runner, which=which)
-    cmd = [ffmpeg, "-nostdin", "-y", "-i", stream_url,
-           "-t", str(seconds), "-vn", "-ar", "16000", "-ac", "1", out_path]
-    proc = _run_capture(cmd, runner, timeout=seconds + 60)
-    if proc.returncode != 0 or not os.path.exists(out_path) \
-            or os.path.getsize(out_path) == 0:
-        raise CaptureError("ffmpeg không cắt được chunk audio từ livestream.")
-    return out_path
+    tmp_audio = out_path + ".src.m4a"
+    try:
+        cmd = ytdlp + ["--no-playlist", "--no-warnings", "--no-part",
+                       "--downloader", "native"]
+        if os.environ.get("YTDLP_NO_CHECK_CERT", "").strip().lower() in ("1", "true", "yes"):
+            cmd.append("--no-check-certificates")
+        cmd += ["-f", "bestaudio/best", "-o", tmp_audio, url]
+        proc = _run_capture(cmd, runner, timeout=seconds + 90)
+        if proc.returncode != 0 or not os.path.exists(tmp_audio) \
+                or os.path.getsize(tmp_audio) == 0:
+            raise CaptureError("yt-dlp không tải được audio livestream "
+                               "(live chưa chạy, link sai, hoặc nền tảng chặn).")
+        cmd = [ffmpeg, "-nostdin", "-y", "-i", tmp_audio,
+               "-t", str(seconds), "-vn", "-ar", "16000", "-ac", "1", out_path]
+        proc = _run_capture(cmd, runner, timeout=seconds + 60)
+        if proc.returncode != 0 or not os.path.exists(out_path) \
+                or os.path.getsize(out_path) == 0:
+            raise CaptureError("ffmpeg không cắt được chunk audio từ livestream.")
+        return out_path
+    finally:
+        try:
+            os.remove(tmp_audio)
+        except OSError:
+            pass
 
 
 # --- STT ---------------------------------------------------------------------
