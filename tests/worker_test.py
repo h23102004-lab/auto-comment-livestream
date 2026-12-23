@@ -266,11 +266,10 @@ class SttPipelineTest(unittest.TestCase):
 
         def runner(cmd, capture_output, text, timeout):
             commands.append(cmd)
-            if "-g" in cmd:
-                return subprocess.CompletedProcess(
-                    cmd, 0, stdout="https://stream.example/x.m3u8?token=bi-mat\n",
-                    stderr="")
-            with open(cmd[-1], "wb") as fh:
+            # yt-dlp native: ghi file audio vào path sau -o
+            # ffmpeg: ghi WAV vào arg cuối
+            target = cmd[cmd.index("-o") + 1] if "-o" in cmd else cmd[-1]
+            with open(target, "wb") as fh:
                 fh.write(b"RIFFfake")
             return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
 
@@ -282,7 +281,7 @@ class SttPipelineTest(unittest.TestCase):
                                            runner=runner)
             self.assertTrue(os.path.getsize(out) > 0)
         self.assertIn("yt-dlp", commands[0][0])
-        self.assertIn("-g", commands[0])
+        self.assertIn("native", commands[0])  # không để ffmpeg mở manifest
         ffmpeg_cmd = commands[1]
         self.assertIn("ffmpeg", ffmpeg_cmd[0])
         self.assertEqual(ffmpeg_cmd[ffmpeg_cmd.index("-t") + 1], "25")
