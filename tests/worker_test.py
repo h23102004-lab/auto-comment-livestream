@@ -412,5 +412,19 @@ class MainTest(unittest.TestCase):
         self.assertEqual(poll["stream"], "tiktok")
 
 
+class AuditFixTest(unittest.TestCase):
+    def test_normalize_job_giu_claim_id(self):
+        job = worker.normalize_job({"id": "j1", "text": "hi",
+                                    "claimId": "c1", "idempotencyKey": "k1"})
+        self.assertEqual(job["claimId"], "c1")
+        self.assertEqual(job["idempotencyKey"], "k1")
+
+    def test_capture_gioi_han_doan_tai(self):
+        import inspect
+        src = inspect.getsource(stt_pipeline.capture_chunk)
+        self.assertIn("--download-sections", src)
+        self.assertIn("--max-filesize", src)
+
+
 if __name__ == "__main__":
     unittest.main()
