@@ -586,7 +586,7 @@ ${tbl([['Page/tài khoản'],['Trạng thái'],['Token'],['Graph ID'],['Đã g�
 <p><span class="pill ${st.runState==='running'?'run':'wait'}">${st.runState==='running'?'AUTO · ĐANG NGHE HOST':'AUTO · chờ Chạy toàn bộ'}</span></p>
 <details class="subsec" id="s2-worker"><summary><span class="n">2.1</span> Cấu hình worker STT <span class="chev">›</span></summary><div class="subin">
 <div class="row"><label>Cắt đoạn (giây)<input id="chunkSec" type="number" min="15" max="30" value="${st.autoChunkSec||20}"></label>
-<label>Engine STT<select id="stt"><option value="phowhisper" ${st.autoSttEngine!=='faster-whisper'?'selected':''}>PhoWhisper</option><option value="faster-whisper" ${st.autoSttEngine==='faster-whisper'?'selected':''}>faster-whisper</option></select></label>
+<label>Engine STT<select id="stt"><option value="phowhisper" ${st.autoSttEngine==='phowhisper'?'selected':''}>PhoWhisper</option><option value="faster-whisper" ${st.autoSttEngine!=='phowhisper'?'selected':''}>faster-whisper</option></select></label>
 <label>Comment/đoạn<input id="perChunk" type="number" value="${st.autoCommentsPerChunk||1}"></label>
 <label>Comment/transcript<input id="perTr" type="number" value="${st.commentsPerTranscript||3}"></label></div>
 <div class="row"><label><input id="lower" type="checkbox" ${st.lowercaseStart!==false?'checked':''} style="width:auto"> Viết thường đầu câu</label>
@@ -803,7 +803,7 @@ function openCfg(kind){const st=DATA[cur],isFb=cur==='fb';let title='',sub='',bo
    <label>Giới hạn comment/giờ</label><input id="cfgHourly" type="number" value="${st.hourlyLimit}" style="width:100%"></div>
   <div class="cfgbox"><h4>Cấu hình worker nghe host</h4>
    <label>Cắt đoạn audio (giây, 15–30)</label><input id="cfgChunk" type="number" min="15" max="30" value="${st.autoChunkSec||20}" style="width:100%">
-   <label>Engine STT</label><select id="cfgStt" style="width:100%"><option value="phowhisper" ${st.autoSttEngine!=='faster-whisper'?'selected':''}>PhoWhisper</option><option value="faster-whisper" ${st.autoSttEngine==='faster-whisper'?'selected':''}>faster-whisper</option></select>
+   <label>Engine STT</label><select id="cfgStt" style="width:100%"><option value="phowhisper" ${st.autoSttEngine==='phowhisper'?'selected':''}>PhoWhisper</option><option value="faster-whisper" ${st.autoSttEngine!=='phowhisper'?'selected':''}>faster-whisper</option></select>
    <label>Comment/đoạn</label><input id="cfgPerChunk" type="number" value="${st.autoCommentsPerChunk||1}" style="width:100%">
    <label>Comment/transcript</label><input id="cfgPerTr" type="number" value="${st.commentsPerTranscript||3}" style="width:100%">
    <label class="editcheck"><input id="cfgLower" type="checkbox" ${st.lowercaseStart!==false?'checked':''}> Viết thường đầu câu</label>
