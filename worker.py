@@ -55,7 +55,7 @@ import stt_pipeline
 DEFAULT_API = "https://auto-comment-livestream.vercel.app"
 DEFAULT_CHUNK_SEC = stt_pipeline.DEFAULT_CHUNK_SEC
 DEFAULT_ENGINE = stt_pipeline.DEFAULT_ENGINE
-DEFAULT_COMMENTS_PER_CHUNK = 1
+DEFAULT_COMMENTS_PER_CHUNK = 2  # trần 1–2: transcript ngắn 1, dài/nhiều ý 2
 RETRYABLE_HTTP = {408, 425, 429, 500, 502, 503, 504}
 
 
@@ -78,7 +78,7 @@ class WorkerConfig:
         self.chunk_sec = stt_pipeline.clamp_chunk(chunk_sec)
         self.engine = stt_pipeline.normalize_engine(engine)
         try:
-            self.comments_per_chunk = max(1, min(10, int(comments_per_chunk)))
+            self.comments_per_chunk = max(1, min(2, int(comments_per_chunk)))
         except (TypeError, ValueError):
             self.comments_per_chunk = DEFAULT_COMMENTS_PER_CHUNK
 
@@ -860,7 +860,7 @@ def build_parser():
     ap.add_argument("--engine", choices=list(stt_pipeline.ENGINES), default=None,
                     help="ghi đè STT engine (mặc định lấy từ workerConfig)")
     ap.add_argument("--comments-per-chunk", type=int, default=None,
-                    help="ghi đè số comment/chunk (mặc định từ workerConfig)")
+                    help="trần comment/chunk 1–2, transcript dài mới sinh 2 (mặc định từ workerConfig)")
     ap.add_argument("--heartbeat-sec", type=int, default=30,
                     help="nhịp heartbeat; backend dùng nhịp này quét comment tới giờ (thay cron)")
     ap.add_argument("--poll-sec", type=int, default=10,

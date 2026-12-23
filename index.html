@@ -592,8 +592,8 @@ ${tbl([['Page/tài khoản'],['Trạng thái'],['Token'],['Graph ID'],['Đã g�
 <details class="subsec" id="s2-worker"><summary><span class="n">2.1</span> Cấu hình worker STT <span class="chev">›</span></summary><div class="subin">
 <div class="row"><label>Cắt đoạn (giây)<input id="chunkSec" type="number" min="15" max="30" value="${st.autoChunkSec||20}"></label>
 <label>Engine STT<select id="stt"><option value="phowhisper" ${st.autoSttEngine==='phowhisper'?'selected':''}>PhoWhisper</option><option value="faster-whisper" ${st.autoSttEngine!=='phowhisper'?'selected':''}>faster-whisper</option></select></label>
-<label>Comment/đoạn<input id="perChunk" type="number" value="${st.autoCommentsPerChunk||1}"></label>
-<label>Comment/transcript<input id="perTr" type="number" value="${st.commentsPerTranscript||3}"></label></div>
+<label>Comment/đoạn tối đa (1–2)<input id="perChunk" type="number" min="1" max="2" step="1" value="${Math.min(2,Math.max(1,st.autoCommentsPerChunk||2))}"></label>
+<label>Comment/transcript tối đa (1–2)<input id="perTr" type="number" min="1" max="2" step="1" value="${Math.min(2,Math.max(1,st.commentsPerTranscript||2))}"></label></div>
 <div class="row"><label><input id="lower" type="checkbox" ${st.lowercaseStart!==false?'checked':''} style="width:auto"> Viết thường đầu câu</label>
 <label><input id="autoApprove" type="checkbox" ${st.autoApprove!==false?'checked':''} style="width:auto"> Auto xuyên suốt (không duyệt tay)</label></div><br>
 <button onclick="saveAuto()">Lưu cấu hình worker</button></div></details>
@@ -654,7 +654,7 @@ async function addPagesBulk(){const lines=$('bulkPages').value.split('\n').map(x
 async function saveBankSettings(){const payload={action:'saveBankSettings',stream:cur,text:$('bank').value,bankRatio:+$('ratio').value,mode:$('mode').value,spacingMin:+$('spacingMin').value,spacingMax:+$('spacingMax').value,hourlyLimit:+$('hourly').value};
  clearDirty(['bank']);await act(payload)}
 async function saveRatio(){await act({action:'saveSettings',stream:cur,bankRatio:+$('ratio').value})}
-function saveAuto(){act({action:'saveAutoSettings',stream:cur,autoChunkSec:+$('chunkSec').value,autoSttEngine:$('stt').value,autoCommentsPerChunk:+$('perChunk').value,commentsPerTranscript:+$('perTr').value,lowercaseStart:$('lower').checked,autoApprove:$('autoApprove').checked})}
+function saveAuto(){act({action:'saveAutoSettings',stream:cur,autoChunkSec:+$('chunkSec').value,autoSttEngine:$('stt').value,autoCommentsPerChunk:Math.min(2,Math.max(1,+$('perChunk').value||2)),commentsPerTranscript:Math.min(2,Math.max(1,+$('perTr').value||2)),lowercaseStart:$('lower').checked,autoApprove:$('autoApprove').checked})}
 function addManual(){const text=$('manual').value;clearDirty(['manual']);act({action:'addTranscript',stream:cur,text})}
 function addRule(){const payload={action:'saveRule',stream:cur,fromText:$('ruleFrom').value,toText:$('ruleTo').value};
  clearDirty(['ruleFrom','ruleTo']);act(payload)}
@@ -817,13 +817,21 @@ function openCfg(kind){const st=DATA[cur],isFb=cur==='fb';let title='',sub='',bo
   <div class="cfgbox"><h4>Cấu hình worker nghe host</h4>
    <label>Cắt đoạn audio (giây, 15–30)</label><input id="cfgChunk" type="number" min="15" max="30" value="${st.autoChunkSec||20}" style="width:100%">
    <label>Engine STT</label><select id="cfgStt" style="width:100%"><option value="phowhisper" ${st.autoSttEngine==='phowhisper'?'selected':''}>PhoWhisper</option><option value="faster-whisper" ${st.autoSttEngine!=='phowhisper'?'selected':''}>faster-whisper</option></select>
-   <label>Comment/đoạn</label><input id="cfgPerChunk" type="number" value="${st.autoCommentsPerChunk||1}" style="width:100%">
-   <label>Comment/transcript</label><input id="cfgPerTr" type="number" value="${st.commentsPerTranscript||3}" style="width:100%">
+   <label>Comment/đoạn tối đa (1–2, dài mới 2)</label><input id="cfgPerChunk" type="number" min="1" max="2" step="1" value="${Math.min(2,Math.max(1,st.autoCommentsPerChunk||2))}" style="width:100%">
+   <label>Comment/transcript tối đa (1–2, dài mới 2)</label><input id="cfgPerTr" type="number" min="1" max="2" step="1" value="${Math.min(2,Math.max(1,st.commentsPerTranscript||2))}" style="width:100%">
    <label class="editcheck"><input id="cfgLower" type="checkbox" ${st.lowercaseStart!==false?'checked':''}> Viết thường đầu câu</label>
    <label class="editcheck"><input id="cfgAuto" type="checkbox" ${st.autoApprove!==false?'checked':''}> Auto xuyên suốt (không duyệt tay)</label></div>
-  <div class="cfgbox full"><h4>Bảo mật hiển thị</h4><p class="muted" style="margin:0">Token chỉ hiện dạng che •••• + 4 ký tự cuối trên bảng. Không hiển thị cookie, mật khẩu hay token đầy đủ ở bất kỳ bảng/modal nào.</p></div></div>`;
+  <div class="cfgbox full"><h4>Gemini AI sinh comment theo host</h4>
+   <p class="muted" style="margin:0 0 8px">Trạng thái: <b>${st.geminiConfigured?'Đã cấu hình':'Chưa cấu hình'}</b>${st.geminiConfigured?` · nguồn ${st.geminiKeySource==='env'?'biến môi trường':'tool'} · đuôi ••••${esc(st.geminiKeyLast4||'')}`:' · dán key vào ô dưới rồi bấm Lưu để bật AI thật'}.</p>
+   <label>Gemini API key (ô mật khẩu, dán thẳng vào đây, không qua chat)</label>
+   <input id="cfgGeminiKey" type="password" autocomplete="off" placeholder="${st.geminiConfigured?'Để trống nếu giữ key hiện tại':'Dán Gemini API key vào đây'}" style="width:100%">
+   <label>Model Gemini</label><input id="cfgGeminiModel" type="text" value="${esc(st.geminiModel||'gemini-2.5-flash')}" style="width:100%">
+   <label class="editcheck"><input id="cfgClearGeminiKey" type="checkbox"> Xoá key đã lưu trong tool</label>
+   <p class="muted" style="margin:8px 0 0">Key lưu mã hoá phía server, giao diện chỉ hiện trạng thái + đuôi che. Chưa có key/lỗi Gemini thì tool fallback trích ý cụ thể, không sinh câu generic.</p></div>
+  <div class="cfgbox full"><h4>Bảo mật hiển thị</h4><p class="muted" style="margin:0">Token/key chỉ hiện dạng che •••• + 4 ký tự cuối. Không hiển thị cookie, mật khẩu, token hay API key đầy đủ ở bất kỳ bảng/modal nào.</p></div></div>`;
   save=async()=>{await api({action:'saveSettings',stream:cur,bankRatio:st.bankRatio,mode:$('cfgMode').value,spacingMin:+$('cfgSpMin').value,spacingMax:+$('cfgSpMax').value,hourlyLimit:+$('cfgHourly').value});
-   DATA=await api({action:'saveAutoSettings',stream:cur,autoChunkSec:+$('cfgChunk').value,autoSttEngine:$('cfgStt').value,autoCommentsPerChunk:+$('cfgPerChunk').value,commentsPerTranscript:+$('cfgPerTr').value,lowercaseStart:$('cfgLower').checked,autoApprove:$('cfgAuto').checked});render()};}
+   await api({action:'saveAutoSettings',stream:cur,autoChunkSec:+$('cfgChunk').value,autoSttEngine:$('cfgStt').value,autoCommentsPerChunk:Math.min(2,Math.max(1,+$('cfgPerChunk').value||2)),commentsPerTranscript:Math.min(2,Math.max(1,+$('cfgPerTr').value||2)),lowercaseStart:$('cfgLower').checked,autoApprove:$('cfgAuto').checked});
+   DATA=await api({action:'saveAiSettings',stream:cur,geminiApiKey:$('cfgGeminiKey').value,geminiModel:$('cfgGeminiModel').value,clearGeminiKey:$('cfgClearGeminiKey').checked});render()};}
  else if(kind==='interact'){title='Cấu hình tương tác';sub='Persona người xem, teencode và chuẩn dấu chấm cuối câu.';
   body=`<div class="cfggrid">
   <div class="cfgbox"><h4>Persona mặc định khi thêm Page</h4>

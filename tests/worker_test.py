@@ -89,7 +89,7 @@ class RetryTest(unittest.TestCase):
         body = opener.requests[-1]
         self.assertEqual(body["action"], "workerTranscript")
         self.assertEqual(body["key"], KEY)
-        self.assertEqual(body["commentsPerChunk"], 1)
+        self.assertEqual(body["commentsPerChunk"], 2)
 
     def test_http_403_khong_retry_va_khong_lo_key(self):
         sleeps = []
@@ -136,19 +136,28 @@ class ConfigTest(unittest.TestCase):
             {"ok": True, "autoChunkSec": 25, "autoSttEngine": "faster-whisper",
              "autoCommentsPerChunk": 3})
         self.assertEqual((cfg.chunk_sec, cfg.engine, cfg.comments_per_chunk),
-                         (25, "faster-whisper", 3))
+                         (25, "faster-whisper", 2))
         cfg2 = worker.WorkerConfig.from_api_payload(
             {"config": {"chunkSec": 15, "engine": "phowhisper",
                         "commentsPerChunk": 2}})
         self.assertEqual((cfg2.chunk_sec, cfg2.engine, cfg2.comments_per_chunk),
                          (15, "phowhisper", 2))
 
+
+    def test_comments_per_chunk_kep_1_2(self):
+        self.assertEqual(worker.WorkerConfig(comments_per_chunk=20).comments_per_chunk, 2)
+        self.assertEqual(worker.WorkerConfig(comments_per_chunk=1).comments_per_chunk, 1)
+        self.assertEqual(worker.WorkerConfig(comments_per_chunk=0).comments_per_chunk, 1)
+        args = worker.build_parser().parse_args(
+            ["--email", "a@b.c", "--comments-per-chunk", "20"])
+        self.assertEqual(worker.apply_cli_overrides(worker.WorkerConfig(), args).comments_per_chunk, 2)
+
     def test_config_loi_thi_dung_mac_dinh(self):
         opener = FakeOpener([http_error(400, {"error": "action la"})])
         client = make_client(opener, [])
         cfg = client.fetch_config(worker.WorkerConfig())
         self.assertEqual((cfg.chunk_sec, cfg.engine, cfg.comments_per_chunk),
-                         (20, "faster-whisper", 1))
+                         (20, "faster-whisper", 2))
 
     def test_cli_ghi_de_config_api(self):
         args = worker.build_parser().parse_args(
@@ -156,7 +165,7 @@ class ConfigTest(unittest.TestCase):
         cfg = worker.apply_cli_overrides(
             worker.WorkerConfig(25, "phowhisper", 3), args)
         self.assertEqual((cfg.chunk_sec, cfg.engine, cfg.comments_per_chunk),
-                         (30, "faster-whisper", 3))
+                         (30, "faster-whisper", 2))
 
 
 class HeartbeatTest(unittest.TestCase):

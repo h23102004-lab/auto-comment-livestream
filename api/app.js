@@ -153,14 +153,29 @@ function safeEq(a, b) {
 }
 
 /* ---------- state / stream ---------- */
+// Cố định theo chốt 23/12: mỗi transcript có nội dung sinh 1–2 comment,
+// transcript rỗng/thưa/[SKIP] sinh 0. Cấu hình là trần (1 hoặc 2).
+const MIN_COMMENTS_PER_TRANSCRIPT = 1;
+const MAX_COMMENTS_PER_TRANSCRIPT = 2;
+const clampCommentLimit = (v, fallback = MAX_COMMENTS_PER_TRANSCRIPT) => {
+  const n = Number(v);
+  return Math.max(MIN_COMMENTS_PER_TRANSCRIPT,
+    Math.min(MAX_COMMENTS_PER_TRANSCRIPT, Number.isFinite(n) && n > 0 ? Math.round(n) : fallback));
+};
+const DEFAULT_GEMINI_MODEL = 'gemini-2.5-flash';
+const validGeminiModel = v => {
+  const m = String(v || process.env.GEMINI_MODEL || DEFAULT_GEMINI_MODEL).trim();
+  return /^[a-z0-9][a-z0-9._-]{1,80}$/i.test(m) ? m : DEFAULT_GEMINI_MODEL;
+};
 function streamDef(platform) {
   return {
     platform, liveUrl: '', liveObjectId: '', liveTitle: '', liveSlug: '', liveNeedsResolve: false,
     runState: 'stopped', mode: 'dry_run', bankRatio: 50, bank: [], bankUpdatedAt: 0, pages: [],
     queue: [], transcripts: [], logs: [], spacingMin: 45, spacingMax: 90, hourlyLimit: 30,
     lastPageIdx: -1, hostCount: 0, bankCount: 0, sessionStartedAt: 0, lastScheduledAt: 0,
-    autoApprove: true, autoChunkSec: 20, autoSttEngine: 'faster-whisper', autoCommentsPerChunk: 1,
-    commentsPerTranscript: 3, lowercaseStart: true, speed: 1,
+    autoApprove: true, autoChunkSec: 20, autoSttEngine: 'faster-whisper', autoCommentsPerChunk: 2,
+    commentsPerTranscript: 2, lowercaseStart: true, speed: 1,
+    geminiApiKey: '', geminiKeyLast4: '', geminiModel: 'gemini-2.5-flash',
     rules: [['chị', ['cj', 'c']], ['anh', ['a']], ['em', ['e']], ['không', ['ko', 'k', 'kh']],
       ['mình', ['mk']], ['được', ['đc']], ['với', ['vs']], ['luôn', ['lun']]]
       .map((r, i) => ({ id: 'r' + i, fromText: r[0], toText: r[1][0], toVariants: r[1], enabled: true })),
@@ -208,6 +223,13 @@ function ws(s, email) {
   for (const st of [w.fb, w.tiktok]) {
     const d = streamDef(st.platform);
     for (const k of Object.keys(d)) if (st[k] === undefined) st[k] = d[k];
+    // Tương thích state cũ: trần cũ 3/5/20 tự kẹp về 2, giá trị 1 giữ nguyên.
+    st.autoCommentsPerChunk = clampCommentLimit(st.autoCommentsPerChunk);
+    st.commentsPerTranscript = clampCommentLimit(st.commentsPerTranscript);
+    st.geminiModel = validGeminiModel(st.geminiModel);
+    if (st.geminiApiKey && !isEncrypted(st.geminiApiKey)) st.geminiApiKey = encryptToken(st.geminiApiKey);
+    if (st.geminiApiKey && !st.geminiKeyLast4) st.geminiKeyLast4 = decryptToken(st.geminiApiKey).slice(-4);
+    if (!st.geminiApiKey && st.geminiKeyLast4) st.geminiKeyLast4 = '';
     for (const r of st.rules || []) {
       r.toVariants = ruleVariants(r);
       if (r.fromText === 'không' && r.toVariants.join('/') === 'ko') r.toVariants = ['ko', 'k', 'kh'];
@@ -235,6 +257,18 @@ function normalizeState(s) {
   let changed = false;
   for (const email of Object.keys(s.data)) {
     for (const key of ['fb', 'tiktok']) {
+      const stream = s.data[email]?.[key];
+      if (stream) {
+        const auto = clampCommentLimit(stream.autoCommentsPerChunk);
+        const perTranscript = clampCommentLimit(stream.commentsPerTranscript);
+        if (stream.autoCommentsPerChunk !== auto) { stream.autoCommentsPerChunk = auto; changed = true; }
+        if (stream.commentsPerTranscript !== perTranscript) { stream.commentsPerTranscript = perTranscript; changed = true; }
+        const model = validGeminiModel(stream.geminiModel);
+        if (stream.geminiModel !== model) { stream.geminiModel = model; changed = true; }
+        if (stream.geminiApiKey && !isEncrypted(stream.geminiApiKey)) { stream.geminiApiKey = encryptToken(stream.geminiApiKey); changed = true; }
+        if (stream.geminiApiKey && !stream.geminiKeyLast4) { stream.geminiKeyLast4 = decryptToken(stream.geminiApiKey).slice(-4); changed = true; }
+        if (!stream.geminiApiKey && stream.geminiKeyLast4) { stream.geminiKeyLast4 = ''; changed = true; }
+      }
       for (const pg of s.data[email]?.[key]?.pages || []) {
         if (pg.token && !isEncrypted(pg.token)) { pg.token = encryptToken(pg.token); changed = true; }
         if (pg.token && !pg.tokenLast4) { pg.tokenLast4 = decryptToken(pg.token).slice(-4); changed = true; }
@@ -253,9 +287,28 @@ function normalizeState(s) {
   }
   return changed;
 }
+function geminiKeyInfo(st) {
+  const stored = decryptToken(st?.geminiApiKey || '');
+  const envKey = String(process.env.GEMINI_API_KEY || '').trim();
+  const key = stored || envKey;
+  return {
+    key,
+    configured: !!key,
+    source: stored ? 'tool' : envKey ? 'env' : '',
+    last4: stored ? (st.geminiKeyLast4 || stored.slice(-4)) : envKey ? envKey.slice(-4) : '',
+    model: validGeminiModel(st?.geminiModel),
+  };
+}
 function pubStream(st) {
+  const ai = geminiKeyInfo(st);
   return {
     ...st,
+    // Không bao giờ trả Gemini key rõ/mã hoá ra UI/API.
+    geminiApiKey: undefined,
+    geminiConfigured: ai.configured,
+    geminiKeySource: ai.source,
+    geminiKeyLast4: ai.last4,
+    geminiModel: ai.model,
     // tokenLast4 cache sẵn lúc nạp token: 80 Page không phải giải mã 80 token mỗi response/poll
     pages: st.pages.map(p => ({ ...p, token: undefined, tokenLast4: p.tokenLast4 || '', hasToken: !!p.token })),
   };
@@ -413,23 +466,133 @@ function personaVariants(page) {
   if (hasPhrase(profile, ['40','50','trung niên','lớn tuổi'])) out.push('tuổi em dùng còn kịp không chị ơi');
   return out;
 }
+// Trích thực thể/ý cụ thể host vừa nói để comment bám transcript, không rơi
+// vào câu generic. Chỉ dùng cụm xuất hiện thật trong transcript (STT nhiễu
+// thì hỏi lại đúng cụm đó, không tự sửa/bịa thành thông tin mới).
+const ENTITY_STOP = new Set([
+  'cái', 'em', 'nó', 'từ', 'đó', 'còn', 'nếu', 'ví', 'dụ', 'chị', 'anh', 'hôm', 'nay',
+  'giá', 'da', 'mình', 'các', 'bạn', 'rồi', 'nha', 'nhé', 'ạ', 'ơi', 'là', 'thì',
+  'và', 'của', 'cho', 'với', 'không', 'được', 'này', 'kia', 'đây', 'khi', 'sẽ',
+]);
+const KNOWN_HOST_TERMS = [
+  'rejuran healer', 'rejuran', 'healer', 'hido ludo', 'ludo', 'fuller', 'filler',
+  'skin booster', 'skim putter', 'resilido', 'peel', 'makeup', 'combo',
+];
+const HOST_IDEA_PATTERNS = [
+  /bù đắp(?:\s+\p{L}+){0,4}/iu,
+  /chỉ định(?:\s+\p{L}+){0,3}/iu,
+  /hốc mắt(?:\s+\p{L}+){0,3}/iu,
+  /mắt thâm(?:\s+\p{L}+){0,2}/iu,
+  /lỗ chân lông(?:\s+\p{L}+){0,2}/iu,
+  /nếp nhăn(?:\s+\p{L}+){0,3}/iu,
+  /căng bóng(?:\s+\p{L}+){0,3}/iu,
+  /phục hồi(?:\s+\p{L}+){0,3}/iu,
+  /giảm đau(?:\s+\p{L}+){0,2}/iu,
+  /kiêng makeup(?:\s+\p{L}+){0,2}/iu,
+  /nồng độ\s+PN(?:\s+\p{L}+){0,2}/iu,
+  /chính hãng(?:\s+\p{L}+){0,2}/iu,
+  /xỉn màu(?:\s+\p{L}+){0,2}/iu,
+  /khác nhau/iu,
+];
+function cleanEntity(v) {
+  return String(v || '').replace(/[“”"']/g, '').replace(/\s+/g, ' ')
+    .replace(/^(?:là|thì|và|của|cho|với|em này|này)\s+/iu, '')
+    .replace(/\s+(?:là|thì|và|của|cho|với|ạ|nha|nhé)$/iu, '').trim();
+}
+function extractHostEntities(text) {
+  const raw = String(text || '').replace(/\s+/g, ' ').trim();
+  const found = [];
+  const add = v => {
+    const e = cleanEntity(v);
+    if (!e || e.length < 2) return;
+    const key = stripDiacritics(e.toLowerCase());
+    if (!found.some(x => stripDiacritics(x.toLowerCase()) === key)) found.push(e);
+  };
+  // Cụm thuật ngữ/tên đã biết xuất hiện nguyên văn (không phân biệt hoa thường).
+  for (const term of KNOWN_HOST_TERMS) {
+    const m = raw.match(new RegExp(`(?<![\\p{L}\\p{M}])${escRe(term)}(?![\\p{L}\\p{M}])`, 'iu'));
+    if (m) add(m[0]);
+  }
+  // Viết tắt dạng H.I. / PN / HA và chuỗi tên riêng viết hoa.
+  for (const m of raw.matchAll(/(?<![\p{L}\p{M}])(?:\p{Lu}\.){2,}|(?<![\p{L}\p{M}])\p{Lu}{2,}(?![\p{L}\p{M}])/gu)) add(m[0]);
+  for (const m of raw.matchAll(/(?<![\p{L}\p{M}])\p{Lu}\p{Ll}+(?:\s+\p{Lu}\p{Ll}+){0,3}(?![\p{L}\p{M}])/gu)) {
+    const words = m[0].split(/\s+/);
+    if (words.length === 1 && ENTITY_STOP.has(words[0].toLowerCase())) continue;
+    if (words.every(w => ENTITY_STOP.has(w.toLowerCase()))) continue;
+    add(m[0]);
+  }
+  // Ý/cụm danh từ cụ thể trong lời host.
+  for (const re of HOST_IDEA_PATTERNS) {
+    const m = raw.match(re);
+    if (m) add(m[0]);
+  }
+  return found.filter((e, i) => !found.some((other, j) => j !== i
+    && stripDiacritics(other.toLowerCase()).includes(stripDiacritics(e.toLowerCase()))
+    && other.length > e.length)).slice(0, 8);
+}
+function hostSpecificComments(text) {
+  const entities = extractHostEntities(text);
+  const t = String(text || '').toLowerCase();
+  const out = [];
+  const allProper = entities.filter(e => !/^(bù đắp|chỉ định|khác nhau)/iu.test(e));
+  const strongProper = allProper.filter(e => e.includes(' ') || e.includes('.')
+    || KNOWN_HOST_TERMS.some(term => stripDiacritics(term) === stripDiacritics(e.toLowerCase())));
+  const proper = strongProper.length ? strongProper : allProper;
+  if (proper.length >= 2) {
+    const [a, b] = proper;
+    out.push(
+      `${a} với ${b} khác nhau sao vậy chị`,
+      `${a} hợp trường hợp nào hơn ${b} vậy chị`,
+      `em phân vân ${a} với ${b}, chị tư vấn giúp em với ạ`,
+      `chị so sánh ${a} với ${b} giúp em với ạ`,
+    );
+  }
+  for (const e of proper.slice(0, 3)) {
+    out.push(
+      `${e} hợp với trường hợp nào vậy chị`,
+      `chị nói lại về ${e} giúp em với ạ`,
+      `${e} dùng sao cho đúng vậy chị`,
+    );
+  }
+  if (/bù đắp/iu.test(t)) out.push(
+    'bù đắp mô là sao vậy chị, em chưa hiểu chỗ này',
+    'chị giải thích lại chỗ bù đắp mô giúp em với ạ',
+  );
+  if (/chỉ định/iu.test(t)) out.push(
+    'chỉ định khác nhau là mình chọn theo tình trạng nào vậy chị',
+    'chị nói rõ phần chỉ định khác nhau giúp em với ạ',
+  );
+  for (const e of entities.filter(x => !proper.includes(x) && !/^(bù đắp|chỉ định|khác nhau)/iu.test(x)).slice(0, 3)) {
+    out.push(`chị giải thích lại chỗ ${e} giúp em với ạ`, `${e} là sao vậy chị`);
+  }
+  return [...new Set(out)];
+}
 function hostComments(text, page, recentKeys = new Set()) {
   const t = String(text || '').toLowerCase();
+  const specific = hostSpecificComments(text);
   let pool = [];
-  for (const [phrases, variants] of TOPICS) if (hasPhrase(t, phrases)) pool.push(...variants);
-  if (!pool.length) pool = [...GENERIC];
-  else pool.push(...GENERIC.slice(0, 4));
-  if (page?.personaKnowledge === 'medium') pool.push(...MEDIUM_EXTRA);
-  pool.push(...personaVariants(page));
+  if (specific.length) {
+    // Transcript có thực thể/ý rõ: chỉ hỏi bám ý đó, tuyệt đối không generic.
+    pool = [...specific];
+  } else {
+    for (const [phrases, variants] of TOPICS) if (hasPhrase(t, phrases)) pool.push(...variants);
+    // Không có thực thể/chủ đề rõ thì trả rỗng để genQueue SKIP, tuyệt đối
+    // không fallback câu generic lạc lời host.
+    if (!pool.length) return [];
+    if (page?.personaKnowledge === 'medium') pool.push(...MEDIUM_EXTRA);
+    pool.push(...personaVariants(page));
+  }
   // Biến thể tổ hợp mở đầu/kết thúc: pool đủ lớn cho live 3-4 tiếng, không cạn sau ~10 câu
   const bases = [...pool];
   for (const b of bases) {
     // Tránh lặp "ạ ạ"/"chị ơi chị..." khi câu gốc đã có sẵn (test live 23/12)
     if (!/^chị(\s|$)/.test(b)) pool.push('chị ơi ' + b);
     pool.push(b + (/ạ$/.test(b) ? ' em cảm ơn chị' : ' ạ em cảm ơn chị'));
-    pool.push('em hỏi chút, ' + b);
+    if (!specific.length) pool.push('em hỏi chút, ' + b);
     if (!/chị$/.test(b)) pool.push(b + (/ạ$/.test(b) ? ' chị nhé' : ' ạ chị nhé'));
-    if (!/^(dạ|chị)(\s|$)/.test(b)) pool.push('dạ ' + b);
+    if (!/^(dạ|chị)(\s|$)/.test(b)) pool.push('dạ ' + b, 'dạ chị ơi ' + b);
+    if (!/^chị(\s|$)/.test(b)) pool.push('chị ơi, ' + b);
+    if (!/chị$/.test(b)) pool.push(b + ' chị tư vấn em nha');
   }
   pool = [...new Set(pool)];
   // xáo trộn rồi đẩy câu chưa xuất hiện gần đây lên trước
@@ -437,6 +600,170 @@ function hostComments(text, page, recentKeys = new Set()) {
   const fresh = pool.filter(v => !recentKeys.has(textKey(normalize(v, null, page))));
   const stale = pool.filter(v => recentKeys.has(textKey(normalize(v, null, page))));
   return [...fresh, ...stale];
+}
+// Số comment cho một transcript: rỗng/thưa/[SKIP] = 0; có nội dung ngắn/ít ý
+// = 1; dài/nhiều ý = 2. Trần cấu hình chỉ được 1 hoặc 2.
+function transcriptCommentCount(text, ceiling = MAX_COMMENTS_PER_TRANSCRIPT) {
+  const t = String(text || '').trim();
+  const words = t.split(/\s+/).filter(Boolean);
+  if (!t || /^\[?skip\]?$/i.test(t) || words.length < 3) return 0;
+  const max = clampCommentLimit(ceiling);
+  if (max === 1) return 1;
+  const clauses = t.split(/[.!?;:\n]+|\s+-\s+/).map(x => x.trim()).filter(x => x.split(/\s+/).length >= 3);
+  const topicHits = TOPICS.filter(([phrases]) => hasPhrase(t.toLowerCase(), phrases)).length;
+  const entities = extractHostEntities(t);
+  const longOrManyIdeas = words.length >= 28 || clauses.length >= 3 || topicHits >= 2
+    || entities.length >= 2 || (words.length >= 20 && (topicHits >= 1 || entities.length >= 1));
+  return longOrManyIdeas ? 2 : 1;
+}
+
+/* ---------- Gemini AI sinh comment theo host ---------- */
+const GENERIC_COMMENT_RE = /(?:^|\b)(?:e|em)\s+hỏi\s+chút\b|(?:c|cj|chị)\s+(?:ơi\s+)?(?:e|em)\s+hỏi\s+cái\s+này\b|hỏi\s+thêm\s+chút\b|cho\s+(?:e|em)\s+hỏi\s+thêm\b|tư\s+vấn\s+giúp\s+(?:e|em)\s+với\s+ạ\.?$/iu;
+const CHEMICAL_RE = /\b(?:collagen|elastin|peptide|retinol|niacinamide|hyaluronic|polynucleotide|PN)\b/iu;
+function significantWords(text) {
+  const stop = new Set(['chị', 'anh', 'em', 'cái', 'này', 'kia', 'đó', 'đây', 'là', 'thì', 'và', 'của', 'cho', 'với', 'không', 'được', 'rồi', 'nha', 'nhé', 'ạ', 'ơi', 'mình', 'các', 'bạn', 'khi', 'sẽ', 'có', 'một', 'hai', 'vậy', 'sao', 'gì', 'nào', 'giúp', 'hỏi']);
+  return new Set(textKey(text).split(/\s+/).filter(w => w.length >= 3 && !stop.has(w)));
+}
+function validateAiComments(raw, { text, count, recentKeys = new Set(), st = null, page = null } = {}) {
+  const list = Array.isArray(raw) ? raw : Array.isArray(raw?.comments) ? raw.comments : null;
+  if (!list) return { ok: false, error: 'output không phải JSON {comments:[...]}' };
+  if (list.length !== count) return { ok: false, error: `cần đúng ${count} comment, nhận ${list.length}` };
+  const entities = extractHostEntities(text);
+  const transcriptWords = significantWords(text);
+  const seen = new Set();
+  const comments = [];
+  for (const rawComment of list) {
+    const original = String(rawComment || '').trim().replace(/\s+/g, ' ');
+    if (!original || original.length > 220) return { ok: false, error: 'comment rỗng/quá dài' };
+    if (GENERIC_COMMENT_RE.test(original)) return { ok: false, error: 'comment generic' };
+    if (CHEMICAL_RE.test(original)) return { ok: false, error: 'comment chứa thuật ngữ hoá học' };
+    if (/(?:cam kết|chính hãng\s*100%|\d+\s*(?:%|k|nghìn|triệu|đồng))/iu.test(original)
+      && !/(?:cam kết|chính hãng|\d)/iu.test(String(text || '')))
+      return { ok: false, error: 'comment bịa giá/cam kết ngoài transcript' };
+    const normalized = normalize(original, st, page);
+    if (!normalized.endsWith('.') || normalized.endsWith('..'))
+      return { ok: false, error: 'comment thiếu dấu chấm cuối' };
+    const key = textKey(normalized);
+    if (!key || seen.has(key) || recentKeys.has(key))
+      return { ok: false, error: 'comment trùng gần đây' };
+    const commentWords = significantWords(normalized);
+    const overlap = [...commentWords].filter(w => transcriptWords.has(w));
+    const entityHit = entities.some(e => {
+      const ew = significantWords(e);
+      return ew.size && [...ew].some(w => commentWords.has(w));
+    });
+    if (entities.length && !entityHit && overlap.length < 2)
+      return { ok: false, error: 'comment không bám thực thể/ý transcript' };
+    if (!entities.length && overlap.length < 1)
+      return { ok: false, error: 'comment không liên quan transcript' };
+    seen.add(key);
+    comments.push(normalized);
+  }
+  return { ok: true, comments };
+}
+function buildGeminiPrompt({ text, count, recentTranscripts = [], recentComments = [], pages = [], repairError = '', previous = '' }) {
+  const personas = pages.filter(p => p.enabled).slice(0, 8).map(p =>
+    `- hiểu biết ${p.personaKnowledge === 'medium' ? 'trung' : 'thấp'}, gõ ${p.personaSpelling === 'correct' ? 'đúng dấu' : 'sai/thiếu dấu tự nhiên'}${p.personaProfile ? ', hồ sơ: ' + String(p.personaProfile).slice(0, 120) : ''}${p.personaNotes ? ', lưu ý: ' + String(p.personaNotes).slice(0, 120) : ''}`).join('\n');
+  return [
+    'Bạn viết comment livestream tiếng Việt dưới vai người xem thường.',
+    `Trả JSON đúng schema {"comments":[...]} gồm ĐÚNG ${count} comment.`,
+    'Mỗi comment chỉ hỏi đúng một ý/thực thể host vừa nói trong transcript mới nhất; dùng ngữ cảnh gần đây chỉ để hiểu, không hỏi ý cũ đã qua.',
+    'Người xem hiểu biết thấp, đời thường. Teencode nhất quán một kiểu trong từng comment (chị=cj hoặc c; em=e; không=ko/k/kh chọn một kiểu), kết thúc bằng dấu chấm.',
+    'Cấm thuật ngữ hoá học. Cấm bịa giá, cam kết, hiệu quả hoặc thông tin ngoài transcript. STT có thể nhiễu: hỏi lại đúng cụm host nói, không tự khẳng định cụm đó là gì.',
+    'Cấm câu generic như “e hỏi chút”, “c ơi e hỏi cái này”, “chị tư vấn giúp em với ạ” nếu không gắn thực thể/ý cụ thể.',
+    personas ? `Persona Page:\n${personas}` : 'Persona Page: hiểu biết thấp, gõ sai/thiếu dấu tự nhiên.',
+    recentTranscripts.length ? `Transcript gần đây:\n${recentTranscripts.slice(0, 4).map(x => '- ' + String(x).slice(0, 500)).join('\n')}` : '',
+    recentComments.length ? `Comment gần đây, không lặp lại:\n${recentComments.slice(0, 12).map(x => '- ' + String(x).slice(0, 180)).join('\n')}` : '',
+    `Transcript mới nhất:\n${String(text || '').slice(0, 1600)}`,
+    repairError ? `Output trước bị loại vì: ${repairError}. Hãy sửa và trả lại JSON đúng schema. Output trước: ${String(previous).slice(0, 500)}` : '',
+  ].filter(Boolean).join('\n\n');
+}
+function parseGeminiResponse(json) {
+  const parts = json?.candidates?.[0]?.content?.parts || [];
+  const text = parts.map(p => p.text || '').join('').trim();
+  if (!text) throw Error('Gemini không trả nội dung');
+  const cleaned = text.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '');
+  return JSON.parse(cleaned);
+}
+async function callGeminiOnce(st, prompt, count) {
+  const ai = geminiKeyInfo(st);
+  if (!ai.key) throw Error('chưa cấu hình Gemini API key');
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(ai.model)}:generateContent`;
+  const r = await doFetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-goog-api-key': ai.key },
+    signal: AbortSignal.timeout(8000),
+    body: JSON.stringify({
+      contents: [{ role: 'user', parts: [{ text: prompt }] }],
+      generationConfig: {
+        temperature: 0.7,
+        maxOutputTokens: 320,
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: 'OBJECT',
+          properties: {
+            comments: {
+              type: 'ARRAY', minItems: count, maxItems: count,
+              items: { type: 'STRING' },
+            },
+          },
+          required: ['comments'],
+        },
+      },
+    }),
+  });
+  let json = {};
+  try { json = await r.json(); } catch { /* xử lý theo status dưới */ }
+  if (!r.ok) {
+    const e = Error(`Gemini HTTP ${r.status}`);
+    e.status = r.status;
+    e.retryable = r.status === 429 || r.status >= 500;
+    throw e;
+  }
+  return parseGeminiResponse(json);
+}
+async function generateAiHostComments(st, { text, count, recentTranscripts = [], recentComments = [], recentKeys = new Set(), page = null }) {
+  const pages = st.pages || [];
+  let repairError = '', previous = '', transientRetried = false;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const prompt = buildGeminiPrompt({ text, count, recentTranscripts, recentComments, pages, repairError, previous });
+    try {
+      const raw = await callGeminiOnce(st, prompt, count);
+      const valid = validateAiComments(raw, { text, count, recentKeys, st, page });
+      if (valid.ok) return { comments: valid.comments, source: 'ai-host' };
+      if (repairError) throw Error('Gemini output không đạt sau sửa: ' + valid.error);
+      repairError = valid.error;
+      previous = JSON.stringify(raw).slice(0, 500);
+    } catch (e) {
+      if (e?.retryable && !transientRetried) {
+        transientRetried = true;
+        await new Promise(r => setTimeout(r, 300));
+        continue;
+      }
+      throw e;
+    }
+  }
+  throw Error('Gemini output không đạt');
+}
+async function generateHostComments(st, { text, count, recentTranscripts = [], recentKeys = new Set(), page = null }) {
+  const recentComments = st.queue.slice(-12).map(q => q.text);
+  const ai = geminiKeyInfo(st);
+  if (ai.configured) {
+    try {
+      return await generateAiHostComments(st, { text, count, recentTranscripts, recentComments, recentKeys, page });
+    } catch (e) {
+      const fallback = hostComments(text, page, recentKeys)
+        .map(c => normalize(c, st, page))
+        .filter((c, i, arr) => !recentKeys.has(textKey(c)) && arr.findIndex(x => textKey(x) === textKey(c)) === i)
+        .slice(0, count);
+      return { comments: fallback, source: 'fallback-host', fallbackReason: String(e.message || e).slice(0, 160) };
+    }
+  }
+  const fallback = hostComments(text, page, recentKeys)
+    .map(c => normalize(c, st, page))
+    .filter((c, i, arr) => !recentKeys.has(textKey(c)) && arr.findIndex(x => textKey(x) === textKey(c)) === i)
+    .slice(0, count);
+  return { comments: fallback, source: 'fallback-host', fallbackReason: 'chưa cấu hình Gemini API key' };
 }
 
 /* ---------- tỉ lệ kho/host theo cửa sổ phiên gần đây ---------- */
@@ -464,9 +791,10 @@ const isSkippableTranscript = text => {
   const t = String(text || '').trim();
   return !t || /^\[?skip\]?$/i.test(t) || t.split(/\s+/).filter(Boolean).length < 3;
 };
-function genQueue(st, text, source, opts = {}) {
+async function genQueue(st, text, source, opts = {}) {
   if (isSkippableTranscript(text)) { log(st, 'info', 'Transcript rỗng/thưa — SKIP, không sinh comment'); return []; }
-  const count = Math.max(0, Math.min(20, opts.count ?? st.commentsPerTranscript ?? 3));
+  const ceiling = opts.count ?? (source === 'auto-stt' ? st.autoCommentsPerChunk : st.commentsPerTranscript);
+  const count = transcriptCommentCount(text, ceiling);
   const pendingNow = st.queue.filter(q => q.status === 'pending' || q.status === 'dispatching');
   const horizon = Math.max(0, ...pendingNow.map(q => q.scheduledAt || 0));
   if (pendingNow.length >= MAX_PENDING || horizon > now() + BACKLOG_HORIZON_MS) {
@@ -483,6 +811,7 @@ function genQueue(st, text, source, opts = {}) {
   const recentWindow = Math.min(240, Math.max(30, pages.length * 2));
   const recentKeys = new Set(st.queue.slice(-recentWindow).map(q => textKey(q.text)));
   const made = [];
+  let hostGeneration = null;
   const lo = Math.min(st.spacingMin || 45, st.spacingMax || 90);
   const hi = Math.max(st.spacingMin || 45, st.spacingMax || 90);
   for (let n = 0; n < count; n++) {
@@ -494,21 +823,27 @@ function genQueue(st, text, source, opts = {}) {
           || (a.sentCount || 0) - (b.sentCount || 0))[0]
       : null;
     if (page) { page.lastAssignedAt = now() + n; st.lastPageIdx = pages.indexOf(page); }
-    let txt = '', src = '';
+    let txt = '', src = '', generationSource = '';
     if (shouldUseBank(st)) {
       const avail = st.bank.filter(b => b.enabled && !b.used && !recentKeys.has(textKey(normalize(b.text, st, page))));
       if (avail.length) {
         const b = avail[Math.floor(Math.random() * avail.length)];
         b.used = true; b.usedAt = now(); b.updatedAt = now(); st.bankUpdatedAt = now();
-        txt = normalize(b.text, st, page); src = 'bank';
+        txt = normalize(b.text, st, page); src = 'bank'; generationSource = 'bank';
       }
     }
     if (!txt) {
-      const candidates = hostComments(text, page, recentKeys);
-      // Ưu tiên câu tươi; cạn thì tái dùng câu cũ nhất ngoài cửa sổ gần (không đứng hẳn)
-      const pick = candidates.find(c => !recentKeys.has(textKey(normalize(c, st, page)))) || candidates[candidates.length - 1];
-      if (!pick) continue;
-      txt = normalize(pick, st, page); src = 'host';
+      if (!hostGeneration) {
+        hostGeneration = await generateHostComments(st, {
+          text, count, recentTranscripts: opts.recentTranscripts || [], recentKeys, page,
+        });
+        hostGeneration.used = 0;
+        if (hostGeneration.fallbackReason)
+          log(st, 'warn', `Gemini fallback-host: ${hostGeneration.fallbackReason}`);
+      }
+      const pick = hostGeneration.comments[hostGeneration.used++];
+      if (!pick) continue; // không bám được ý cụ thể thì SKIP, không generic
+      txt = normalize(pick, st, page); src = 'host'; generationSource = hostGeneration.source;
     }
     if (recentKeys.has(textKey(txt))) continue;
     recentKeys.add(textKey(txt));
@@ -517,7 +852,7 @@ function genQueue(st, text, source, opts = {}) {
     const scheduledAt = nextScheduledAt(st, gap); // cộng dồn sau item pending cuối, không stacking cùng giờ
     st.lastScheduledAt = scheduledAt;
     const item = {
-      id: id(), text: txt, source: src, pageId: page?.id || null, pageName: page?.name || '',
+      id: id(), text: txt, source: src, generationSource, pageId: page?.id || null, pageName: page?.name || '',
       status: 'pending', approved: st.autoApprove !== false, createdAt: now(), scheduledAt, gapSec: gap,
       transcript: String(text || '').slice(0, 500), externalId: '', error: '', attempts: 0,
       idempotencyKey: id(),
@@ -528,7 +863,8 @@ function genQueue(st, text, source, opts = {}) {
   st.bankCount = win.filter(q => q.source === 'bank').length;
   st.hostCount = win.filter(q => q.source === 'host').length;
   pruneStream(st);
-  log(st, 'ok', `Transcript (${source}) → ${made.length} comment: ` + made.map(m => m.text).join(' '));
+  const sourceSummary = made.map(m => m.generationSource || m.source).join(',') || 'skip';
+  log(st, made.length ? 'ok' : 'warn', `Transcript (${source}/${sourceSummary}) → ${made.length} comment: ` + made.map(m => m.text).join(' '));
   if (!pages.length && made.length) log(st, 'warn', 'Chưa có Page/tài khoản bật — comment chờ gán Page');
   return made;
 }
@@ -782,7 +1118,7 @@ const REPLAY_SAFE_ACTIONS = new Set([
   'logout', 'logoutAll', 'saveSession', 'saveSettings', 'saveBankSettings',
   'addPage', 'togglePage', 'deletePage', 'saveBank', 'resetBank',
   'deleteQueue', 'clearDone', 'updatePage', 'verifyPage', 'removeToken',
-  'saveAutoSettings', 'saveRule', 'deleteRule', 'previewNormalize',
+  'saveAutoSettings', 'saveAiSettings', 'saveRule', 'deleteRule', 'previewNormalize',
   'updateBank', 'deleteBank', 'updateQueue', 'clearLogs',
   'workerConfig', 'workerHeartbeat', 'workerTranscript', 'workerPoll', 'workerAck',
   'addPages', 'bulkPages', 'bulkBank',
@@ -908,7 +1244,7 @@ async function runHandler(req, res, parsedBody) {
       const st = ws(s, email)[b.stream === 'tiktok' ? 'tiktok' : 'fb'];
       const config = {
         autoChunkSec: st.autoChunkSec, autoSttEngine: st.autoSttEngine,
-        autoCommentsPerChunk: st.autoCommentsPerChunk, runState: st.runState, mode: st.mode,
+        autoCommentsPerChunk: clampCommentLimit(st.autoCommentsPerChunk), commentsPerTranscript: clampCommentLimit(st.commentsPerTranscript), runState: st.runState, mode: st.mode,
       };
       if (b.action === 'workerConfig' || b.action === 'workerHeartbeat') {
         st.workerLastSeenAt = now(); st.workerStatus = String(b.status || 'running').slice(0, 50);
@@ -930,10 +1266,11 @@ async function runHandler(req, res, parsedBody) {
         if (b.chunkId && st.recentChunkIds.includes(String(b.chunkId)))
           return send(200, { ok: true, duplicate: true, made: [], config });
         if (isSkippableTranscript(b.text)) return send(200, { ok: true, skipped: true, reason: 'skip-empty', made: [], config });
+        const recentTranscripts = st.transcripts.slice(0, 4).map(t => t.text);
         st.transcripts.unshift({ id: id(), text: String(b.text || '').slice(0, 2000), at: now(), source: 'auto-stt' });
-        // worker config thật: mỗi chunk sinh autoCommentsPerChunk comment
+        // Mỗi chunk/transcript: ngắn sinh 1, dài/nhiều ý sinh 2, trần cấu hình 1–2
         if (b.chunkId) { st.recentChunkIds.push(String(b.chunkId)); st.recentChunkIds = st.recentChunkIds.slice(-200); }
-        const made = genQueue(st, b.text, 'auto-stt', { count: st.autoCommentsPerChunk || 1 });
+        const made = await genQueue(st, b.text, 'auto-stt', { count: clampCommentLimit(st.autoCommentsPerChunk), recentTranscripts });
         const due = await dispatchDue(st, { save: saveState }); // quét cả queue cũ tới giờ
         pruneAll(s); await save(s);
         return send(200, { ok: true, made: made.map(m => m.text), dispatched: due.results || [], config });
@@ -1142,8 +1479,9 @@ async function runHandler(req, res, parsedBody) {
       st.bankUpdatedAt = now(); log(st, 'info', 'Reset trạng thái đã dùng của kho cố định');
     } else if (b.action === 'addTranscript') {
       if (isSkippableTranscript(b.text)) { extra = { skipped: true, dispatched: [] }; pruneAll(s); await save(s); return send(200, { ok: true, ...extra, fb: pubStream(w.fb), tiktok: pubStream(w.tiktok) }); }
+      const recentTranscripts = st.transcripts.slice(0, 4).map(t => t.text);
       st.transcripts.unshift({ id: id(), text: String(b.text || '').slice(0, 2000), at: now(), source: 'paste' });
-      genQueue(st, b.text, 'paste', { count: st.commentsPerTranscript || 3 });
+      await genQueue(st, b.text, 'paste', { count: clampCommentLimit(st.commentsPerTranscript), recentTranscripts });
       const due = await dispatchDue(st, { save: saveState });
       extra = { dispatched: due.results || [] };
     } else if (b.action === 'setRun') {
@@ -1212,12 +1550,27 @@ async function runHandler(req, res, parsedBody) {
     } else if (b.action === 'saveAutoSettings') {
       st.autoChunkSec = Math.max(15, Math.min(30, +b.autoChunkSec || 20));
       st.autoSttEngine = b.autoSttEngine === 'phowhisper' ? 'phowhisper' : 'faster-whisper';
-      st.autoCommentsPerChunk = Math.max(1, Math.min(20, +b.autoCommentsPerChunk || 1));
-      st.commentsPerTranscript = Math.max(1, Math.min(20, +b.commentsPerTranscript || 3));
+      st.autoCommentsPerChunk = clampCommentLimit(b.autoCommentsPerChunk);
+      st.commentsPerTranscript = clampCommentLimit(b.commentsPerTranscript);
       st.lowercaseStart = !!b.lowercaseStart;
       st.speed = Math.max(0.25, Math.min(4, +b.speed || 1));
       st.autoApprove = b.autoApprove !== false;
       log(st, 'info', 'Lưu cấu hình tự động hoá worker');
+    } else if (b.action === 'saveAiSettings') {
+      st.geminiModel = validGeminiModel(b.geminiModel);
+      if (b.clearGeminiKey) {
+        st.geminiApiKey = ''; st.geminiKeyLast4 = '';
+        log(st, 'warn', 'Đã xoá Gemini API key khỏi tool');
+      } else if (typeof b.geminiApiKey === 'string' && b.geminiApiKey.trim()) {
+        const key = b.geminiApiKey.trim();
+        if (key.length < 20 || key.length > 300 || /\s/.test(key))
+          return send(400, { error: 'Gemini API key không hợp lệ' });
+        st.geminiApiKey = encryptToken(key);
+        st.geminiKeyLast4 = key.slice(-4);
+        log(st, 'ok', 'Đã lưu Gemini API key (mã hoá, chỉ hiện đuôi che)');
+      }
+      const ai = geminiKeyInfo(st);
+      extra = { geminiConfigured: ai.configured, geminiKeySource: ai.source, geminiKeyLast4: ai.last4, geminiModel: ai.model };
     } else if (b.action === 'saveRule') {
       const fromText = String(b.fromText || '').trim();
       const toVariants = parseVariants(b.toVariants?.length ? b.toVariants : b.toText);
@@ -1267,6 +1620,10 @@ export const _test = {
   encryptToken, decryptToken, isEncrypted, hashPassword, verifyPassword, legacyHash,
   makeSession, parseSession, streamDef, ws, pubStream, pruneStream, shouldUseBank,
   ratioWindow, nextScheduledAt, textKey, normalizeState, ACCOUNTS, isSkippableTranscript, verifyFbToken, hasPhrase, isStateConflict, strongEtag, addBankLines, dupGraphId, MAX_PAGES, MAX_PENDING,
+  clampCommentLimit, transcriptCommentCount, extractHostEntities, hostSpecificComments,
+  MIN_COMMENTS_PER_TRANSCRIPT, MAX_COMMENTS_PER_TRANSCRIPT,
+  geminiKeyInfo, validGeminiModel, buildGeminiPrompt, validateAiComments,
+  generateAiHostComments, generateHostComments, DEFAULT_GEMINI_MODEL,
   setStore(store) { storeOverride = store; },
   setFetch(fn) { fetchOverride = fn; },
 };
