@@ -697,7 +697,8 @@ def main(argv=None, opener=None, environ=None, sleep=time.sleep,
     except KeyboardInterrupt:
         log("Dừng theo yêu cầu (Ctrl+C).")
         return 130
-    except stt_pipeline.PipelineUnavailable as exc:
+    except (stt_pipeline.PipelineUnavailable,
+            stt_pipeline.CaptureError) as exc:
         print(str(exc), file=sys.stderr)
         return 2
     log("Kết thúc phiên: %s" % stats)
