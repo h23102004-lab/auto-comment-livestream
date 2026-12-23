@@ -21,6 +21,10 @@ const doFetch = (...a) => (fetchOverride || fetch)(...a);
 const graphFetch = (url, opts = {}) => doFetch(url, { ...opts, signal: opts.signal || AbortSignal.timeout(GRAPH_TIMEOUT_MS) });
 const isStateConflict = e => e?.code === 'STATE_CONFLICT'
   || /etag|if-?match|precondition|conflict|already exists/i.test(String(e?.message || e || ''));
+// Blob get trả ETag yếu W/"..." nhưng put ifMatch chỉ nhận ETag mạnh
+// "..." — không bỏ prefix W/ thì mọi save production đều conflict 409
+// (phát hiện test live 23/12: workerConfig/Heartbeat 409 liên tục).
+const strongEtag = e => (e ? String(e).replace(/^W\//, '') : null);
 async function load() {
   if (storeOverride) return storeOverride.load();
   const { get } = await import('@vercel/blob');
@@ -28,7 +32,7 @@ async function load() {
     const r = await get(FILE, { access: 'private', useCache: false });
     if (!r) { const s = { users: {}, data: {} }; stateEtags.set(s, null); return s; }
     const s = JSON.parse(await new Response(r.stream).text());
-    stateEtags.set(s, r.blob?.etag || null);
+    stateEtags.set(s, strongEtag(r.blob?.etag));
     return s;
   } catch (e) {
     if (!e || /not.?found|404/i.test(String(e.message || e))) {
@@ -414,7 +418,10 @@ function hostComments(text, page, recentKeys = new Set()) {
   // Biến thể tổ hợp mở đầu/kết thúc: pool đủ lớn cho live 3-4 tiếng, không cạn sau ~10 câu
   const bases = [...pool];
   for (const b of bases) {
-    pool.push('chị ơi ' + b.replace(/^chị ơi /, ''), b + ' ạ em cảm ơn chị', 'em hỏi chút, ' + b);
+    // Tránh lặp "ạ ạ"/"chị ơi chị..." khi câu gốc đã có sẵn (test live 23/12)
+    if (!/^chị(\s|$)/.test(b)) pool.push('chị ơi ' + b);
+    pool.push(b + (/ạ$/.test(b) ? ' em cảm ơn chị' : ' ạ em cảm ơn chị'));
+    pool.push('em hỏi chút, ' + b);
   }
   pool = [...new Set(pool)];
   // xáo trộn rồi đẩy câu chưa xuất hiện gần đây lên trước
@@ -1118,7 +1125,7 @@ export const _test = {
   normalize, hostComments, genQueue, dispatch, dispatchDue, parseFbId, resolveFbUrl,
   encryptToken, decryptToken, isEncrypted, hashPassword, verifyPassword, legacyHash,
   makeSession, parseSession, streamDef, ws, pubStream, pruneStream, shouldUseBank,
-  ratioWindow, nextScheduledAt, textKey, normalizeState, ACCOUNTS, isSkippableTranscript, verifyFbToken, hasPhrase, isStateConflict,
+  ratioWindow, nextScheduledAt, textKey, normalizeState, ACCOUNTS, isSkippableTranscript, verifyFbToken, hasPhrase, isStateConflict, strongEtag,
   setStore(store) { storeOverride = store; },
   setFetch(fn) { fetchOverride = fn; },
 };
