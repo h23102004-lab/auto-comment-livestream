@@ -29,6 +29,7 @@ ENGINES = ("phowhisper", "faster-whisper")
 # PhoWhisper cần thêm transformers hoặc bản CTranslate2 riêng.
 DEFAULT_ENGINE = "faster-whisper"
 DEFAULT_CHUNK_SEC = 20
+_CAPTURE_OFFSETS = {}  # url -> giây đã thu (VOD không lặp đoạn đầu)
 
 
 class PipelineUnavailable(RuntimeError):
@@ -145,12 +146,16 @@ def capture_chunk(url, seconds, out_path, runner=subprocess.run,
         raise PipelineUnavailable("Thiếu yt-dlp để lấy stream livestream.")
     seconds = clamp_chunk(seconds)
     tmp_audio = out_path + ".src.m4a"
+    offset = _CAPTURE_OFFSETS.get(url, 0)  # VOD/replay: đoạn kế tiếp, không lặp đầu video
     try:
         cmd = ytdlp + ["--no-playlist", "--no-warnings", "--no-part",
                        "--downloader", "native"]
         if os.environ.get("YTDLP_NO_CHECK_CERT", "").strip().lower() in ("1", "true", "yes"):
             cmd.append("--no-check-certificates")
-        cmd += ["-f", "bestaudio/best", "-o", tmp_audio, url]
+        # Giới hạn đoạn tải + dung lượng: không tải cả VOD/live dài mỗi chunk
+        cmd += ["--download-sections", "*%d-%d" % (offset, offset + seconds),
+                "--max-filesize", "30M",
+                "-f", "bestaudio/best", "-o", tmp_audio, url]
         proc = _run_capture(cmd, runner, timeout=seconds + 90)
         if proc.returncode != 0 or not os.path.exists(tmp_audio) \
                 or os.path.getsize(tmp_audio) == 0:
@@ -158,6 +163,7 @@ def capture_chunk(url, seconds, out_path, runner=subprocess.run,
                                "(live chưa chạy, link sai, hoặc nền tảng chặn).")
         cmd = [ffmpeg, "-nostdin", "-y", "-i", tmp_audio,
                "-t", str(seconds), "-vn", "-ar", "16000", "-ac", "1", out_path]
+        _CAPTURE_OFFSETS[url] = offset + seconds
         proc = _run_capture(cmd, runner, timeout=seconds + 60)
         if proc.returncode != 0 or not os.path.exists(out_path) \
                 or os.path.getsize(out_path) == 0:
