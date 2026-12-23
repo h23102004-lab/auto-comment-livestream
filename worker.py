@@ -198,11 +198,17 @@ class ApiClient:
                     payload = json.loads(resp.read().decode("utf-8") or "{}")
             except urllib.error.HTTPError as exc:
                 detail = ""
+                payload = {}
                 try:
-                    detail = json.loads(exc.read().decode("utf-8") or "{}").get("error", "")
+                    payload = json.loads(exc.read().decode("utf-8") or "{}")
+                    detail = payload.get("error", "")
                 except Exception:
                     pass
-                retryable = exc.code in RETRYABLE_HTTP
+                # 409 xung đột state (ETag) server đánh dấu retryable -> thử lại;
+                # 409 claim lệch/không dispatching không có cờ -> không retry.
+                retryable = exc.code in RETRYABLE_HTTP or (
+                    exc.code == 409 and isinstance(payload, dict)
+                    and payload.get("retryable") is True)
                 last_error = ApiError(
                     self.sanitize("API %s HTTP %s %s" % (action, exc.code, detail)),
                     status=exc.code, retryable=retryable)
@@ -321,7 +327,7 @@ class HeartbeatThread(threading.Thread):
 
 # --- Chế độ transcript --------------------------------------------------------
 
-def run_transcript_mode(client, config, source, heartbeat_sec=60,
+def run_transcript_mode(client, config, source, heartbeat_sec=30,
                         buffer_size=100, use_heartbeat_thread=True,
                         config_holder=None, cli_overrides=None):
     """Đẩy từng transcript từ source (iterable text) lên web, không crash.
@@ -494,7 +500,7 @@ def execute_job(job, send_real, hook):
 
 
 def run_tiktok_mode(client, send_real=False, hook=None, poll_sec=10,
-                    heartbeat_sec=60, deadline=None, once=False,
+                    heartbeat_sec=30, deadline=None, once=False,
                     limit=5, sleep=time.sleep, ack_dry_run=True):
     """Vòng poll -> thực thi -> ack. Lỗi poll/ack/job đều không crash phiên.
 
@@ -600,7 +606,8 @@ def build_parser():
                     help="ghi đè STT engine (mặc định lấy từ workerConfig)")
     ap.add_argument("--comments-per-chunk", type=int, default=None,
                     help="ghi đè số comment/chunk (mặc định từ workerConfig)")
-    ap.add_argument("--heartbeat-sec", type=int, default=60)
+    ap.add_argument("--heartbeat-sec", type=int, default=30,
+                    help="nhịp heartbeat; backend dùng nhịp này quét comment tới giờ (thay cron)")
     ap.add_argument("--poll-sec", type=int, default=10,
                     help="giãn cách poll job TikTok khi hàng đợi trống")
     ap.add_argument("--poll-limit", type=int, default=5)

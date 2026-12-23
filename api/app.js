@@ -59,8 +59,13 @@ async function save(s) {
   }
 }
 // Mutex trong 1 instance + ghi Blob có điều kiện theo ETag giữa các instance.
-// Vẫn chưa phải DB transaction: handler thường nhận 409 khi xung đột để thử lại,
-// riêng Dừng khẩn cấp tự load/ghi lại nhiều lần ngoài mutex (xem emergencyStop).
+// Xung đột ETag: action an toàn phát lại (không dispatch Graph, hoặc có
+// idempotency như chunkId/claimId) được server tự load state mới và chạy lại
+// tối đa 4 lần thay vì trả 409 cho người dùng/worker. Action dispatch trực
+// tiếp (dispatchDue/dispatchOne/addTranscript/setRun/cron/login) không phát
+// lại để tránh gửi comment kế tiếp phá giãn cách hoặc nhân đôi transcript;
+// các action đó vẫn nhận 409 retryable và nhịp poll/heartbeat sau sẽ quét tiếp.
+// Riêng Dừng khẩn cấp tự load/ghi lại nhiều lần ngoài mutex (xem emergencyStop).
 let chain = Promise.resolve();
 function withLock(fn) { const run = chain.then(fn, fn); chain = run.then(() => {}, () => {}); return run; }
 
@@ -680,7 +685,41 @@ export default async function handler(req, res) {
     if (parsedBody.action === 'setRun' && parsedBody.state === 'stopped')
       return emergencyStop(req, res, parsedBody);
   }
-  return withLock(() => runHandler(req, res, parsedBody));
+  return withLock(() => runWithConflictRetry(req, res, parsedBody));
+}
+
+// Action được phép chạy lại khi ghi state xung đột ETag (xem ghi chú ở withLock).
+const REPLAY_SAFE_ACTIONS = new Set([
+  'logout', 'logoutAll', 'saveSession', 'saveSettings', 'saveBankSettings',
+  'addPage', 'togglePage', 'deletePage', 'saveBank', 'resetBank',
+  'deleteQueue', 'clearDone', 'updatePage', 'verifyPage', 'removeToken',
+  'saveAutoSettings', 'saveRule', 'deleteRule', 'previewNormalize',
+  'updateBank', 'deleteBank', 'updateQueue', 'clearLogs',
+  'workerConfig', 'workerHeartbeat', 'workerTranscript', 'workerPoll', 'workerAck',
+]);
+async function runWithConflictRetry(req, res, parsedBody) {
+  const replaySafe = req.method === 'GET' || REPLAY_SAFE_ACTIONS.has(parsedBody?.action);
+  const maxAttempts = replaySafe ? 4 : 1;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    // Chặn response của lượt chạy: chỉ ghi ra thật khi không cần chạy lại,
+    // tránh client nhận 409 của lượt xung đột rồi lại nhận response lượt sau.
+    let status = 0, headers = {}, body = '';
+    const capture = {
+      writeHead(code, h = {}) { status = code; headers = h; },
+      end(chunk = '') { body += chunk; },
+    };
+    await runHandler(req, capture, parsedBody);
+    let retryable = false;
+    if (status === 409 && attempt < maxAttempts) {
+      try { retryable = JSON.parse(body)?.retryable === true; } catch { /* không phải JSON */ }
+    }
+    if (!retryable) {
+      res.writeHead(status || 500, headers);
+      res.end(body);
+      return;
+    }
+    await new Promise(r => setTimeout(r, 30 + Math.random() * 120));
+  }
 }
 
 async function runHandler(req, res, parsedBody) {
@@ -783,8 +822,17 @@ async function runHandler(req, res, parsedBody) {
       };
       if (b.action === 'workerConfig' || b.action === 'workerHeartbeat') {
         st.workerLastSeenAt = now(); st.workerStatus = String(b.status || 'running').slice(0, 50);
-        await save(s);
-        return send(200, { ok: true, config, runState: st.runState, mode: st.mode, liveUrl: st.liveUrl, liveObjectId: st.liveObjectId });
+        // Heartbeat worker = nhịp scheduler thay cron Vercel Hobby (1 lần/ngày):
+        // worker đang nghe host thì comment tới giờ được gửi ngay cả khi host
+        // im lặng (không có transcript mới) và web đang đóng. Chỉ stream FB;
+        // TikTok giữ nguyên cơ chế worker pull/ack, không dispatch từ heartbeat.
+        let dispatched = [];
+        if (st.platform === 'facebook' && st.runState === 'running') {
+          const due = await dispatchDue(st, { save: saveState });
+          dispatched = due.results || [];
+        }
+        pruneAll(s); await save(s);
+        return send(200, { ok: true, config, runState: st.runState, mode: st.mode, liveUrl: st.liveUrl, liveObjectId: st.liveObjectId, dispatched });
       }
       if (b.action === 'workerTranscript') {
         if (st.runState !== 'running') return send(200, { ok: true, skipped: true, reason: 'stopped', made: [], config });

@@ -101,6 +101,26 @@ class RetryTest(unittest.TestCase):
         self.assertEqual(sleeps, [])
         self.assertNotIn(KEY, str(ctx.exception))
 
+    def test_http_409_retryable_xung_dot_state_thi_retry(self):
+        opener = FakeOpener([
+            http_error(409, {"error": "State vua thay doi", "retryable": True}),
+            {"ok": True, "made": 1},
+        ])
+        client = make_client(opener, [])
+        result = client.push_transcript("host noi", worker.WorkerConfig())
+        self.assertEqual(result["made"], 1)
+        self.assertEqual(len(opener.requests), 2)
+        # chunkId giu nguyen giua 2 lan thu -> backend dedupe, khong sinh trung
+        self.assertEqual(opener.requests[0]["chunkId"],
+                         opener.requests[1]["chunkId"])
+
+    def test_http_409_claim_lech_khong_retry(self):
+        opener = FakeOpener([http_error(409, {"error": "claim da het han"})])
+        client = make_client(opener, [])
+        with self.assertRaises(worker.ApiError):
+            client.ack_job("j1", "sent", True, claim_id="sai")
+        self.assertEqual(len(opener.requests), 1)
+
     def test_het_retry_thi_raise_retryable(self):
         opener = FakeOpener([urllib.error.URLError("down")] * 3)
         client = make_client(opener, [], max_retries=2)

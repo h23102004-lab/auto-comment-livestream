@@ -456,7 +456,23 @@ test('gemini: Dừng khẩn cấp tự ghi lại khi xung đột state, huỷ pe
   assert.equal(state.data['admin@test.vn'].fb.queue.find(q => q.id === 'qstop1').status, 'cancelled');
   assert.equal(state.data['admin@test.vn'].fb.queue.find(q => q.id === 'qstop2').status, 'sent');
 });
-test('gemini: xung đột state ở handler thường trả 409 retryable, không ghi đè', async () => {
+test('race-blob: xung đột ETag ở action an toàn được server tự chạy lại, hết xung đột thì thành công', async () => {
+  let state = { users: {}, data: {} };
+  let conflictsLeft = 0;
+  T.setStore({
+    load: async () => structuredClone(state),
+    save: async s => {
+      if (conflictsLeft > 0) { conflictsLeft--; const e = Error('precondition failed'); e.code = 'STATE_CONFLICT'; throw e; }
+      state = structuredClone(s);
+    },
+  });
+  const cookie = await login();
+  conflictsLeft = 2; // 2 lượt đầu xung đột, lượt 3 ghi được
+  const r = await call({ action: 'saveSettings', stream: 'fb', bankRatio: 10 }, { cookie });
+  assert.equal(r.code, 200, JSON.stringify(r.json));
+  assert.equal(state.data['admin@test.vn'].fb.bankRatio, 10);
+});
+test('race-blob: xung đột ETag kéo dài hết lượt tự chạy lại mới trả 409 retryable, không ghi đè', async () => {
   let state = { users: {}, data: {} };
   let failSave = false;
   T.setStore({
@@ -471,6 +487,23 @@ test('gemini: xung đột state ở handler thường trả 409 retryable, khôn
   const r = await call({ action: 'saveSettings', stream: 'fb', bankRatio: 10 }, { cookie });
   assert.equal(r.code, 409);
   assert.equal(r.json.retryable, true);
+});
+test('cron-hobby: workerHeartbeat quét dispatch FB tới giờ (web đóng, host im lặng vẫn gửi)', async () => {
+  const fb = T.streamDef('facebook');
+  fb.runState = 'running'; fb.mode = 'dry_run'; fb.pages = [mkPage()];
+  fb.queue = [mkItem({ id: 'q-hb' })];
+  const store = freshStore({ users: {}, data: { 'admin@test.vn': { fb, tiktok: T.streamDef('tiktok') } } });
+  const r = await call({ action: 'workerHeartbeat', key: 'worker-secret', email: 'admin@test.vn', stream: 'fb', status: 'transcript' });
+  assert.equal(r.code, 200, JSON.stringify(r.json));
+  assert.equal(r.json.dispatched.length, 1);
+  assert.equal(store.state.data['admin@test.vn'].fb.queue.find(q => q.id === 'q-hb').status, 'sent');
+  // TikTok heartbeat không dispatch (giữ cơ chế pull/ack, chưa chạy gửi thật)
+  const tt = T.streamDef('tiktok');
+  tt.runState = 'running'; tt.mode = 'dry_run'; tt.pages = [mkPage()]; tt.queue = [mkItem({ id: 'q-tt' })];
+  const store2 = freshStore({ users: {}, data: { 'admin@test.vn': { fb: T.streamDef('facebook'), tiktok: tt } } });
+  const r2 = await call({ action: 'workerHeartbeat', key: 'worker-secret', email: 'admin@test.vn', stream: 'tiktok', status: 'running' });
+  assert.equal(r2.code, 200);
+  assert.equal(store2.state.data['admin@test.vn'].tiktok.queue.find(q => q.id === 'q-tt').status, 'pending');
 });
 
 /* ----- chu trình audit 23/12 vòng 2 ----- */

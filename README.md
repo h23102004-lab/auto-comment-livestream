@@ -25,16 +25,22 @@ Thiếu AUTH_SECRET/TOKEN_KEY server trả 503; đặt mật khẩu lần đầu
 
 ## Giới hạn đã biết
 - State 1 JSON trên Vercel Blob: mutex trong 1 instance + ghi có điều kiện theo
-  ETag (`ifMatch`) giữa các instance + claim lưu trước khi gửi. Xung đột ghi ở
-  handler thường trả 409 để thử lại; Dừng khẩn cấp tự load/ghi lại ngoài mutex
+  ETag (`ifMatch`) giữa các instance + claim lưu trước khi gửi. Xung đột ETag ở
+  action an toàn phát lại (cài đặt/kho/Page/worker transcript-poll-ack...) được
+  server tự load state mới và chạy lại tối đa 4 lần; worker cũng tự retry khi
+  nhận 409 có cờ `retryable`. Action dispatch trực tiếp không phát lại (tránh
+  phá giãn cách/nhân đôi) nên xung đột ở đó vẫn trả 409 retryable, nhịp
+  poll/heartbeat kế tiếp quét tiếp. Dừng khẩn cấp tự load/ghi lại ngoài mutex
   và huỷ toàn bộ pending. Vẫn chưa triệt để như DB transaction: một comment đã
-  claim và đang gọi Graph trước thời điểm dừng không thu hồi được, và handler
-  thường bị 409 cần thao tác lại. Muốn dứt điểm cần chuyển state sang database.
-- Cron Vercel Hobby 1 lần/ngày: khi live cần mở web (poll quét comment tới giờ)
-  hoặc chạy worker (transcript/heartbeat kích hoạt dispatch). Không mở web và
-  không chạy worker thì comment tới giờ nằm chờ, quá hạn >5 phút bị bỏ để
-  không gửi dồn. Muốn tự gửi 24/7 cần cron ngoài gọi `cronDispatch` bằng
-  CRON_SECRET hoặc nâng gói Vercel.
+  claim và đang gọi Graph trước thời điểm dừng không thu hồi được. Muốn dứt
+  điểm cần chuyển state sang database.
+- Cron Vercel Hobby 1 lần/ngày chỉ còn vai trò quét dọn hằng ngày. Khi live,
+  nhịp gửi do 3 nguồn kích hoạt: web mở (poll 5 giây), worker transcript mỗi
+  chunk, và worker heartbeat mỗi 30 giây (backend quét dispatch FB ngay trong
+  heartbeat nên host im lặng/web đóng vẫn gửi comment tới giờ, miễn worker
+  còn chạy). Không mở web và không chạy worker thì comment tới giờ nằm chờ,
+  quá hạn >5 phút bị bỏ để không gửi dồn. Muốn tự gửi 24/7 không worker cần
+  cron ngoài gọi `cronDispatch` bằng CRON_SECRET hoặc nâng gói Vercel.
 - TikTok chưa gửi thật mặc định (dry-run), gửi thật qua worker trình duyệt.
 
 - Comment `cancelled`/`dry_run`/`needs_review` là trạng thái kết thúc, không gửi lại;
