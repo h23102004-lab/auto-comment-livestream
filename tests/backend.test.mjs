@@ -559,3 +559,17 @@ test('audit-v2: deletePage huỷ pending của Page; saveSession chặn Graph ID
   await call({ action: 'deletePage', stream: 'fb', id: 'p1' }, { cookie });
   assert.equal(store.state.data['admin@test.vn'].fb.queue[0].status, 'cancelled');
 });
+test('live 23/12: strongEtag bỏ prefix W/ của Blob get để put ifMatch không 409', () => {
+  assert.equal(T.strongEtag('W/"abc123"'), '"abc123"');
+  assert.equal(T.strongEtag('"abc123"'), '"abc123"');
+  assert.equal(T.strongEtag(null), null);
+  assert.equal(T.strongEtag(undefined), null);
+});
+test('live 23/12: hostComments không lặp ạ ạ / chị ơi chị ơi', () => {
+  for (let i = 0; i < 30; i++) {
+    for (const c of T.hostComments('giá ưu đãi hôm nay chốt đơn tặng quà', null)) {
+      assert.ok(!/ạ ạ/.test(c), c);
+      assert.ok(!/^chị ơi chị/.test(c), c);
+    }
+  }
+});
