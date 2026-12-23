@@ -334,6 +334,22 @@ class SttPipelineTest(unittest.TestCase):
         self.assertEqual(texts, ["host noi", "host noi"])
         self.assertEqual(sleeps, [2.0])  # backoff sau chunk loi
 
+    def test_iter_transcripts_dung_sau_loi_lien_tiep(self):
+        # Live ket thuc/bi chan: capture fail mai thi dung han, khong treo
+        attempts = {"n": 0}
+
+        def capture(url, seconds, out):
+            attempts["n"] += 1
+            raise stt_pipeline.CaptureError("No video found")
+
+        with self.assertRaises(stt_pipeline.CaptureError) as ctx:
+            list(stt_pipeline.iter_transcripts(
+                "https://live.example/1", loops=6, capture_fn=capture,
+                transcribe_fn=lambda wav, engine: "x",
+                sleep=lambda s: None, max_failures=5))
+        self.assertEqual(attempts["n"], 5)
+        self.assertIn("5 lần liên tiếp", str(ctx.exception))
+
     def test_config_provider_doi_chunk_engine_tung_vong(self):
         seen = []
         configs = iter([(15, "faster-whisper"), (30, "phowhisper")])
@@ -442,8 +458,10 @@ class AuditFixTest(unittest.TestCase):
     def test_capture_gioi_han_doan_tai(self):
         import inspect
         src = inspect.getsource(stt_pipeline.capture_chunk)
-        self.assertIn("--download-sections", src)
+        # download-sections giao ffmpeg mo manifest, hong sau proxy (23/12)
+        self.assertNotIn('"--download-sections"', src)
         self.assertIn("--max-filesize", src)
+        self.assertIn("-sseof", src)
 
 
 if __name__ == "__main__":
