@@ -486,3 +486,75 @@ class AuditV2Test(unittest.TestCase):
         stats = worker.run_tiktok_mode(client, send_real=False, once=True,
                                        heartbeat_sec=0, sleep=lambda s: None)
         self.assertEqual(stats["ack_pending"], 0)
+
+
+class FakeLocator:
+    def __init__(self, page, selector):
+        self.page, self.selector = page, selector
+        self.first = self
+    def is_visible(self, timeout=None):
+        return self.selector == '[data-e2e="comment-input"]'
+    def click(self, timeout=None):
+        self.page.clicked = True
+    def fill(self, text):
+        self.page.box_text = text
+    def inner_text(self, timeout=None):
+        if self.selector == "body":
+            return self.page.body
+        return self.page.box_text
+    def input_value(self, timeout=None):
+        return self.page.box_text
+
+
+class FakeKeyboard:
+    def __init__(self, page): self.page = page
+    def type(self, text, delay=None): self.page.box_text += text
+    def press(self, key):
+        if key == "Enter" and self.page.enter_sends:
+            self.page.box_text = ""
+
+
+class FakePage:
+    def __init__(self, enter_sends=True, body=""):
+        self.box_text, self.clicked, self.body = "", False, body
+        self.enter_sends = enter_sends
+        self.keyboard = FakeKeyboard(self)
+    def locator(self, selector): return FakeLocator(self, selector)
+    def wait_for_timeout(self, ms): pass
+
+
+class TiktokBrowserHookTest(unittest.TestCase):
+    def test_gui_that_kiem_chung_o_trong(self):
+        page = FakePage(enter_sends=True)
+        result = worker.send_comment_on_page(page, "gia bn vay cj.")
+        self.assertEqual(result["status"], "sent")
+        self.assertTrue(page.clicked)
+
+    def test_bam_gui_khong_kiem_chung_duoc_needs_review(self):
+        page = FakePage(enter_sends=False)
+        with self.assertRaises(worker.TikTokNeedsReview):
+            worker.send_comment_on_page(page, "chot 1 cai.", verify_timeout_ms=10)
+
+    def test_chua_dang_nhap_bao_login_required(self):
+        page = FakePage(body="Log in to TikTok")
+        page.locator = lambda sel: FakeLocator(page, "none") if sel != "body" else FakeLocator(page, "body")
+        with self.assertRaises(worker.TikTokLoginRequired):
+            worker.find_comment_box(page, timeout_ms=10)
+
+    def test_profile_rieng_tung_tai_khoan(self):
+        hook = worker.TikTokBrowserHook(profile_root="/tmp/tt-profiles")
+        self.assertTrue(hook.profile_dir("@Acc Một").endswith("acc-m-t") or
+                        "acc" in hook.profile_dir("@Acc Một"))
+        self.assertNotEqual(hook.profile_dir("acc1"), hook.profile_dir("acc2"))
+
+    def test_web_dry_run_worker_khong_gui_that(self):
+        status, ok, _, _ = worker.execute_job(
+            {"id": "j1", "text": "x", "dryRun": True}, True,
+            hook=lambda job: {"ok": True, "status": "sent"})
+        self.assertEqual((status, ok), ("dry_run", False))
+
+    def test_extract_jobs_liveurl_va_dryrun_tu_payload(self):
+        jobs = worker.extract_jobs({"dryRun": True, "liveUrl": "https://tiktok.com/@a/live",
+                                    "items": [{"id": "j1", "text": "x"}]})
+        self.assertEqual(jobs[0]["liveUrl"], "https://tiktok.com/@a/live")
+        self.assertTrue(jobs[0]["dryRun"])

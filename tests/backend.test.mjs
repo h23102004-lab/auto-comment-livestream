@@ -649,3 +649,22 @@ test('scale80: verifyFbToken phân trang /me/accounts quá 100 Page', async () =
   T.setFetch(null);
   assert.equal(v.id, '999'); assert.equal(v.token, 'tok999'); assert.ok(calls >= 3);
 });
+test('tiktok-live: poll kèm liveUrl từng job + ack needs_review terminal', async () => {
+  const st = T.streamDef('tiktok');
+  st.runState = 'running'; st.mode = 'eaa_live';
+  st.liveUrl = 'https://www.tiktok.com/@shop/live';
+  st.pages = [mkPage({ token: '', name: '@acc1' })];
+  st.queue = [mkItem({ id: 'qtt1' })];
+  const store = freshStore({ users: {}, data: { 'admin@test.vn': { fb: T.streamDef('facebook'), tiktok: st } } });
+  const poll = await call({ action: 'workerPoll', key: 'worker-secret', email: 'admin@test.vn', stream: 'tiktok' });
+  assert.equal(poll.json.items[0].liveUrl, 'https://www.tiktok.com/@shop/live');
+  assert.equal(poll.json.dryRun, false);
+  const got = poll.json.items[0];
+  const ack = await call({ action: 'workerAck', key: 'worker-secret', email: 'admin@test.vn', stream: 'tiktok', id: got.id, claimId: got.claimId, ok: false, status: 'needs_review', error: 'đã bấm gửi chưa kiểm chứng được' });
+  assert.equal(ack.json.status, 'needs_review');
+  const item = store.state.data['admin@test.vn'].tiktok.queue[0];
+  assert.equal(item.status, 'needs_review');
+  assert.equal(item.retryAt, 0, 'needs_review không tự retry gây trùng');
+  const poll2 = await call({ action: 'workerPoll', key: 'worker-secret', email: 'admin@test.vn', stream: 'tiktok' });
+  assert.equal(poll2.json.items.length, 0, 'needs_review không phát lại cho worker');
+});

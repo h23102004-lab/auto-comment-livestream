@@ -557,7 +557,7 @@ async function dispatch(st, item, opts = {}) {
   if (item.status === 'dispatching') return { duplicate: true, dispatching: true };
   if (item.approved === false && !opts.force) return { held: true };
   if (item.retryAt && item.retryAt > now() && !opts.force) return { postponed: true, retryAt: item.retryAt };
-  if (st.platform === 'tiktok' && !opts.manual) return { waitingWorker: true }; // TikTok do worker pull/ack
+  if (st.platform === 'tiktok') return { waitingWorker: true }; // TikTok chỉ worker trình duyệt pull/ack, nút tay không giành job/đốt attempts
   // Page tắt sau khi xếp hàng -> huỷ, không gửi; item chưa có Page -> gán Page đang bật
   let assignedPage = st.pages.find(p => p.id === item.pageId);
   if (item.pageId && (!assignedPage || !assignedPage.enabled)) {
@@ -652,7 +652,7 @@ async function dispatch(st, item, opts = {}) {
 async function dispatchDue(st, opts = {}) {
   pruneStream(st);
   if (st.runState !== 'running' && !opts.force) return { skipped: true, results: [] };
-  if (st.platform === 'tiktok' && !opts.manual) return { waitingWorker: true, results: [] };
+  if (st.platform === 'tiktok') return { waitingWorker: true, results: [] };
   const due = st.queue
     .filter(q => q.status === 'pending' && q.approved !== false
       && (q.scheduledAt || 0) <= now() && (!q.retryAt || q.retryAt <= now()))
@@ -965,7 +965,7 @@ async function runHandler(req, res, parsedBody) {
         return send(200, {
           ok: true, config, liveUrl: st.liveUrl, dryRun: st.mode !== 'eaa_live',
           items: items.map(q => ({
-            id: q.id, text: q.text, pageId: q.pageId, pageName: q.pageName,
+            id: q.id, text: q.text, pageId: q.pageId, pageName: q.pageName, liveUrl: st.liveUrl,
             scheduledAt: q.scheduledAt, idempotencyKey: q.idempotencyKey, claimId: q.claimId,
           })),
         });
@@ -977,7 +977,13 @@ async function runHandler(req, res, parsedBody) {
       if (item.status !== 'dispatching') return send(409, { error: 'comment không ở trạng thái đang gửi (status=' + item.status + ')' });
       if (!b.claimId || !item.claimId || b.claimId !== item.claimId) return send(409, { error: 'claim đã hết hạn/đã được worker khác nhận' });
       let result;
-      if (b.dryRun || b.status === 'dry_run') {
+      if (b.status === 'needs_review') {
+        // Worker đã bấm gửi nhưng không kiểm chứng được: terminal, không tự retry gây trùng
+        item.status = 'needs_review'; item.failedAt = now(); item.claimedAt = 0; item.retryAt = 0;
+        item.error = String(b.error || 'Đã bấm gửi TikTok nhưng không kiểm chứng được — kiểm tra live trước khi gửi lại tay').slice(0, 500);
+        log(st, 'warn', `Comment TikTok needs_review, không tự gửi lại: “${item.text}”`);
+        result = { ok: true, needsReview: true };
+      } else if (b.dryRun || b.status === 'dry_run') {
         item.status = 'dry_run'; item.sentAt = now(); item.error = ''; item.claimedAt = 0; item.retryAt = 0;
         log(st, 'info', `DRY-RUN · TikTok worker · ${item.pageName}: “${item.text}” (chưa gửi thật)`);
         result = { ok: true, dryRun: true };

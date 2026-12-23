@@ -23,4 +23,4 @@ faster-whisper>=1.0
 
 # Gửi comment TikTok thật qua --send-real --use-playwright
 # (sau khi cài còn cần: playwright install chromium).
-#playwright>=1.44
+playwright>=1.44

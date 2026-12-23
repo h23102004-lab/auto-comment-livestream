@@ -411,14 +411,14 @@ function restoreUi(snap,scrollTop){for(const f of snap.fields){const el=$(f.id);
  window.scrollTo({top:scrollTop?0:snap.scrollY})}
 function modalOpen(){return !$('editModal').hidden||!$('cfgModal').hidden||!$('msgModal').hidden}
 function typingNow(){const ae=document.activeElement;return ae&&/^(INPUT|TEXTAREA|SELECT)$/.test(ae.tagName)&&ae.closest('#app')}
-function pill(el,st){el.textContent=st.runState==='running'?'đang chạy':st.mode==='eaa_live'?'EAA':'dry-run';el.className='pill '+(st.runState==='running'?'run':st.runState==='stopped'?'stop':'wait')}
+function pill(el,st){el.textContent=st.runState==='running'?'đang chạy':st.mode==='eaa_live'?'gửi thật':'dry-run';el.className='pill '+(st.runState==='running'?'run':st.runState==='stopped'?'stop':'wait')}
 function renderNav(){$('navOverview').className='navbtn'+(screen==='overview'?' on':'');
  $('navRun').className='navbtn'+(screen==='run'?' on':'');
  $('headFb').className='folderhead'+(screen==='fb'?' on':'');
  $('headTt').className='folderhead'+(screen==='tiktok'?' on':'');
  for(const s of['fb','tiktok']){const body=$(s==='fb'?'folderFb':'folderTt');
   body.hidden=screen!==s;$(s==='fb'?'chevFb':'chevTt').textContent=screen===s?'▾':'▸';
-  body.innerHTML=[1,2,3,4,5].map(i=>`<button class="navbtn ${screen===s&&curStep===i?'on':''}" onclick="setStream('${s}',${i})">${s==='tiktok'&&i===5?'5 · Gửi dry-run + log':s==='fb'&&i===5?'5 · Gửi EAA + log':STEP_LABELS[i]}<small>${STEP_DESCS[i]}</small></button>`).join('');
+  body.innerHTML=[1,2,3,4,5].map(i=>`<button class="navbtn ${screen===s&&curStep===i?'on':''}" onclick="setStream('${s}',${i})">${s==='tiktok'&&i===5?'5 · Gửi thật + log':s==='fb'&&i===5?'5 · Gửi EAA + log':STEP_LABELS[i]}<small>${STEP_DESCS[i]}</small></button>`).join('');
   const pend=DATA[s].queue.filter(q=>q.status==='pending').length,b=$(s==='fb'?'badgeFb':'badgeTt');b.hidden=!pend;b.textContent=pend}}
 function statsHtml(st){const sent=st.queue.filter(q=>q.status==='sent'),pend=st.queue.filter(q=>q.status==='pending');
  return[['Comment đã gửi',sent.length],['Đang chờ',pend.length],['Kho chưa dùng',st.bank.filter(b=>!b.used&&b.enabled!==false).length+'/'+st.bank.length],['Transcript',st.transcripts.length],
@@ -433,7 +433,7 @@ function updateLiveBits(){if(!DATA)return;const st=DATA[cur],isFb=cur==='fb';
  const ds=$('dashState');ds.textContent=st.runState==='running'?'ĐANG CHẠY':st.runState==='paused'?'TẠM DỪNG':'ĐÃ DỪNG';
  ds.className='pill '+(st.runState==='running'?'run':st.runState==='stopped'?'stop':'wait');
  $('dashWorker').textContent=st.runState==='running'?(st.liveUrl?'Đang nghe host (auto) · '+(st.liveTitle||'phiên live'):'Đang chạy nhưng chưa có link live — bổ sung ở Bước 1.1'):st.runState==='paused'?'Đang tạm dừng — bấm Chạy để nghe tiếp':'Chưa chạy — bấm Chạy toàn bộ để bắt đầu nghe host';
- $('dashMode').textContent='Chế độ: '+(st.mode==='eaa_live'?'EAA (gửi thật bằng token từng Page)':'dry-run mô phỏng')+' · kho '+st.bank.length+' câu · tỉ lệ kho '+st.bankRatio+'% / host '+(100-st.bankRatio)+'% · giãn '+st.spacingMin+'–'+st.spacingMax+'s · giới hạn '+st.hourlyLimit+'/giờ';
+ $('dashMode').textContent='Chế độ: '+(st.mode==='eaa_live'?(isFb?'EAA (gửi thật bằng token từng Page)':'gửi thật qua worker trình duyệt TikTok'):'dry-run mô phỏng')+' · kho '+st.bank.length+' câu · tỉ lệ kho '+st.bankRatio+'% / host '+(100-st.bankRatio)+'% · giãn '+st.spacingMin+'–'+st.spacingMax+'s · giới hạn '+st.hourlyLimit+'/giờ';
  const tr=st.transcripts[0];
  $('dashTr').textContent=tr?new Date(tr.at).toLocaleTimeString('vi-VN')+' · '+tr.source+' · “'+tr.text+'”':'Chưa có transcript — worker auto sẽ tự đẩy vào đây khi chạy.';
  const nx=nextPending(st);
@@ -451,13 +451,13 @@ function render(opts){opts=opts||{};if(!DATA)return;
  document.title=(screen==='overview'?'Tổng quan':screen==='run'?'Chạy tool':isFb?'Auto cmt fb':'Auto cmt tiktok')+' · Auto Comment Livestream';
  $('streamBadge').textContent=isFb?'AUTO CMT FB':'AUTO CMT TIKTOK';
  $('streamTitle').textContent=isFb?'Auto cmt fb — workflow 5 bước':'Auto cmt tiktok — workflow 5 bước';
- $('streamDesc').textContent=(isFb?'Luồng Facebook gửi bằng token EAA từng Page, không VIA. ':'Luồng TikTok chạy dry-run. ')+'Mỗi bước hiện riêng một màn — chuyển bước ở thanh bên trái, hoặc nút Bước trước / Bước sau.';
+ $('streamDesc').textContent=(isFb?'Luồng Facebook gửi bằng token EAA từng Page, không VIA. ':'Luồng TikTok gửi thật qua worker trình duyệt (profile đăng nhập sẵn từng tài khoản). ')+'Mỗi bước hiện riêng một màn — chuyển bước ở thanh bên trái, hoặc nút Bước trước / Bước sau.';
  $('stepPos').textContent='Bước '+curStep+' / 5';
  $('prevStep').disabled=curStep<=1;$('nextStep').disabled=curStep>=5;
  renderNav();
  $('cardfb').className='card streamcard'+(isFb?' on':'');$('cardtt').className='card streamcard'+(!isFb?' on':'');
  $('sumfb').textContent='Page: '+DATA.fb.pages.length+' · kho '+DATA.fb.bank.length+' câu · tỉ lệ kho '+DATA.fb.bankRatio+'% · '+DATA.fb.mode+' · chờ '+DATA.fb.queue.filter(q=>q.status==='pending').length;
- $('sumtt').textContent='Tài khoản: '+DATA.tiktok.pages.length+' · kho '+DATA.tiktok.bank.length+' câu · tỉ lệ kho '+DATA.tiktok.bankRatio+'% · dry-run · chờ '+DATA.tiktok.queue.filter(q=>q.status==='pending').length;
+ $('sumtt').textContent='Tài khoản: '+DATA.tiktok.pages.length+' · kho '+DATA.tiktok.bank.length+' câu · tỉ lệ kho '+DATA.tiktok.bankRatio+'% · '+(DATA.tiktok.mode==='eaa_live'?'gửi thật':'dry-run')+' · chờ '+DATA.tiktok.queue.filter(q=>q.status==='pending').length;
  $('streamTable').innerHTML=['fb','tiktok'].map(k=>{const x=DATA[k];return `<tr><td><b>${k==='fb'?'Auto cmt fb':'Auto cmt tiktok'}</b></td><td><span class="st ${x.runState==='running'?'ok':x.runState==='stopped'?'err':'wait'}">${x.runState}</span></td><td>${x.mode}</td><td class="num">${x.pages.filter(p=>p.enabled).length}/${x.pages.length}</td><td class="num">${x.bank.length}</td><td class="num">${x.bankRatio}%</td><td class="num">${x.queue.filter(q=>q.status==='pending').length}</td><td class="num">${x.queue.filter(q=>q.status==='sent').length}</td><td class="act"><button class="alt sm" onclick="goScreen('${k}')">Mở màn →</button></td></tr>`}).join('');
  renderConsole(st,isFb);
  $('steps').dataset.step=curStep;$('steps').innerHTML=stepsHtml(st,isFb);
@@ -571,7 +571,7 @@ ${tbl([['Page/tài khoản'],['Trạng thái'],['Token'],['Graph ID'],['Đã g�
 <textarea id="bank" rows="5" style="width:100%" placeholder="Dán thêm câu mới, ví dụ: cj ơi giá này còn giảm nữa k ạ."></textarea>
 <div class="row"><label style="flex:2">Tỉ lệ kho <span id="ratioVal">${st.bankRatio}</span>% / theo host <span id="ratioHost">${100-st.bankRatio}</span>%</label>
 <input id="ratio" type="range" min="0" max="100" value="${st.bankRatio}" oninput="ratioVal.textContent=this.value;ratioHost.textContent=100-this.value" onchange="saveRatio()" title="Kéo xong tự lưu tỉ lệ cố định"></div>
-<div class="row"><select id="mode"><option value="dry_run" ${st.mode!=='eaa_live'?'selected':''}>Dry-run mô phỏng</option><option value="eaa_live" ${st.mode==='eaa_live'?'selected':''}>EAA (FB)</option></select>
+<div class="row"><select id="mode"><option value="dry_run" ${st.mode!=='eaa_live'?'selected':''}>Dry-run mô phỏng</option><option value="eaa_live" ${st.mode==='eaa_live'?'selected':''}>Gửi thật</option></select>
 <input id="spacingMin" type="number" value="${st.spacingMin}" title="Giãn tối thiểu (giây)"><input id="spacingMax" type="number" value="${st.spacingMax}" title="Giãn tối đa (giây)"><input id="hourly" type="number" value="${st.hourlyLimit}" title="Giới hạn/giờ"></div>
 <p class="muted">Tỉ lệ kéo xong tự lưu. Trạng thái bật/tắt + đã dùng/chưa dùng của từng câu cũng lưu cố định.${st.bank.length===0?' Kho đang trống, tạm chạy 100% theo host.':''}</p>
 <button onclick="saveBankSettings()">Lưu kho cố định + tỉ lệ/cài đặt</button>
@@ -625,8 +625,8 @@ ${tbl(qHead,qGroup(qSent),'Chưa có comment đã gửi.')}
 ${tbl(qHead,qGroup(qCancel),'Không có comment đã huỷ.')}
 <button class="alt" onclick="act({action:'clearDone',stream:cur})">Dọn đã chạy/huỷ</button>
 </div></details>`)
-+stepCard(5,'Bước 5 · '+(isFb?'Gửi EAA':'Gửi dry-run')+' + log',`
-<p class="connect">${isFb?(st.mode==='eaa_live'?'Đang EAA — Chạy toàn bộ là gửi thật bằng token từng Page, không VIA.':'Đang dry-run mô phỏng, chưa gửi thật.'):'TikTok dry-run — chưa có cơ chế gửi thật, hàng đợi chờ worker trình duyệt.'}</p>
++stepCard(5,'Bước 5 · '+(isFb?'Gửi EAA':'Gửi thật qua worker')+' + log',`
+<p class="connect">${isFb?(st.mode==='eaa_live'?'Đang EAA — Chạy toàn bộ là gửi thật bằng token từng Page, không VIA.':'Đang dry-run mô phỏng, chưa gửi thật.'):st.mode==='eaa_live'?'Đang gửi thật — worker trình duyệt poll hàng đợi và đăng comment bằng profile TikTok đã đăng nhập sẵn.':'Đang dry-run mô phỏng, chưa gửi thật.'}</p>
 <div class="row"><button onclick="act({action:'setRun',state:'running',stream:cur})">▶ Chạy toàn bộ workflow auto</button>
 <button class="red" onclick="act({action:'setRun',state:'stopped',stream:cur})">DỪNG KHẨN CẤP</button>
 <button class="alt" onclick="clearLogsAsk()">Xoá log</button></div>
@@ -810,7 +810,7 @@ function openCfg(kind){const st=DATA[cur],isFb=cur==='fb';let title='',sub='',bo
  if(kind==='general'){title='Cấu hình chung';sub='Luồng chạy, giãn cách, giới hạn và worker nghe host.';
   body=`<div class="cfggrid">
   <div class="cfgbox"><h4>Cài đặt luồng chạy</h4>
-   <label>Chế độ gửi</label><select id="cfgMode" style="width:100%"><option value="dry_run" ${st.mode!=='eaa_live'?'selected':''}>Dry-run mô phỏng</option><option value="eaa_live" ${st.mode==='eaa_live'?'selected':''}>EAA (FB)</option></select>
+   <label>Chế độ gửi</label><select id="cfgMode" style="width:100%"><option value="dry_run" ${st.mode!=='eaa_live'?'selected':''}>Dry-run mô phỏng</option><option value="eaa_live" ${st.mode==='eaa_live'?'selected':''}>Gửi thật</option></select>
    <label>Giãn tối thiểu (giây)</label><input id="cfgSpMin" type="number" value="${st.spacingMin}" style="width:100%">
    <label>Giãn tối đa (giây)</label><input id="cfgSpMax" type="number" value="${st.spacingMax}" style="width:100%">
    <label>Giới hạn comment/giờ</label><input id="cfgHourly" type="number" value="${st.hourlyLimit}" style="width:100%"></div>
@@ -852,7 +852,7 @@ function openCfg(kind){const st=DATA[cur],isFb=cur==='fb';let title='',sub='',bo
    <textarea id="cfgBank" rows="8" style="width:100%" placeholder="Dán thêm câu mới vào kho cố định…"></textarea></div></div>`;
   save=async()=>{await api({action:'saveSession',stream:cur,liveUrl:$('cfgLiveUrl').value,liveTitle:$('cfgLiveTitle').value,liveObjectId:$('cfgLiveId').value});
    DATA=await api({action:'saveBankSettings',stream:cur,text:$('cfgBank').value,bankRatio:+$('cfgRatio').value,mode:st.mode,spacingMin:st.spacingMin,spacingMax:st.spacingMax,hourlyLimit:st.hourlyLimit});render()};}
- else if(kind==='addPage'){title=isFb?'Thêm Page':'Thêm tài khoản TikTok';sub=isFb?'Token dán thẳng vào ô mật khẩu này, lưu xong chỉ hiện dạng che.':'Tài khoản TikTok chạy dry-run.';
+ else if(kind==='addPage'){title=isFb?'Thêm Page':'Thêm tài khoản TikTok';sub=isFb?'Token dán thẳng vào ô mật khẩu này, lưu xong chỉ hiện dạng che.':'Mỗi tài khoản dùng 1 profile trình duyệt đã đăng nhập sẵn ở worker (tên khớp nhau).';
   body=`<div class="cfggrid"><div class="cfgbox full">
    <label>Tên ${isFb?'Page':'tài khoản'}</label><input id="cfgPName" style="width:100%" placeholder="Tên hiển thị">
    <label>Link ${isFb?'Page':'profile'}</label><input id="cfgPUrl" style="width:100%" placeholder="https://…">

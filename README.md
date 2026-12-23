@@ -2,7 +2,7 @@
 
 Tool nghe host livestream (worker STT local) và sinh comment theo host trộn kho
 comment cố định, gửi bằng token EAA từng Page (Facebook) / worker trình duyệt
-(TikTok, mặc định dry-run).
+(TikTok qua worker trình duyệt, profile đăng nhập sẵn từng tài khoản).
 
 ## Cấu trúc
 - `index.html` — giao diện web (Tổng quan / Chạy tool / Auto cmt fb / Auto cmt tiktok, workflow 5 bước)
@@ -21,6 +21,13 @@ Thiếu AUTH_SECRET/TOKEN_KEY server trả 503; đặt mật khẩu lần đầu
 - Web: deploy Vercel, mở https://auto-comment-livestream.vercel.app
 - Worker nghe host: `WORKER_KEY=... python3 worker.py --email <email> --url <link live>`
   (cần yt-dlp + ffmpeg + faster-whisper; `YTDLP_NO_CHECK_CERT=1` chỉ khi máy sau proxy MITM)
+- TikTok đăng nhập từng tài khoản (tên khớp tên tài khoản trên web):
+  `python3 worker.py --mode tiktok-login --account <tên>` rồi kiểm tra
+  `python3 worker.py --mode tiktok-check --account <tên>`
+- TikTok chạy trọn luồng (nghe host + gửi thật), web chọn chế độ Gửi thật:
+  `WORKER_KEY=... python3 worker.py --mode tiktok-live --email <email> --url <link-live-tiktok> --send-real`
+  (cần playwright + chromium; máy sau proxy có auth thì đặt
+  `TIKTOK_BROWSER_PROXY=http://127.0.0.1:8899` trỏ proxy local không auth)
 - Test: `npm test` (backend), `npm run test:py` (worker), `npm run test:all`
 
 ## Giới hạn đã biết
@@ -41,7 +48,11 @@ Thiếu AUTH_SECRET/TOKEN_KEY server trả 503; đặt mật khẩu lần đầu
   còn chạy). Không mở web và không chạy worker thì comment tới giờ nằm chờ,
   quá hạn >5 phút bị bỏ để không gửi dồn. Muốn tự gửi 24/7 không worker cần
   cron ngoài gọi `cronDispatch` bằng CRON_SECRET hoặc nâng gói Vercel.
-- TikTok chưa gửi thật mặc định (dry-run), gửi thật qua worker trình duyệt.
+- TikTok gửi thật qua worker trình duyệt (TikTok không có API đăng bình luận
+  live thay người xem): mỗi tài khoản 1 profile trong `tiktok-profiles/<tên>/`
+  (không commit), người dùng tự đăng nhập trong profile, worker không giữ
+  mật khẩu. Web dry-run thì worker không gửi thật dù có `--send-real`;
+  đã bấm gửi mà không kiểm chứng được thì `needs_review`, không tự gửi lại.
 
 - Comment `cancelled`/`dry_run`/`needs_review` là trạng thái kết thúc, không gửi lại;
   Graph timeout sau POST chuyển `needs_review` để kiểm tra tay, không tự retry gây trùng.

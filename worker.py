@@ -11,15 +11,16 @@ Hai chế độ:
      WORKER_KEY=... python3 worker.py --email <email> --transcript-file transcript.txt
      cat transcript.txt | WORKER_KEY=... python3 worker.py --email <email> --stdin
 
-2) tiktok-browser: poll job comment TikTok từ web, thực thi qua hook trình
-   duyệt, ack kết quả về web. Mặc định DRY-RUN: không gửi thật, ack ghi rõ
-   status=dry_run (không giả vờ đã gửi). Gửi thật cần cả --send-real và một
-   hook: --browser-hook module:ham hoặc --use-playwright (profile đã đăng
-   nhập sẵn, đường dẫn qua --playwright-profile / env TIKTOK_PROFILE_DIR).
-
-     WORKER_KEY=... python3 worker.py --mode tiktok-browser --email <email>
+2) TikTok gửi thật qua worker trình duyệt (mỗi tài khoản 1 profile đăng nhập
+   sẵn, người dùng tự đăng nhập trong profile — không mật khẩu qua chat/code):
+     python3 worker.py --mode tiktok-login --account <ten-tai-khoan>   # mở browser đăng nhập tay
+     python3 worker.py --mode tiktok-check --account <ten-tai-khoan>   # kiểm tra phiên đăng nhập
+     WORKER_KEY=... python3 worker.py --mode tiktok-live --email <email> \
+         --url <link-live-tiktok> --send-real   # nghe host STT + poll + gửi thật
      WORKER_KEY=... python3 worker.py --mode tiktok-browser --email <email> \
-         --send-real --use-playwright --playwright-profile <thu-muc-profile>
+         --send-real --use-playwright           # chỉ poll/gửi, transcript nơi khác
+   Không --send-real = dry-run, ack status=dry_run, không giả vờ đã gửi.
+   Web đang dry-run thì worker cũng không gửi thật dù có --send-real.
 
 Độ bền cho phiên dài 3-4 tiếng:
   - Mọi call API (push transcript / poll / ack / config / heartbeat) đều
@@ -39,10 +40,12 @@ import importlib
 import json
 import os
 import random
+import re
 import sys
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 
@@ -132,6 +135,7 @@ def normalize_job(raw):
         "pageId": raw.get("pageId") or "",
         "pageName": raw.get("pageName") or "",
         "claimId": raw.get("claimId") or "",
+        "dryRun": bool(raw.get("dryRun")),
         "idempotencyKey": raw.get("idempotencyKey") or "",
         "raw": raw,
     }
@@ -148,6 +152,12 @@ def extract_jobs(payload):
     if items is None and isinstance(payload.get("job"), dict):
         items = [payload["job"]]
     jobs = [normalize_job(item) for item in (items or [])]
+    for job in jobs:
+        if job:
+            if not job["liveUrl"]:
+                job["liveUrl"] = payload.get("liveUrl") or ""
+            if payload.get("dryRun"):
+                job["dryRun"] = True
     return [job for job in jobs if job]
 
 
@@ -435,49 +445,257 @@ def load_browser_hook(spec):
     return hook
 
 
-def playwright_tiktok_hook(profile_dir):
-    """Hook Playwright thật: profile trình duyệt đã đăng nhập TikTok sẵn.
+# --- TikTok gửi thật qua trình duyệt -------------------------------------------
+# TikTok không có API công khai để đăng bình luận live thay người xem, nên
+# đường gửi thật là trình duyệt thật với profile đã đăng nhập sẵn từng tài
+# khoản. Worker không giữ mật khẩu: phiên nằm trong profile do người dùng
+# tự đăng nhập (--mode tiktok-login), kiểm tra bằng --mode tiktok-check.
 
-    Chỉ được gọi khi --send-real --use-playwright. Không chứa tài khoản/
-    mật khẩu; phiên đăng nhập nằm trong profile_dir do người dùng quản lý.
+TIKTOK_COMMENT_SELECTORS = [
+    '[data-e2e="comment-input"]',
+    'div[contenteditable="true"][placeholder*="comment" i]',
+    'div[contenteditable="true"][placeholder*="bình luận" i]',
+    'textarea[placeholder*="comment" i]',
+    'textarea[placeholder*="bình luận" i]',
+    'input[placeholder*="comment" i]',
+    'input[placeholder*="bình luận" i]',
+    '[contenteditable="true"]',
+]
+TIKTOK_SEND_SELECTORS = [
+    '[data-e2e="comment-post"]',
+    'button[aria-label*="post" i]',
+    'button[aria-label*="gửi" i]',
+    'button[aria-label*="send" i]',
+]
+DEFAULT_PROFILE_ROOT = os.environ.get(
+    "TIKTOK_PROFILE_ROOT",
+    os.path.join(os.path.dirname(os.path.abspath(__file__)), "tiktok-profiles"))
+
+
+class TikTokLoginRequired(RuntimeError):
+    pass
+
+
+class TikTokNeedsReview(RuntimeError):
+    """Đã bấm gửi nhưng không kiểm chứng được — không tự gửi lại gây trùng."""
+    pass
+
+
+def account_slug(name):
+    slug = re.sub(r"[^a-z0-9._-]+", "-", str(name or "default").strip().lower())
+    return slug.strip("-.") or "default"
+
+
+def proxy_from_env(environ=None):
+    """Proxy egress cho Chromium từ https_proxy (không log credential)."""
+    environ = os.environ if environ is None else environ
+    raw = (environ.get("TIKTOK_BROWSER_PROXY") or environ.get("https_proxy")
+           or environ.get("HTTPS_PROXY") or "")
+    if not raw:
+        return None
+    parts = urllib.parse.urlsplit(raw)
+    if not parts.hostname:
+        return None
+    proxy = {"server": "%s://%s:%s" % (parts.scheme or "http", parts.hostname,
+                                       parts.port or 3128)}
+    if parts.username:
+        proxy["username"] = urllib.parse.unquote(parts.username)
+    if parts.password:
+        proxy["password"] = urllib.parse.unquote(parts.password)
+    return proxy
+
+
+def _locator_text(locator):
+    try:
+        return (locator.inner_text(timeout=1000) or "").strip()
+    except Exception:
+        pass
+    try:
+        return (locator.input_value(timeout=1000) or "").strip()
+    except Exception:
+        return ""
+
+
+def find_comment_box(page, timeout_ms=30000):
+    """Tìm ô bình luận live; không thấy -> phân biệt chưa đăng nhập/live kết thúc."""
+    deadline = time.time() + timeout_ms / 1000
+    while True:
+        for selector in TIKTOK_COMMENT_SELECTORS:
+            box = page.locator(selector).first
+            try:
+                if box.is_visible(timeout=500):
+                    return box
+            except Exception:
+                continue
+        if time.time() >= deadline:
+            break
+        try:
+            page.keyboard.press("Escape")  # đóng modal đăng nhập/gợi ý che ô chat
+        except Exception:
+            pass
+        page.wait_for_timeout(1000)
+    body = ""
+    try:
+        body = page.locator("body").inner_text(timeout=3000).lower()
+    except Exception:
+        pass
+    if any(k in body for k in ("log in", "đăng nhập", "sign up", "đăng ký")):
+        raise TikTokLoginRequired(
+            "Profile chưa đăng nhập TikTok hoặc phiên hết hạn — chạy "
+            "--mode tiktok-login --account <tên tài khoản> để đăng nhập lại.")
+    raise RuntimeError(
+        "Không thấy ô bình luận live TikTok (live có thể đã kết thúc, "
+        "tắt bình luận, hoặc giao diện đổi selector).")
+
+
+def send_comment_on_page(page, text, verify_timeout_ms=6000):
+    """Gõ + gửi 1 comment trên trang live đang mở, kiểm chứng đã lên.
+
+    Đã bấm Enter/nút gửi mà không kiểm chứng được -> TikTokNeedsReview
+    (terminal phía backend), tuyệt đối không retry tự động gây trùng.
     """
-    def hook(job):
-        if not profile_dir:
-            raise RuntimeError(
-                "Thiếu thư mục profile Playwright (--playwright-profile hoặc "
-                "env TIKTOK_PROFILE_DIR) đã đăng nhập TikTok.")
+    box = find_comment_box(page)
+    box.click(timeout=10000)
+    page.keyboard.type(text, delay=35)
+    if text.strip() not in _locator_text(box) and _locator_text(box) == "":
+        # contenteditable một số bản TikTok nuốt keyboard.type khi chưa focus thật
+        box.fill(text)
+    sent_click = False
+    try:
+        page.keyboard.press("Enter")
+        sent_click = True
+        deadline = time.time() + verify_timeout_ms / 1000
+        while time.time() < deadline:
+            if _locator_text(box) == "":
+                return {"ok": True, "status": "sent", "externalId": ""}
+            page.wait_for_timeout(400)
+        # Enter không gửi (một số layout cần nút gửi): bấm nút gửi nếu có
+        for selector in TIKTOK_SEND_SELECTORS:
+            btn = page.locator(selector).first
+            try:
+                if btn.is_visible(timeout=500):
+                    btn.click(timeout=5000)
+                    deadline = time.time() + verify_timeout_ms / 1000
+                    while time.time() < deadline:
+                        if _locator_text(box) == "":
+                            return {"ok": True, "status": "sent", "externalId": ""}
+                        page.wait_for_timeout(400)
+                    break
+            except Exception:
+                continue
+    except TikTokNeedsReview:
+        raise
+    except Exception as exc:
+        if sent_click:
+            raise TikTokNeedsReview(
+                "Đã bấm gửi nhưng lỗi khi kiểm chứng (%s) — kiểm tra live "
+                "trước khi gửi lại tay." % exc)
+        raise
+    raise TikTokNeedsReview(
+        "Đã bấm gửi nhưng ô bình luận chưa trống — comment có thể đã lên "
+        "hoặc bị TikTok chặn; kiểm tra live trước khi gửi lại tay.")
+
+
+class TikTokBrowserHook:
+    """Giữ phiên browser xuyên suốt phiên live, profile riêng từng tài khoản.
+
+    job.pageName/pageId quyết định profile: <profile_root>/<slug-tài-khoản>.
+    Cùng tài khoản + cùng live thì tái dùng trang đang mở, không mở/đóng
+    browser mỗi comment (chậm + dễ bị TikTok soi phiên mới liên tục).
+    """
+
+    def __init__(self, profile_root=None, headless=True, single_profile=None):
+        self.profile_root = profile_root or DEFAULT_PROFILE_ROOT
+        self.single_profile = single_profile or ""
+        self.headless = headless
+        self._pw = None
+        self._sessions = {}  # slug -> {context, page, liveUrl}
+
+    def profile_dir(self, account):
+        if self.single_profile:
+            return self.single_profile
+        return os.path.join(self.profile_root, account_slug(account))
+
+    def _ensure_pw(self):
+        if self._pw is None:
+            try:
+                from playwright.sync_api import sync_playwright
+            except ImportError:
+                raise RuntimeError(
+                    "Thiếu package playwright (pip install -r requirements.txt "
+                    "rồi playwright install chromium).")
+            self._pw = sync_playwright().start()
+        return self._pw
+
+    def session_page(self, account, live_url):
+        slug = account_slug(account)
+        sess = self._sessions.get(slug)
+        if sess is None:
+            pw = self._ensure_pw()
+            profile = self.profile_dir(account)
+            os.makedirs(profile, exist_ok=True)
+            proxy = proxy_from_env()
+            context = pw.chromium.launch_persistent_context(
+                profile, headless=self.headless,
+                proxy=proxy, ignore_https_errors=bool(proxy),
+                viewport={"width": 1280, "height": 900},
+                locale="vi-VN")
+            page = context.pages[0] if context.pages else context.new_page()
+            sess = {"context": context, "page": page, "liveUrl": ""}
+            self._sessions[slug] = sess
+            log("TikTok browser: mở profile tài khoản %s (headless=%s)"
+                % (slug, self.headless))
+        if live_url and sess["liveUrl"] != live_url:
+            sess["page"].goto(live_url, wait_until="domcontentloaded",
+                              timeout=60000)
+            sess["page"].wait_for_timeout(3000)
+            sess["liveUrl"] = live_url
+        return sess["page"]
+
+    def __call__(self, job):
         if not job.get("liveUrl"):
             raise RuntimeError("Job không có liveUrl để mở phòng live TikTok.")
-        try:
-            from playwright.sync_api import sync_playwright
-        except ImportError:
-            raise RuntimeError(
-                "Thiếu package playwright (xem requirements.txt) và trình "
-                "duyệt của nó; hoặc dùng --browser-hook riêng.")
-        with sync_playwright() as pw:
-            context = pw.chromium.launch_persistent_context(
-                profile_dir, headless=False)
+        account = job.get("pageName") or job.get("pageId") or "default"
+        page = self.session_page(account, job["liveUrl"])
+        return send_comment_on_page(page, job["text"])
+
+    def check_login(self, account):
+        """Mở TikTok bằng profile, trả True nếu thấy dấu hiệu đã đăng nhập."""
+        page = self.session_page(account, "https://www.tiktok.com/")
+        page.wait_for_timeout(3000)
+        for selector in ('[data-e2e="profile-icon"]', 'a[href^="/@"]',
+                         '[data-e2e="nav-profile"]'):
             try:
-                page = context.pages[0] if context.pages else context.new_page()
-                page.goto(job["liveUrl"], wait_until="domcontentloaded",
-                          timeout=60000)
-                box = page.locator(
-                    '[contenteditable="true"], textarea, '
-                    'input[placeholder*="comment" i], '
-                    'input[placeholder*="bình luận" i]').first
-                box.click(timeout=30000)
-                box.fill(job["text"])
-                page.keyboard.press("Enter")
-                page.wait_for_timeout(2000)
-            finally:
-                context.close()
-        return {"ok": True, "status": "sent", "externalId": ""}
-    return hook
+                if page.locator(selector).first.is_visible(timeout=1500):
+                    return True
+            except Exception:
+                continue
+        return False
+
+    def close(self):
+        for sess in self._sessions.values():
+            try:
+                sess["context"].close()
+            except Exception:
+                pass
+        self._sessions.clear()
+        if self._pw is not None:
+            try:
+                self._pw.stop()
+            except Exception:
+                pass
+            self._pw = None
+
+
+def playwright_tiktok_hook(profile_dir):
+    """Tương thích cũ: 1 profile cố định cho mọi job."""
+    return TikTokBrowserHook(single_profile=profile_dir)
 
 
 def execute_job(job, send_real, hook):
     """Thực thi 1 job -> (status, ok, error, external_id). Không giả gửi thật."""
-    if not send_real:
+    if not send_real or job.get("dryRun"):
+        # Web dry-run là chốt an toàn cuối: worker có --send-real cũng không gửi
         log("DRY-RUN job %s: không gửi thật (%d ký tự)"
             % (job["id"], len(job["text"])))
         return "dry_run", False, "dry-run: chưa gửi thật", ""
@@ -487,6 +705,8 @@ def execute_job(job, send_real, hook):
                 "--use-playwright), không gửi được", "")
     try:
         result = hook(job)
+    except TikTokNeedsReview as exc:
+        return "needs_review", False, str(exc), ""
     except Exception as exc:
         return "failed", False, "%s: %s" % (type(exc).__name__, exc), ""
     if isinstance(result, dict):
@@ -508,7 +728,7 @@ def run_tiktok_mode(client, send_real=False, hook=None, poll_sec=10,
     tuyệt đối không thực thi lại (chống comment trùng khi gửi thật).
     """
     stats = {"polled": 0, "executed": 0, "acked": 0, "dry_run": 0,
-             "failed": 0, "ack_pending": 0}
+             "failed": 0, "needs_review": 0, "ack_pending": 0}
     pending_acks = {}   # job_id -> (status, ok, error, external_id)
     executed_ids = set()
     last_heartbeat = 0.0
@@ -565,7 +785,9 @@ def run_tiktok_mode(client, send_real=False, hook=None, poll_sec=10,
                 stats["dry_run"] += 1
                 if not ack_dry_run:
                     continue
-            if not ok and status != "dry_run":
+            if status == "needs_review":
+                stats["needs_review"] += 1
+            elif not ok and status != "dry_run":
                 stats["failed"] += 1
             pending_acks[job["id"]] = (status, ok, error, external_id, job.get("claimId", ""))
             log("Job %s -> %s" % (job["id"], status))
@@ -579,12 +801,45 @@ def run_tiktok_mode(client, send_real=False, hook=None, poll_sec=10,
     return stats
 
 
+def run_tiktok_login_mode(args):
+    """Đăng nhập tay / kiểm tra phiên từng tài khoản TikTok trong profile riêng.
+
+    Không nhận mật khẩu qua CLI/chat: người dùng tự đăng nhập trong cửa sổ
+    browser mở ra (headed; máy không màn hình thì chạy dưới xvfb/VNC).
+    """
+    account = args.account or "default"
+    hook = TikTokBrowserHook(profile_root=args.profile_root,
+                             headless=(args.mode == "tiktok-check" and not args.headed))
+    try:
+        if args.mode == "tiktok-check":
+            ok = hook.check_login(account)
+            log("Tài khoản %s: %s" % (account, "ĐÃ đăng nhập" if ok else
+                "CHƯA đăng nhập — chạy --mode tiktok-login --account %s" % account))
+            return 0 if ok else 3
+        page = hook.session_page(account, "https://www.tiktok.com/login")
+        log("Đã mở TikTok login cho tài khoản %s. Đăng nhập tay trong cửa sổ "
+            "browser, chờ tối đa %ds..." % (account, args.login_wait_sec))
+        waited = 0
+        while waited < args.login_wait_sec:
+            page.wait_for_timeout(5000)
+            waited += 5
+            if hook.check_login(account):
+                log("Tài khoản %s đăng nhập thành công, profile đã lưu tại %s"
+                    % (account, hook.profile_dir(account)))
+                return 0
+        log("Hết thời gian chờ đăng nhập tài khoản %s." % account)
+        return 3
+    finally:
+        hook.close()
+
+
 # --- CLI -----------------------------------------------------------------------
 
 def build_parser():
     ap = argparse.ArgumentParser(
         description="Worker Auto Comment Livestream (transcript / tiktok-browser)")
-    ap.add_argument("--mode", choices=["transcript", "tiktok-browser"],
+    ap.add_argument("--mode", choices=["transcript", "tiktok-browser", "tiktok-live",
+                                     "tiktok-login", "tiktok-check"],
                     default="transcript")
     ap.add_argument("--api", default=os.environ.get("WORKER_API", DEFAULT_API))
     ap.add_argument("--email", default=os.environ.get("WORKER_EMAIL", ""),
@@ -629,6 +884,15 @@ def build_parser():
                     help="thư mục profile trình duyệt đã đăng nhập TikTok")
     ap.add_argument("--no-ack-dry-run", action="store_true",
                     help="dry-run thì không ack (job ở lại hàng đợi phía web)")
+    ap.add_argument("--profile-root", default=DEFAULT_PROFILE_ROOT,
+                    help="thư mục gốc profile TikTok, mỗi tài khoản 1 thư mục con")
+    ap.add_argument("--account", default="",
+                    help="tên tài khoản TikTok cho tiktok-login/tiktok-check "
+                         "(khớp tên tài khoản trên web để dùng đúng profile)")
+    ap.add_argument("--headed", action="store_true",
+                    help="mở browser có giao diện (đăng nhập tay); mặc định headless khi gửi")
+    ap.add_argument("--login-wait-sec", type=int, default=300,
+                    help="tiktok-login: thời gian chờ đăng nhập tay (giây)")
     return ap
 
 
@@ -645,6 +909,8 @@ def main(argv=None, opener=None, environ=None, sleep=time.sleep,
          browser_hook=None, transcript_lines=None):
     args = build_parser().parse_args(argv)
     environ = os.environ if environ is None else environ
+    if args.mode in ("tiktok-login", "tiktok-check"):
+        return run_tiktok_login_mode(args)
     key = environ.get("WORKER_KEY", "")
     if not key:
         print("Thiếu WORKER_KEY trong biến môi trường (lấy từ Vercel env, "
@@ -653,7 +919,7 @@ def main(argv=None, opener=None, environ=None, sleep=time.sleep,
     if not args.email:
         print("Thiếu --email <email tài khoản trên web>.", file=sys.stderr)
         return 2
-    stream = args.stream or ("tiktok" if args.mode == "tiktok-browser" else "fb")
+    stream = args.stream or ("tiktok" if args.mode.startswith("tiktok") else "fb")
     client = ApiClient(args.api, key, args.email, stream, opener=opener,
                        max_retries=args.max_retries,
                        backoff_base=args.backoff_base,
@@ -669,22 +935,49 @@ def main(argv=None, opener=None, environ=None, sleep=time.sleep,
         pass
 
     try:
-        if args.mode == "tiktok-browser":
+        if args.mode in ("tiktok-browser", "tiktok-live"):
             hook = browser_hook
             if hook is None and args.browser_hook:
                 hook = load_browser_hook(args.browser_hook)
-            if hook is None and args.use_playwright:
-                hook = playwright_tiktok_hook(args.playwright_profile)
+            if hook is None and (args.use_playwright or args.mode == "tiktok-live"):
+                hook = (playwright_tiktok_hook(args.playwright_profile)
+                        if args.playwright_profile else
+                        TikTokBrowserHook(profile_root=args.profile_root,
+                                          headless=not args.headed))
             if args.send_real and hook is None:
                 log("CẢNH BÁO: --send-real nhưng chưa có hook trình duyệt; "
                     "job sẽ ack failed thay vì giả gửi thật.")
             if not args.send_real:
                 log("DRY-RUN: poll job và ack dry_run, không gửi comment thật.")
-            stats = run_tiktok_mode(
-                client, send_real=args.send_real, hook=hook,
-                poll_sec=args.poll_sec, heartbeat_sec=args.heartbeat_sec,
-                deadline=deadline, once=args.once, limit=args.poll_limit,
-                sleep=sleep, ack_dry_run=not args.no_ack_dry_run)
+            transcript_thread = None
+            if args.mode == "tiktok-live":
+                # Trọn luồng 1 lệnh: thread nghe host STT đẩy transcript,
+                # vòng chính poll job + gửi comment qua trình duyệt.
+                if not args.url:
+                    print("tiktok-live cần --url <link-live-tiktok>.", file=sys.stderr)
+                    return 2
+                holder = {"config": config}
+                source = (stt_pipeline.iter_transcript_lines(transcript_lines)
+                          if transcript_lines is not None
+                          else transcript_source(args, holder, deadline))
+                transcript_thread = threading.Thread(
+                    target=run_transcript_mode, daemon=True,
+                    name="tiktok-transcript",
+                    kwargs=dict(client=client, config=config, source=source,
+                                heartbeat_sec=args.heartbeat_sec,
+                                config_holder=holder, cli_overrides=args))
+                transcript_thread.start()
+                log("TikTok live trọn luồng: nghe host + poll/gửi comment%s."
+                    % (" THẬT" if args.send_real else " (dry-run)"))
+            try:
+                stats = run_tiktok_mode(
+                    client, send_real=args.send_real, hook=hook,
+                    poll_sec=args.poll_sec, heartbeat_sec=args.heartbeat_sec,
+                    deadline=deadline, once=args.once, limit=args.poll_limit,
+                    sleep=sleep, ack_dry_run=not args.no_ack_dry_run)
+            finally:
+                if hasattr(hook, "close"):
+                    hook.close()
         else:
             holder = {"config": config}
             if transcript_lines is not None:
