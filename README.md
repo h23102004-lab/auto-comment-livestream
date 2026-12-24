@@ -7,6 +7,7 @@ comment cố định, gửi bằng token EAA từng Page (Facebook) / worker tr�
 ## Cấu trúc
 - `index.html` — giao diện web (Tổng quan / Chạy tool / Auto cmt fb / Auto cmt tiktok, workflow 5 bước)
 - `api/app.js` — backend Vercel: auth, kho, hàng đợi giãn 45–90s chống burst/trùng, dispatch EAA, worker endpoints
+- `api/db.js` — Postgres (Neon): schema tách bảng accounts/streams/pages/bank/queue/transcripts/logs/rules, transaction theo version từng row
 - `worker.py` — worker local: đẩy transcript, poll/ack job TikTok, heartbeat/config
 - `stt_pipeline.py` — thu audio (yt-dlp native downloader, giới hạn đoạn tải) + STT faster-whisper/PhoWhisper
 - `tests/` — backend.test.mjs, worker_test.py
@@ -14,7 +15,7 @@ comment cố định, gửi bằng token EAA từng Page (Facebook) / worker tr�
 
 ## Biến môi trường (Vercel)
 Xem `.env.example`: ADMIN_EMAIL, USER2_EMAIL, AUTH_SECRET, TOKEN_KEY,
-SETUP_CODE, WORKER_KEY, CRON_SECRET, BLOB_READ_WRITE_TOKEN, GEMINI_API_KEY
+SETUP_CODE, WORKER_KEY, CRON_SECRET, DATABASE_URL, BLOB_READ_WRITE_TOKEN, GEMINI_API_KEY
 (tuỳ chọn), GEMINI_MODEL (mặc định gemini-3.5-flash-lite).
 Thiếu AUTH_SECRET/TOKEN_KEY server trả 503; đặt mật khẩu lần đầu cần SETUP_CODE.
 
@@ -46,16 +47,16 @@ Thiếu AUTH_SECRET/TOKEN_KEY server trả 503; đặt mật khẩu lần đầu
   `ai-host`.
 
 ## Giới hạn đã biết
-- State 1 JSON trên Vercel Blob: mutex trong 1 instance + ghi có điều kiện theo
-  ETag (`ifMatch`) giữa các instance + claim lưu trước khi gửi. Xung đột ETag ở
-  action an toàn phát lại (cài đặt/kho/Page/worker transcript-poll-ack...) được
-  server tự load state mới và chạy lại tối đa 4 lần; worker cũng tự retry khi
-  nhận 409 có cờ `retryable`. Action dispatch trực tiếp không phát lại (tránh
-  phá giãn cách/nhân đôi) nên xung đột ở đó vẫn trả 409 retryable, nhịp
-  poll/heartbeat kế tiếp quét tiếp. Dừng khẩn cấp tự load/ghi lại ngoài mutex
-  và huỷ toàn bộ pending. Vẫn chưa triệt để như DB transaction: một comment đã
-  claim và đang gọi Graph trước thời điểm dừng không thu hồi được. Muốn dứt
-  điểm cần chuyển state sang database.
+- State chính nằm trên Postgres Neon, tách bảng accounts, streams, pages,
+  bank_comments, queue_items, transcripts, logs, rules, sessions/login attempts.
+  Mỗi lần ghi là một transaction `apply_state_diff`: update/delete bắt đúng
+  version của row, claim queue còn bắt trạng thái `pending`, nên hai writer sửa
+  hai row khác nhau không đè nhau và hai writer claim cùng comment chỉ một thắng.
+  Lần đầu có `DATABASE_URL`, server tự backup state Blob sang
+  `backups/state-auto-cmt-before-postgres-*.json` rồi migration một lần sang
+  Postgres; Blob gốc giữ nguyên để rollback bằng `STATE_STORE=blob` (lưu ý:
+  rollback sau khi đã ghi dữ liệu mới trên Postgres sẽ quay về snapshot Blob cũ).
+  Một comment đã claim và đang gọi Graph trước thời điểm dừng vẫn không thu hồi được.
 - Cron Vercel Hobby 1 lần/ngày chỉ còn vai trò quét dọn hằng ngày. Khi live,
   nhịp gửi do 3 nguồn kích hoạt: web mở (poll 5 giây), worker transcript mỗi
   chunk, và worker heartbeat mỗi 30 giây (backend quét dispatch FB ngay trong
@@ -89,7 +90,6 @@ Thiếu AUTH_SECRET/TOKEN_KEY server trả 503; đặt mật khẩu lần đầu
   tăng giới hạn/giờ tương ứng (mặc định 30/giờ là trần toàn live, không phải mỗi Page);
   giãn dưới ~15s cần mở web (poll 5s), worker heartbeat 30s một mình không đủ nhịp.
 - Cửa sổ chống trùng câu tự mở rộng theo số Page (tối đa 240 câu gần nhất).
-- State vẫn 1 JSON Blob: 80 Page + hàng đợi/kho lớn làm mỗi lần ghi nặng hơn và tăng
-  khả năng xung đột ETag khi web + worker + heartbeat ghi cùng lúc (đã có tự retry).
-  Nếu chạy 80 Page nhiều live song song hoặc cần >~2 comment/phút bền vững, nên
-  chuyển state sang database và tách hàng đợi theo live.
+- Postgres đã tách row theo Page/kho/queue/transcript/log nên 80 Page và nhiều
+  writer không còn ghi đè một JSON chung. Nếu chạy nhiều live song song, vẫn nên
+  tách phiên live thành bảng riêng để lịch sử/queue theo từng live rõ hơn.

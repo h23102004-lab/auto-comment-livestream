@@ -879,3 +879,45 @@ test('tiktok-live: poll kèm liveUrl từng job + ack needs_review terminal', as
   const poll2 = await call({ action: 'workerPoll', key: 'worker-secret', email: 'admin@test.vn', stream: 'tiktok' });
   assert.equal(poll2.json.items.length, 0, 'needs_review không phát lại cho worker');
 });
+
+test('postgres: flatten state tách bảng và giữ token/key mã hoá, kho, queue', async () => {
+  const { _dbTest } = await import('../api/db.js');
+  const fb = T.streamDef('facebook');
+  fb.pages = [mkPage({ id: 'p1', graphId: '111', token: 'enc:v1:token' })];
+  fb.bank = [{ id: 'b1', text: 'câu kho', enabled: true, used: false }];
+  fb.queue = [mkItem({ id: 'q1', pageId: 'p1' })];
+  fb.transcripts = [{ id: 't1', text: 'host nói', at: 1, source: 'auto-stt' }];
+  fb.logs = [{ id: 'l1', level: 'info', message: 'log', at: 1 }];
+  fb.geminiApiKey = 'enc:v1:key'; fb.geminiModel = 'gemini-3.5-flash-lite';
+  const state = { users: { 'admin@test.vn': { hash: 'scrypt$x$y' } },
+    data: { 'admin@test.vn': { fb, tiktok: T.streamDef('tiktok') } },
+    revokedSessions: {}, loginAttempts: {} };
+  const flat = _dbTest.flattenState(state);
+  const tables = [...flat.values()].map(x => x.table);
+  for (const table of ['accounts','streams','pages','bank_comments','queue_items','transcripts','logs','rules']) {
+    assert.ok(tables.includes(table), table);
+  }
+  assert.equal([...flat.values()].find(x => x.table === 'pages').row.token_encrypted, 'enc:v1:token');
+  assert.equal([...flat.values()].find(x => x.table === 'streams' && x.row.stream_key === 'fb')
+    .row.gemini_key_encrypted, 'enc:v1:key');
+  assert.deepEqual(_dbTest.stateCounts(state), {
+    accounts: 1, streams: 2, pages: 1, bank: 1, queue: 1, pending: 1,
+    transcripts: 1, logs: 1, rules: 16, geminiConfiguredStreams: 1,
+  });
+});
+test('postgres: saveDiff claim queue có điều kiện pending + version', async () => {
+  const { _dbTest } = await import('../api/db.js');
+  const fb = T.streamDef('facebook');
+  fb.pages = [mkPage({ id: 'p1', graphId: '111' })];
+  fb.queue = [mkItem({ id: 'q1', pageId: 'p1', status: 'pending' })];
+  const state = { users: {}, data: { 'admin@test.vn': { fb } }, revokedSessions: {}, loginAttempts: {} };
+  const baseline = new Map([..._dbTest.flattenState(state)].map(([k, v]) => [k, { ...v, version: 3 }]));
+  fb.queue[0].status = 'dispatching'; fb.queue[0].claimId = 'claim-1';
+  const queries = [];
+  const client = { query: async (sql, params) => { queries.push({ sql, params }); return { rowCount: 1, rows: [] }; } };
+  await _dbTest.saveDiff(client, baseline, _dbTest.flattenState(state));
+  const claim = queries.find(q => q.sql.startsWith('UPDATE queue_items'));
+  assert.ok(claim.sql.includes('version=$'));
+  assert.ok(claim.sql.includes("status='pending'"));
+  assert.ok(claim.params.includes(3));
+});

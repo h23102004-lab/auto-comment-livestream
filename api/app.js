@@ -1,4 +1,5 @@
 import crypto from 'crypto';
+import { databaseConfigured, loadPostgresState, savePostgresState } from './db.js';
 export const maxDuration = 60;
 const FILE = 'state-auto-cmt.json';
 const ACCOUNTS = {};
@@ -18,7 +19,7 @@ const MAX_BANK = 5000;
 const MAX_PENDING = 120;            // backlog tối đa: sinh nhanh hơn gửi thì dừng sinh, tránh comment cũ/lạc ngữ cảnh
 const BACKLOG_HORIZON_MS = 12 * 60e3; // không hẹn comment xa hơn 12 phút (host đã đổi chủ đề)              // tỉ lệ kho/host tính trên cửa sổ gần nhất, không cộng dồn vĩnh viễn
 
-/* ---------- store (Blob; test inject qua _test.setStore) ---------- */
+/* ---------- store (Postgres; Blob là nguồn migration/rollback, test inject qua _test.setStore) ---------- */
 let storeOverride = null, fetchOverride = null;
 const stateEtags = new WeakMap(); // state object -> ETag Blob lúc load (optimistic concurrency)
 const doFetch = (...a) => (fetchOverride || fetch)(...a);
@@ -29,8 +30,7 @@ const isStateConflict = e => e?.code === 'STATE_CONFLICT'
 // "..." — không bỏ prefix W/ thì mọi save production đều conflict 409
 // (phát hiện test live 23/12: workerConfig/Heartbeat 409 liên tục).
 const strongEtag = e => (e ? String(e).replace(/^W\//, '') : null);
-async function load() {
-  if (storeOverride) return storeOverride.load();
+async function loadBlobState() {
   const { get } = await import('@vercel/blob');
   try {
     const r = await get(FILE, { access: 'private', useCache: false });
@@ -45,8 +45,23 @@ async function load() {
     throw e;
   }
 }
+async function backupBlobState(state) {
+  const { put } = await import('@vercel/blob');
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+  await put(`backups/state-auto-cmt-before-postgres-${stamp}.json`, JSON.stringify(state), {
+    access: 'private', addRandomSuffix: false, contentType: 'application/json', cacheControlMaxAge: 0,
+  });
+}
+async function load() {
+  if (storeOverride) return storeOverride.load();
+  if (databaseConfigured()) {
+    return loadPostgresState({ loadBlobState, backupBlobState });
+  }
+  return loadBlobState();
+}
 async function save(s) {
   if (storeOverride) return storeOverride.save(s);
+  if (databaseConfigured()) return savePostgresState(s);
   const { put } = await import('@vercel/blob');
   const etag = stateEtags.get(s);
   try {
@@ -66,8 +81,9 @@ async function save(s) {
     throw e;
   }
 }
-// Mutex trong 1 instance + ghi Blob có điều kiện theo ETag giữa các instance.
-// Xung đột ETag: action an toàn phát lại (không dispatch Graph, hoặc có
+// Mutex trong 1 instance + transaction Postgres khóa theo version từng row
+// giữa các instance (Blob fallback vẫn ghi có điều kiện theo ETag).
+// Xung đột version/ETag: action an toàn phát lại (không dispatch Graph, hoặc có
 // idempotency như chunkId/claimId) được server tự load state mới và chạy lại
 // tối đa 4 lần thay vì trả 409 cho người dùng/worker. Action dispatch trực
 // tiếp (dispatchDue/dispatchOne/addTranscript/setRun/cron/login) không phát
