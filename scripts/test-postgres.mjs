@@ -34,6 +34,7 @@ try {
     users: { 'admin@test.vn': { hash: 'scrypt$test$test' } },
     data: { 'admin@test.vn': { fb: stream } },
     revokedSessions: {}, loginAttempts: {},
+    coordination: { leases: {}, transcripts: {}, revision: 0 },
   };
   let backedUp = false;
   const migrated = await loadPostgresState({
@@ -65,7 +66,19 @@ try {
   assert.equal(results.filter(r => r.status === 'rejected' && r.reason?.code === 'STATE_CONFLICT').length, 1);
   const reloaded = await loadPostgresState();
   assert.equal(reloaded.data['admin@test.vn'].fb.queue[0].status, 'dispatching');
-  console.log('Postgres integration: migration + hai writer khác row + claim trùng + reload đạt');
+
+  // Hai writer cùng chạm bản ghi coordination chung: đúng một thắng để
+  // lease Page cùng live không bị hai tài khoản claim đồng thời.
+  const coordA = await loadPostgresState();
+  const coordB = await loadPostgresState();
+  coordA.coordination.revision = 1;
+  coordA.coordination.leases['999|111'] = { liveId: '999', graphId: '111', ownerId: 'a', expiresAt: Date.now() + 60000 };
+  coordB.coordination.revision = 1;
+  coordB.coordination.leases['999|222'] = { liveId: '999', graphId: '222', ownerId: 'b', expiresAt: Date.now() + 60000 };
+  const coordResults = await Promise.allSettled([savePostgresState(coordA), savePostgresState(coordB)]);
+  assert.equal(coordResults.filter(r => r.status === 'fulfilled').length, 1);
+  assert.equal(coordResults.filter(r => r.status === 'rejected' && r.reason?.code === 'STATE_CONFLICT').length, 1);
+  console.log('Postgres integration: migration + hai writer khác row + claim trùng + coordination chung + reload đạt');
 } finally {
   await admin.query(`DROP TABLE IF EXISTS rules, logs, transcripts, queue_items,
     bank_comments, pages, streams, login_attempts, revoked_sessions, accounts, app_meta CASCADE`).catch(() => {});

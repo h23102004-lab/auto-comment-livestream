@@ -433,7 +433,8 @@ function updateLiveBits(){if(!DATA)return;const st=DATA[cur],isFb=cur==='fb';
  const ds=$('dashState');ds.textContent=st.runState==='running'?'ĐANG CHẠY':st.runState==='paused'?'TẠM DỪNG':'ĐÃ DỪNG';
  ds.className='pill '+(st.runState==='running'?'run':st.runState==='stopped'?'stop':'wait');
  $('dashWorker').textContent=st.runState==='running'?(st.liveUrl?'Đang nghe host (auto) · '+(st.liveTitle||'phiên live'):'Đang chạy nhưng chưa có link live — bổ sung ở Bước 1.1'):st.runState==='paused'?'Đang tạm dừng — bấm Chạy để nghe tiếp':'Chưa chạy — bấm Chạy toàn bộ để bắt đầu nghe host';
- $('dashMode').textContent='Chế độ: '+(st.mode==='eaa_live'?(isFb?'EAA (gửi thật bằng token từng Page)':'gửi thật qua worker trình duyệt TikTok'):'dry-run mô phỏng')+' · kho '+st.bank.length+' câu · tỉ lệ kho '+st.bankRatio+'% / host '+(100-st.bankRatio)+'% · giãn '+st.spacingMin+'–'+st.spacingMax+'s · giới hạn '+st.hourlyLimit+'/giờ';
+ $('dashMode').textContent='Chế độ: '+(st.mode==='eaa_live'?(isFb?'EAA (gửi thật bằng token từng Page)':'gửi thật qua worker trình duyệt TikTok'):'dry-run mô phỏng')+' · kho '+st.bank.length+' câu · tỉ lệ kho '+st.bankRatio+'% / host '+(100-st.bankRatio)+'% · giãn '+st.spacingMin+'–'+st.spacingMax+'s · giới hạn '+st.hourlyLimit+'/giờ'
+  +(st.coordination?' · Điều phối cùng live: '+st.coordination.activeParticipants+'/'+st.coordination.participants+' tài khoản đang chạy · giãn toàn cục '+st.coordination.globalSpacingSec+'s · trần toàn cục '+st.coordination.globalHourlyLimit+'/giờ (đã gửi '+st.coordination.sentHourGlobal+')'+(st.coordination.leases.length?' · Page đang giữ: '+st.coordination.leases.map(x=>x.pageName+' → '+x.ownerLabel+(x.mine?' (mình)':'')).join(', '):' · chưa giữ Page đích'):'');
  const tr=st.transcripts[0];
  $('dashTr').textContent=tr?new Date(tr.at).toLocaleTimeString('vi-VN')+' · '+tr.source+' · “'+tr.text+'”':'Chưa có transcript — worker auto sẽ tự đẩy vào đây khi chạy.';
  const nx=nextPending(st);
@@ -750,7 +751,7 @@ function renderConsole(st,isFb){
  <td>${p.hasToken?'••••'+esc(p.tokenLast4):'<span class="st wait">Chưa gắn token</span>'}</td>
  <td>${esc(p.graphId||'—')}</td>
  <td>${p.personaKnowledge==='medium'?'hiểu biết trung':'hiểu biết thấp'} · ${p.personaSpelling==='correct'?'đúng dấu':'sai/thiếu dấu'}</td>
- <td>${esc(p.verificationStatus||'—')}</td><td class="num">${p.sentCount||0}</td>
+ <td>${esc(p.verificationStatus||'—')}${(()=>{const lease=(st.coordination?.leases||[]).find(x=>String(x.graphId)===String(p.graphId||''));return lease?'<br><span class="st '+(lease.mine?'ok':'wait')+'">'+esc(lease.ownerLabel)+(lease.mine?' (mình)':'')+' đang giữ</span>':''})()}</td><td class="num">${p.sentCount||0}</td>
  <td class="act">${pageActButtons(p,isFb)}</td></tr>`).join('');
  const qPend=st.queue.filter(q=>q.status==='pending'),qSent=st.queue.filter(q=>q.status==='sent');
  const tabRows=consoleTab==='queue'
@@ -786,7 +787,7 @@ function renderConsole(st,isFb){
   ${consoleTab==='queue'
     ? tbl([['Page'],['Nguồn'],['Trạng thái'],['Hẹn gửi','num'],['Comment'],['ID']],tabRows,'Hàng đợi trống.')
     : tbl([['Giờ','num'],['Mức'],['Nội dung']],tabRows,'Chưa có log.')}
-  <div class="statusbar"><span>Trạng thái: <b>${esc(st.runState)}</b></span><span>Chế độ: <b>${esc(st.mode)}</b></span><span>Chờ gửi: <b>${qPend.length}</b></span><span>Đã gửi: <b>${qSent.length}</b></span><span>Giới hạn: <b>${st.hourlyLimit}/giờ</b></span><span>Giãn: <b>${st.spacingMin}–${st.spacingMax}s</b></span></div>
+  <div class="statusbar"><span>Trạng thái: <b>${esc(st.runState)}</b></span><span>Chế độ: <b>${esc(st.mode)}</b></span><span>Chờ gửi: <b>${qPend.length}</b></span><span>Đã gửi: <b>${qSent.length}</b></span><span>Giới hạn: <b>${st.hourlyLimit}/giờ</b></span><span>Giãn: <b>${st.spacingMin}–${st.spacingMax}s</b></span>${st.coordination?`<span>Điều phối live: <b>${st.coordination.activeParticipants}/${st.coordination.participants} tài khoản</b></span><span>Giãn toàn cục: <b>${st.coordination.globalSpacingSec}s</b></span><span>Trần toàn cục: <b>${st.coordination.sentHourGlobal}/${st.coordination.globalHourlyLimit}/giờ</b></span><span>Page đang giữ: <b>${st.coordination.leases.length?st.coordination.leases.map(x=>esc(x.pageName)+' → '+esc(x.ownerLabel)+(x.mine?' (mình)':'')).join(', '):'chưa có'}</b></span>`:''}</div>
  </div>`;
 }
 function toggleSel(id,on){on?selPages.add(selKey(id)):selPages.delete(selKey(id));

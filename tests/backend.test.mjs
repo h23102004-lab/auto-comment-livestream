@@ -1,5 +1,6 @@
 // Chạy: node --test tests/backend.test.mjs  (từ thư mục auto-cmt-web)
 process.env.ADMIN_EMAIL = 'admin@test.vn';
+process.env.USER2_EMAIL = 'user2@test.vn';
 process.env.AUTH_SECRET = 'test-auth-secret';
 process.env.TOKEN_ENC_KEY = 'test-token-key';
 process.env.WORKER_KEY = 'worker-secret';
@@ -902,7 +903,7 @@ test('postgres: flatten state tách bảng và giữ token/key mã hoá, kho, qu
     .row.gemini_key_encrypted, 'enc:v1:key');
   assert.deepEqual(_dbTest.stateCounts(state), {
     accounts: 1, streams: 2, pages: 1, bank: 1, queue: 1, pending: 1,
-    transcripts: 1, logs: 1, rules: 16, geminiConfiguredStreams: 1,
+    transcripts: 1, logs: 1, rules: 16, geminiConfiguredStreams: 1, coordinationLeases: 0,
   });
 });
 test('postgres: saveDiff claim queue có điều kiện pending + version', async () => {
@@ -920,4 +921,160 @@ test('postgres: saveDiff claim queue có điều kiện pending + version', asyn
   assert.ok(claim.sql.includes('version=$'));
   assert.ok(claim.sql.includes("status='pending'"));
   assert.ok(claim.params.includes(3));
+});
+
+
+/* ----- điều phối 2 tài khoản cùng live, pool Page giống nhau ----- */
+function coordFixture(overA = {}, overB = {}) {
+  const bank = () => [
+    { id: 'b1', text: 'câu kho một cho live này.', enabled: true, used: false },
+    { id: 'b2', text: 'câu kho hai khác hẳn câu một.', enabled: true, used: false },
+    { id: 'b3', text: 'câu kho ba hỏi thêm thông tin.', enabled: true, used: false },
+    { id: 'b4', text: 'câu kho bốn xin tư vấn kỹ hơn.', enabled: true, used: false },
+  ];
+  const pages = prefix => [
+    mkPage({ id: prefix + 'p1', name: 'Page Một', graphId: '111111' }),
+    mkPage({ id: prefix + 'p2', name: 'Page Hai', graphId: '222222' }),
+  ];
+  const fbA = mkStream({ runState: 'running', mode: 'dry_run', liveObjectId: '999999',
+    bankRatio: 100, bank: bank(), pages: pages('a'), spacingMin: 45, spacingMax: 45, hourlyLimit: 30, ...overA });
+  const fbB = mkStream({ runState: 'running', mode: 'dry_run', liveObjectId: '999999',
+    bankRatio: 100, bank: bank(), pages: pages('b'), spacingMin: 45, spacingMax: 45, hourlyLimit: 30, ...overB });
+  const state = { users: {}, revokedSessions: {}, loginAttempts: {},
+    coordination: { leases: {}, transcripts: {}, revision: 0 },
+    data: {
+      'admin@test.vn': { fb: fbA, tiktok: T.streamDef('tiktok') },
+      'user2@test.vn': { fb: fbB, tiktok: T.streamDef('tiktok') },
+    } };
+  return { state, fbA, fbB,
+    ctxA: { coordination: { state, email: 'admin@test.vn' } },
+    ctxB: { coordination: { state, email: 'user2@test.vn' } } };
+}
+test('coordination: 2 tài khoản cùng live + pool giống nhau nhận Page đích khác nhau, không trùng nội dung/rate', async () => {
+  const { state, fbA, fbB, ctxA, ctxB } = coordFixture();
+  const transcript = 'host đang nói ưu đãi hôm nay và cách dùng sản phẩm này';
+  const madeA = await T.genQueue(fbA, transcript, 'auto-stt', { count: 1, ...ctxA });
+  const madeB = await T.genQueue(fbB, transcript, 'auto-stt', { count: 1, ...ctxB });
+  assert.equal(madeA.length, 1); assert.equal(madeB.length, 1);
+  assert.notEqual(madeA[0].coordination.graphId, madeB[0].coordination.graphId);
+  assert.notEqual(T.textKey(madeA[0].text), T.textKey(madeB[0].text));
+  assert.ok(madeB[0].scheduledAt - madeA[0].scheduledAt >= 45000, 'rate toàn cục không nhân đôi');
+  const status = T.coordinationStatus(T.coordinationContext(fbB, ctxB));
+  assert.equal(status.participants, 2);
+  assert.equal(status.leases.length, 2);
+  assert.equal(status.globalSpacingSec, 45);
+  assert.equal(status.globalHourlyLimit, 30);
+  assert.doesNotMatch(JSON.stringify(status), /admin@test|user2@test|EAAtoken/);
+  // Cùng worker/transcript lặp lại cho chính tài khoản A: không sinh thêm.
+  assert.equal((await T.genQueue(fbA, transcript, 'auto-stt', { count: 1, ...ctxA })).length, 0);
+  assert.equal(fbA.queue.length, 1);
+  assert.ok(state.coordination.revision >= 2, 'coordination là bản ghi chung để transaction chống race');
+});
+test('coordination: claim cùng Page bị gán lại Page khác; hết Page thì hoãn, lease hết hạn/dừng thì nhả', async () => {
+  const { state, fbA, fbB, ctxA, ctxB } = coordFixture();
+  const contextA = T.coordinationContext(fbA, ctxA);
+  assert.equal(T.reserveCoordinationPage(contextA, fbA.pages[0]), true);
+  const item = mkItem({ id: 'qb1', pageId: 'bp1', pageName: 'Page Một', text: 'câu của tài khoản hai.' });
+  fbB.queue = [item];
+  const sent = await T.dispatch(fbB, item, { save: async () => {}, ...ctxB });
+  assert.equal(sent.ok, true);
+  assert.equal(item.pageId, 'bp2', 'không claim Graph Page 111111 đang do tài khoản kia giữ');
+  assert.equal(item.coordination.graphId, '222222');
+
+  const only = coordFixture({}, { pages: [mkPage({ id: 'bp1', name: 'Page Một', graphId: '111111' })] });
+  T.reserveCoordinationPage(T.coordinationContext(only.fbA, only.ctxA), only.fbA.pages[0]);
+  const blocked = mkItem({ id: 'qb2', pageId: 'bp1', pageName: 'Page Một', text: 'câu bị hoãn vì trùng Page.' });
+  only.fbB.queue = [blocked];
+  const postponed = await T.dispatch(only.fbB, blocked, { save: async () => {}, ...only.ctxB });
+  assert.equal(postponed.postponed, true); assert.equal(postponed.coordination, true);
+  assert.equal(blocked.status, 'pending');
+  // Dừng tài khoản A nhả lease ngay; lease quá hạn cũng tự bị prune.
+  assert.equal(T.releaseCoordinationForAccount(only.state, 'admin@test.vn', '999999'), 1);
+  assert.equal(T.coordinationStatus(T.coordinationContext(only.fbB, only.ctxB)).leases.length, 0);
+  T.reserveCoordinationPage(T.coordinationContext(only.fbA, only.ctxA), only.fbA.pages[0],
+    { expiresAt: Date.now() - 1000 });
+  assert.equal(T.pruneCoordination(only.state), true);
+  assert.equal(Object.keys(only.state.coordination.leases).length, 0);
+  assert.ok(state.coordination);
+});
+test('coordination: dispatch chống trùng nội dung, giãn toàn cục và trần giờ toàn cục', async () => {
+  const dup = coordFixture();
+  dup.fbA.queue = [mkItem({ id: 'qa-dup', pageId: 'ap1', text: 'câu trùng giữa hai tài khoản.', status: 'sent',
+    sentAt: Date.now() - 10 * 60e3, sentMode: 'eaa_live', createdAt: Date.now() - 11 * 60e3 })];
+  const dupItem = mkItem({ id: 'qb-dup', pageId: 'bp2', pageName: 'Page Hai', text: 'cau trung giua hai tai khoan' });
+  dup.fbB.queue = [dupItem];
+  const dupResult = await T.dispatch(dup.fbB, dupItem, { save: async () => {}, ...dup.ctxB });
+  assert.equal(dupResult.cancelled, true); assert.match(dupItem.error, /Trùng nội dung/);
+
+  const rate = coordFixture();
+  rate.fbA.queue = [mkItem({ id: 'qa-rate', pageId: 'ap1', text: 'câu vừa gửi của tài khoản một.', status: 'sent',
+    sentAt: Date.now() - 1000, sentMode: 'eaa_live' })];
+  const rateItem = mkItem({ id: 'qb-rate', pageId: 'bp2', pageName: 'Page Hai', text: 'câu khác của tài khoản hai.' });
+  rate.fbB.queue = [rateItem];
+  const rateResult = await T.dispatch(rate.fbB, rateItem, { save: async () => {}, ...rate.ctxB });
+  assert.equal(rateResult.postponed, true); assert.match(rateItem.error, /giãn cách toàn cục 45s/);
+  assert.ok(rateItem.retryAt > Date.now() + 40000);
+
+  const hourly = coordFixture({ hourlyLimit: 1 }, { hourlyLimit: 1 });
+  hourly.fbA.queue = [mkItem({ id: 'qa-hour', pageId: 'ap1', text: 'câu đã gửi trong giờ này.', status: 'sent',
+    sentAt: Date.now() - 10 * 60e3, sentMode: 'eaa_live' })];
+  const hourItem = mkItem({ id: 'qb-hour', pageId: 'bp2', pageName: 'Page Hai', text: 'câu chờ trần giờ toàn cục.' });
+  hourly.fbB.queue = [hourItem];
+  const hourResult = await T.dispatch(hourly.fbB, hourItem, { save: async () => {}, ...hourly.ctxB });
+  assert.equal(hourResult.postponed, true); assert.match(hourItem.error, /giới hạn toàn cục 1\/giờ/);
+});
+test('coordination handler: hai worker cùng transcript/live sinh hai queue khác Page, dừng một bên không kẹt bên kia', async () => {
+  const { state, fbA, fbB } = coordFixture({ spacingMin: 5, spacingMax: 5 }, { spacingMin: 5, spacingMax: 5 });
+  const store = freshStore(state);
+  const transcript = 'host đang giới thiệu ưu đãi và hướng dẫn cách dùng hôm nay';
+  const a = await call({ action: 'workerTranscript', key: 'worker-secret', email: 'admin@test.vn',
+    stream: 'fb', chunkId: 'chunk-a', text: transcript });
+  const b = await call({ action: 'workerTranscript', key: 'worker-secret', email: 'user2@test.vn',
+    stream: 'fb', chunkId: 'chunk-b', text: transcript });
+  assert.equal(a.code, 200, JSON.stringify(a.json)); assert.equal(b.code, 200, JSON.stringify(b.json));
+  assert.equal(a.json.made.length, 1); assert.equal(b.json.made.length, 1);
+  const qa = store.state.data['admin@test.vn'].fb.queue[0];
+  const qb = store.state.data['user2@test.vn'].fb.queue[0];
+  assert.notEqual(qa.coordination.graphId, qb.coordination.graphId);
+  assert.notEqual(T.textKey(qa.text), T.textKey(qb.text));
+  assert.equal(b.json.config.coordination.leases.length, 2);
+  assert.doesNotMatch(JSON.stringify(b.json.config.coordination), /admin@test|user2@test/);
+  // Worker A gửi lại cùng transcript (chunkId khác) không sinh trùng vô hạn.
+  const again = await call({ action: 'workerTranscript', key: 'worker-secret', email: 'admin@test.vn',
+    stream: 'fb', chunkId: 'chunk-a-retry', text: transcript });
+  assert.equal(again.json.made.length, 0);
+  assert.equal(store.state.data['admin@test.vn'].fb.queue.length, 1);
+  assert.ok(fbA && fbB);
+});
+test('postgres coordination: app_meta là bản ghi chung, blob_migration không bị saveDiff xoá', async () => {
+  const { _dbTest } = await import('../api/db.js');
+  const { state } = coordFixture();
+  state.coordination.leases['999999|111111'] = { liveId: '999999', graphId: '111111', pageName: 'Page Một',
+    ownerId: 'owner-a', ownerLabel: 'Tài khoản A', expiresAt: Date.now() + 60000 };
+  const flat = _dbTest.flattenState(state);
+  const meta = [...flat.values()].find(x => x.table === 'app_meta');
+  assert.equal(meta.row.key, 'coordination');
+  assert.equal(meta.row.value.leases['999999|111111'].graphId, '111111');
+  assert.equal(_dbTest.stateCounts(state).coordinationLeases, 1);
+  const rows = { app_meta: [
+      { key: 'blob_migration', value: { migratedAt: 'x' }, version: 7 },
+      { key: 'coordination', value: state.coordination, version: 3 },
+    ], accounts: [], streams: [], pages: [], bank_comments: [], queue_items: [],
+    transcripts: [], logs: [], rules: [], revoked_sessions: [], login_attempts: [] };
+  const loaded = _dbTest.rowsToState(rows);
+  assert.equal(loaded.state.coordination.leases['999999|111111'].graphId, '111111');
+  assert.equal([...loaded.versions.values()].filter(x => x.table === 'app_meta').length, 1,
+    'chỉ coordination vào baseline; blob_migration giữ nguyên ngoài diff');
+});
+
+test('coordination: transcript dài sinh 2 vẫn bám một Page đích/tài khoản, tài khoản kia còn Page riêng', async () => {
+  const { fbA, fbB, ctxA, ctxB } = coordFixture();
+  const transcript = 'host nói ưu đãi hôm nay giảm giá, cách dùng mỗi ngày và ship về tỉnh mất mấy ngày vậy chị';
+  const madeA = await T.genQueue(fbA, transcript, 'auto-stt', { count: 2, ...ctxA });
+  const madeB = await T.genQueue(fbB, transcript, 'auto-stt', { count: 2, ...ctxB });
+  assert.equal(madeA.length, 2); assert.equal(madeB.length, 2);
+  assert.equal(new Set(madeA.map(x => x.coordination.graphId)).size, 1);
+  assert.equal(new Set(madeB.map(x => x.coordination.graphId)).size, 1);
+  assert.notEqual(madeA[0].coordination.graphId, madeB[0].coordination.graphId);
+  assert.equal(new Set([...madeA, ...madeB].map(x => T.textKey(x.text))).size, 4);
 });

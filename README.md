@@ -93,3 +93,27 @@ Thiếu AUTH_SECRET/TOKEN_KEY server trả 503; đặt mật khẩu lần đầu
 - Postgres đã tách row theo Page/kho/queue/transcript/log nên 80 Page và nhiều
   writer không còn ghi đè một JSON chung. Nếu chạy nhiều live song song, vẫn nên
   tách phiên live thành bảng riêng để lịch sử/queue theo từng live rõ hơn.
+
+## Hai tài khoản cùng một live Facebook
+- Khi hai tài khoản tool cùng chạy một `liveObjectId` và nạp pool Page giống
+  nhau, backend điều phối theo Graph Page ID: mỗi tài khoản giữ lease một Page
+  đích khác nhau trên live đó (lease 10 phút, worker heartbeat gia hạn khi còn
+  pending; dừng/tạm dừng/đổi live/token chết/rate-limit thì nhả, hết hạn tự nhả).
+  Transcript dài sinh 2 comment vẫn bám Page đích của tài khoản đó để không
+  chiếm hết pool. Claim vào Page đang do tài khoản kia giữ sẽ gán lại Page khác,
+  hết Page thì hoãn thay vì gửi trùng.
+- Nội dung chống trùng giữa các tài khoản cùng live theo text đã bỏ dấu/câu
+  trong cửa sổ 30 phút. Cùng transcript từ hai worker được phép sinh cho mỗi
+  tài khoản một lần, nhưng chính tài khoản đó lặp lại trong 90 giây thì SKIP.
+- Rate toàn cục theo live không nhân đôi: giãn cách toàn cục là `spacingMin`
+  lớn nhất của các tài khoản đang chạy cùng live; trần giờ toàn cục là
+  `hourlyLimit` lớn nhất của nhóm, đồng thời vẫn giữ giới hạn riêng từng tài
+  khoản. Màn Chạy tool và `workerConfig` hiện số tài khoản cùng live, giãn/trần
+  toàn cục và Page nào đang do Tài khoản A/B giữ (không hiện email/token/key).
+- Bản ghi điều phối nằm ở `app_meta.key='coordination'` trên Postgres (top-level
+  `coordination` khi rollback Blob). Mỗi lần sinh/claim đều cập nhật bản ghi
+  chung trong cùng transaction version-checked, nên hai instance đồng thời chỉ
+  một ghi thắng; lượt thua nhận conflict và worker/action replay-safe chạy lại
+  trên state mới. Giới hạn còn lại: nếu một tài khoản đã chiếm mọi Page trước
+  khi tài khoản kia bắt đầu, tài khoản mới phải chờ lease hết hạn/Page được
+  nhả; comment đã claim và đang gọi Graph không thu hồi được.

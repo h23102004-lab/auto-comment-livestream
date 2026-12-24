@@ -260,6 +260,9 @@ export function flattenState(state) {
   for (const [jti, expiresAt] of Object.entries(state?.revokedSessions || {})) {
     add('revoked_sessions', jti, { jti, expires_at: Number(expiresAt || 0) });
   }
+  if (state?.coordination && typeof state.coordination === 'object') {
+    add('app_meta', 'coordination', { key: 'coordination', value: state.coordination });
+  }
   for (const [key, value] of Object.entries(state?.loginAttempts || {})) {
     add('login_attempts', key, {
       attempt_key: key, count: Number(value?.count || 0),
@@ -272,7 +275,8 @@ export function flattenState(state) {
 
 export function stateCounts(state) {
   const counts = { accounts: 0, streams: 0, pages: 0, bank: 0, queue: 0, pending: 0,
-    transcripts: 0, logs: 0, rules: 0, geminiConfiguredStreams: 0 };
+    transcripts: 0, logs: 0, rules: 0, geminiConfiguredStreams: 0, coordinationLeases: 0 };
+  counts.coordinationLeases = Object.keys(state?.coordination?.leases || {}).length;
   counts.accounts = new Set([...Object.keys(state?.users || {}), ...Object.keys(state?.data || {})]).size;
   for (const workspace of Object.values(state?.data || {})) {
     for (const stream of Object.values(workspace || {})) {
@@ -292,6 +296,7 @@ export function stateCounts(state) {
 }
 
 const TABLE_COLUMNS = {
+  app_meta: ['key','value'],
   accounts: ['email','role','password_hash','sessions_revoked_before','payload'],
   revoked_sessions: ['jti','expires_at'],
   login_attempts: ['attempt_key','count','window_start','locked_until','payload'],
@@ -304,11 +309,12 @@ const TABLE_COLUMNS = {
   rules: ['account_email','stream_key','id','ordinal','payload'],
 };
 const TABLE_PK = {
+  app_meta: ['key'],
   accounts: ['email'], revoked_sessions: ['jti'], login_attempts: ['attempt_key'],
   streams: ['account_email','stream_key'], pages: ['id'], bank_comments: ['id'],
   queue_items: ['id'], transcripts: ['id'], logs: ['id'], rules: ['account_email','stream_key','id'],
 };
-const INSERT_ORDER = ['accounts','streams','pages','bank_comments','queue_items','transcripts','logs','rules','revoked_sessions','login_attempts'];
+const INSERT_ORDER = ['app_meta','accounts','streams','pages','bank_comments','queue_items','transcripts','logs','rules','revoked_sessions','login_attempts'];
 const DELETE_ORDER = [...INSERT_ORDER].reverse();
 
 function conflictError(message = 'Database row đã thay đổi bởi tiến trình khác') {
@@ -344,7 +350,7 @@ async function updateEntity(client, entity, baseline) {
   });
   const sets = setColumns.map((column, i) => `${column}=$${i + 1}`);
   sets.push('version=version+1');
-  if (['accounts','streams','pages','bank_comments','queue_items'].includes(entity.table)) {
+  if (['app_meta','accounts','streams','pages','bank_comments','queue_items'].includes(entity.table)) {
     sets.push('updated_at=now()');
   }
   const where = pk.map((column, i) => `${column}=$${values.length + i + 1}`);
@@ -422,7 +428,7 @@ export function buildDiffOperations(baseline, current) {
           op: 'update', table, row: entity.row,
           setColumns: TABLE_COLUMNS[table].filter(column => !TABLE_PK[table].includes(column)),
           pkColumns: TABLE_PK[table], version: before.version,
-          touch: ['accounts','streams','pages','bank_comments','queue_items'].includes(table),
+          touch: ['app_meta','accounts','streams','pages','bank_comments','queue_items'].includes(table),
           claim: table === 'queue_items' && before.row.status === 'pending'
             && entity.row.status === 'dispatching',
         });
@@ -436,11 +442,17 @@ export function buildDiffOperations(baseline, current) {
 }
 
 function rowsToState(rows) {
-  const state = { users: {}, data: {}, revokedSessions: {}, loginAttempts: {} };
+  const state = { users: {}, data: {}, revokedSessions: {}, loginAttempts: {}, coordination: { leases: {}, transcripts: {}, revision: 0 } };
   const versions = new Map();
   const remember = (table, id, row, version) => {
     versions.set(entityKey(table, id), { table, id: String(id), row: clone(row), version: Number(version) });
   };
+  for (const row of rows.app_meta || []) {
+    if (row.key === 'coordination' && row.value && typeof row.value === 'object') {
+      state.coordination = clone(row.value);
+      remember('app_meta', row.key, { key: row.key, value: row.value || {} }, row.version);
+    } // app_meta khác (blob_migration) không đưa vào baseline để saveDiff không xoá
+  }
   for (const row of rows.accounts) {
     const user = clone(row.payload || {});
     if (row.password_hash) user.hash = row.password_hash;

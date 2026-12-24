@@ -17,7 +17,10 @@ const GRAPH_TIMEOUT_MS = 10000;
 const MAX_PAGES = 200;              // quy mô dự kiến ~80 Page, chừa trần an toàn
 const MAX_BANK = 5000;
 const MAX_PENDING = 120;            // backlog tối đa: sinh nhanh hơn gửi thì dừng sinh, tránh comment cũ/lạc ngữ cảnh
-const BACKLOG_HORIZON_MS = 12 * 60e3; // không hẹn comment xa hơn 12 phút (host đã đổi chủ đề)              // tỉ lệ kho/host tính trên cửa sổ gần nhất, không cộng dồn vĩnh viễn
+const BACKLOG_HORIZON_MS = 12 * 60e3;
+const COORD_PAGE_LEASE_MS = 10 * 60e3; // giữ Page đích cho 1 tài khoản trên 1 live; hết hạn tự nhả
+const COORD_TRANSCRIPT_WINDOW_MS = 90e3; // cùng transcript/worker lặp trong cửa sổ này chỉ sinh 1 lần/tài khoản
+const COORD_CONTENT_WINDOW_MS = 30 * 60e3; // chống trùng nội dung giữa các tài khoản cùng live // không hẹn comment xa hơn 12 phút (host đã đổi chủ đề)              // tỉ lệ kho/host tính trên cửa sổ gần nhất, không cộng dồn vĩnh viễn
 
 /* ---------- store (Postgres; Blob là nguồn migration/rollback, test inject qua _test.setStore) ---------- */
 let storeOverride = null, fetchOverride = null;
@@ -275,7 +278,9 @@ function ws(s, email) {
 // Migrate token plaintext + prune revoked/attempts cho mọi tài khoản; trả true nếu có thay đổi cần lưu
 function normalizeState(s) {
   s.users ||= {}; s.data ||= {}; s.revokedSessions ||= {}; s.loginAttempts ||= {};
-  let changed = false;
+  if (!s.coordination || typeof s.coordination !== 'object') { s.coordination = { leases: {}, transcripts: {}, revision: 0 }; }
+  s.coordination.leases ||= {}; s.coordination.transcripts ||= {}; s.coordination.revision ||= 0;
+  let changed = pruneCoordination(s);
   for (const email of Object.keys(s.data)) {
     for (const key of ['fb', 'tiktok']) {
       const stream = s.data[email]?.[key];
@@ -320,10 +325,12 @@ function geminiKeyInfo(st) {
     model: validGeminiModel(st?.geminiModel),
   };
 }
-function pubStream(st) {
+function pubStream(st, coordOpts = null) {
   const ai = geminiKeyInfo(st);
+  const ctx = coordOpts ? coordinationContext(st, coordOpts) : null;
   return {
     ...st,
+    coordination: ctx ? coordinationStatus(ctx) : null,
     // Không bao giờ trả Gemini key rõ/mã hoá ra UI/API.
     geminiApiKey: undefined,
     geminiConfigured: ai.configured,
@@ -337,6 +344,183 @@ function pubStream(st) {
 function log(st, level, message) {
   st.logs.unshift({ id: id(), at: now(), level, message: String(message).slice(0, 500) });
   st.logs = st.logs.slice(0, 200);
+}
+
+/* ---------- điều phối nhiều tài khoản cùng live Facebook ----------
+   Hai tài khoản có pool Page giống nhau vẫn tách queue/settings, nhưng khi
+   cùng liveObjectId thì dùng chung một bản ghi coordination (app_meta trên
+   Postgres / top-level JSON trên Blob). Mọi lần sinh/claim đều chạm bản ghi
+   này nên hai instance ghi đồng thời chỉ một thắng transaction; lượt thua
+   nhận STATE_CONFLICT và worker/action replay-safe tự chạy lại trên state
+   mới, thấy lease/nội dung/rate của tài khoản kia thay vì gửi trùng. */
+function ensureCoordination(s) {
+  if (!s.coordination || typeof s.coordination !== 'object') s.coordination = { leases: {}, transcripts: {}, revision: 0 };
+  s.coordination.leases ||= {}; s.coordination.transcripts ||= {}; s.coordination.revision ||= 0;
+  return s.coordination;
+}
+function pruneCoordination(s, at = now()) {
+  const c = ensureCoordination(s);
+  let changed = false;
+  for (const [key, lease] of Object.entries(c.leases)) {
+    if (!lease || !(lease.expiresAt > at)) { delete c.leases[key]; changed = true; }
+  }
+  for (const [key, entry] of Object.entries(c.transcripts)) {
+    if (!entry?.owners) { delete c.transcripts[key]; changed = true; continue; }
+    for (const [owner, expiresAt] of Object.entries(entry.owners)) {
+      if (!(expiresAt > at)) { delete entry.owners[owner]; changed = true; }
+    }
+    if (!Object.keys(entry.owners).length) { delete c.transcripts[key]; changed = true; }
+  }
+  const leaseKeys = Object.keys(c.leases);
+  if (leaseKeys.length > 500) {
+    leaseKeys.sort((a, b) => (c.leases[a].expiresAt || 0) - (c.leases[b].expiresAt || 0))
+      .slice(0, leaseKeys.length - 500).forEach(k => delete c.leases[k]);
+    changed = true;
+  }
+  const trKeys = Object.keys(c.transcripts);
+  if (trKeys.length > 300) {
+    trKeys.sort((a, b) => (c.transcripts[a].updatedAt || 0) - (c.transcripts[b].updatedAt || 0))
+      .slice(0, trKeys.length - 300).forEach(k => delete c.transcripts[k]);
+    changed = true;
+  }
+  return changed;
+}
+const coordOwnerId = email => crypto.createHash('sha256')
+  .update(String(email || '').toLowerCase() + '|' + authSecret()).digest('hex').slice(0, 16);
+function coordOwnerLabel(email) {
+  const emails = Object.keys(ACCOUNTS).sort();
+  const idx = emails.indexOf(String(email || '').toLowerCase());
+  return idx >= 0 ? `Tài khoản ${String.fromCharCode(65 + idx)}` : 'Tài khoản khác';
+}
+function coordinationContext(st, opts = {}) {
+  const state = opts.coordination?.state || opts.state;
+  const email = String(opts.coordination?.email || opts.email || '').toLowerCase();
+  if (!state || !email || st?.platform !== 'facebook' || !/^\d{5,}$/.test(String(st.liveObjectId || ''))) return null;
+  ensureCoordination(state); pruneCoordination(state);
+  return { state, email, ownerId: coordOwnerId(email), ownerLabel: coordOwnerLabel(email),
+    liveId: String(st.liveObjectId), stream: st };
+}
+const coordOpts = (s, email) => ({ coordination: { state: s, email } });
+function coordinationParticipants(ctx) {
+  const out = [];
+  for (const [email, workspace] of Object.entries(ctx.state.data || {})) {
+    const stream = workspace?.fb;
+    if (stream?.platform === 'facebook' && String(stream.liveObjectId || '') === ctx.liveId)
+      out.push({ email, ownerId: coordOwnerId(email), ownerLabel: coordOwnerLabel(email), stream });
+  }
+  if (!out.some(x => x.email === ctx.email)) out.push({ email: ctx.email, ownerId: ctx.ownerId, ownerLabel: ctx.ownerLabel, stream: ctx.stream });
+  return out;
+}
+function coordinationLimits(ctx) {
+  const participants = coordinationParticipants(ctx);
+  const active = participants.filter(x => x.email === ctx.email || x.stream.runState === 'running');
+  const pool = active.length ? active : participants;
+  return {
+    participants,
+    spacingSec: Math.max(5, ...pool.map(x => Number(x.stream.spacingMin) || 45)),
+    hourlyLimit: Math.max(1, ...pool.map(x => Number(x.stream.hourlyLimit) || 30)),
+  };
+}
+const pageCoordKey = page => String(page?.graphId || '').trim()
+  || (page?.name ? 'name:' + textKey(page.name) : '');
+const leaseKey = (liveId, graphKey) => `${liveId}|${graphKey}`;
+function activeLease(ctx, graphKey, at = now()) {
+  if (!graphKey) return null;
+  const lease = ensureCoordination(ctx.state).leases[leaseKey(ctx.liveId, graphKey)];
+  return lease && lease.expiresAt > at ? lease : null;
+}
+function touchCoordination(ctx) {
+  const c = ensureCoordination(ctx.state);
+  c.revision = (c.revision || 0) + 1;
+  c.updatedAt = now();
+}
+function reserveCoordinationPage(ctx, page, { itemId = '', expiresAt = now() + COORD_PAGE_LEASE_MS } = {}) {
+  const graphKey = pageCoordKey(page);
+  if (!graphKey) return false;
+  const existing = activeLease(ctx, graphKey);
+  if (existing && existing.ownerId !== ctx.ownerId) return false;
+  ensureCoordination(ctx.state).leases[leaseKey(ctx.liveId, graphKey)] = {
+    liveId: ctx.liveId, graphId: String(page.graphId || ''), pageKey: graphKey,
+    pageName: page.name || '', ownerId: ctx.ownerId, ownerLabel: ctx.ownerLabel,
+    queueItemId: itemId || existing?.queueItemId || '', updatedAt: now(), expiresAt,
+  };
+  touchCoordination(ctx);
+  return true;
+}
+function releaseCoordinationLease(ctx, pageOrKey) {
+  const graphKey = typeof pageOrKey === 'string' ? pageOrKey : pageCoordKey(pageOrKey);
+  const key = leaseKey(ctx.liveId, graphKey);
+  const lease = ensureCoordination(ctx.state).leases[key];
+  if (lease?.ownerId === ctx.ownerId) { delete ensureCoordination(ctx.state).leases[key]; touchCoordination(ctx); return true; }
+  return false;
+}
+function releaseCoordinationForAccount(state, email, liveId = '') {
+  if (!state || !email) return 0;
+  const ownerId = coordOwnerId(email);
+  const c = ensureCoordination(state);
+  let released = 0;
+  for (const [key, lease] of Object.entries(c.leases)) {
+    if (lease.ownerId === ownerId && (!liveId || String(lease.liveId) === String(liveId))) {
+      delete c.leases[key]; released++;
+    }
+  }
+  if (released) { c.revision = (c.revision || 0) + 1; c.updatedAt = now(); }
+  return released;
+}
+function textSimilarity(a, b) {
+  const A = new Set(textKey(a).split(' ').filter(Boolean));
+  const B = new Set(textKey(b).split(' ').filter(Boolean));
+  if (Math.min(A.size, B.size) < 6) return textKey(a) === textKey(b) ? 1 : 0;
+  const hit = [...A].filter(x => B.has(x)).length;
+  return hit / new Set([...A, ...B]).size;
+}
+const isNearDuplicateText = (a, b) => textKey(a) === textKey(b); // trùng sau khi bỏ dấu/câu; biến thể khác 1 từ vẫn là câu khác
+function coordinationQueue(ctx) {
+  return coordinationParticipants(ctx).flatMap(participant =>
+    (participant.stream.queue || []).map(item => ({ ...item, _ownerId: participant.ownerId,
+      _ownerLabel: participant.ownerLabel, _stream: participant.stream })));
+}
+function coordinationRecentTexts(ctx, at = now()) {
+  return coordinationQueue(ctx)
+    .filter(q => q.status === 'pending' || q.status === 'dispatching'
+      || ((q.sentAt || q.failedAt || q.createdAt || 0) > at - COORD_CONTENT_WINDOW_MS
+        && ['sent', 'dry_run', 'needs_review'].includes(q.status)))
+    .slice(-480).map(q => q.text).filter(Boolean);
+}
+function coordinationStatus(ctx) {
+  const limits = coordinationLimits(ctx);
+  const at = now();
+  const leases = Object.values(ensureCoordination(ctx.state).leases)
+    .filter(lease => String(lease.liveId) === ctx.liveId && lease.expiresAt > at)
+    .sort((a, b) => String(a.pageName).localeCompare(String(b.pageName)))
+    .map(lease => ({ graphId: lease.graphId, pageName: lease.pageName,
+      ownerLabel: lease.ownerLabel, mine: lease.ownerId === ctx.ownerId, expiresAt: lease.expiresAt }));
+  const sentHourGlobal = coordinationQueue(ctx)
+    .filter(q => q.status === 'sent' && q.sentMode !== 'dry_run' && q.sentAt > at - 3600e3).length;
+  return {
+    liveId: ctx.liveId, participants: limits.participants.length,
+    activeParticipants: limits.participants.filter(x => x.stream.runState === 'running').length,
+    ownerLabel: ctx.ownerLabel, leases,
+    globalSpacingSec: limits.spacingSec, globalHourlyLimit: limits.hourlyLimit, sentHourGlobal,
+  };
+}
+function registerCoordinationTranscript(ctx, text) {
+  const normalized = textKey(text).slice(0, 1000);
+  if (!normalized) return { duplicate: false };
+  const c = ensureCoordination(ctx.state);
+  const at = now();
+  for (const entry of Object.values(c.transcripts)) {
+    if (String(entry.liveId) !== ctx.liveId) continue;
+    if ((entry.owners?.[ctx.ownerId] || 0) > at
+        && (entry.normalized === normalized || textSimilarity(entry.normalized, normalized) >= 0.92))
+      return { duplicate: true };
+  }
+  const fingerprint = crypto.createHash('sha256').update(ctx.liveId + '|' + normalized).digest('hex').slice(0, 24);
+  const entry = c.transcripts[fingerprint] ||= { liveId: ctx.liveId, normalized, owners: {}, updatedAt: at };
+  entry.normalized = normalized; entry.updatedAt = at;
+  entry.owners[ctx.ownerId] = at + COORD_TRANSCRIPT_WINDOW_MS;
+  touchCoordination(ctx);
+  return { duplicate: false, fingerprint };
 }
 
 /* ---------- parse Facebook live/video ID ---------- */
@@ -926,6 +1110,14 @@ const isSkippableTranscript = text => {
 };
 async function genQueue(st, text, source, opts = {}) {
   if (isSkippableTranscript(text)) { log(st, 'info', 'Transcript rỗng/thưa — SKIP, không sinh comment'); return []; }
+  const ctx = coordinationContext(st, opts);
+  if (ctx) {
+    const registered = registerCoordinationTranscript(ctx, text);
+    if (registered.duplicate) {
+      log(st, 'info', 'Điều phối cùng live: transcript này đã sinh cho tài khoản này trong 90 giây — SKIP trùng worker');
+      return [];
+    }
+  }
   const ceiling = opts.count ?? (source === 'auto-stt' ? st.autoCommentsPerChunk : st.commentsPerTranscript);
   const count = transcriptCommentCount(text, ceiling);
   const pendingNow = st.queue.filter(q => q.status === 'pending' || q.status === 'dispatching');
@@ -939,10 +1131,28 @@ async function genQueue(st, text, source, opts = {}) {
     }
     return [];
   }
-  const pages = st.pages.filter(p => p.enabled && (st.platform === 'tiktok' || p.token)
+  const allPages = st.pages.filter(p => p.enabled && (st.platform === 'tiktok' || p.token)
     && !(p.cooldownUntil > now()));
+  // Cùng live + pool Page giống nhau: Page đang được tài khoản khác giữ thì
+  // không chọn nữa. Page của chính mình vẫn dùng tiếp được.
+  let pages = ctx ? allPages.filter(page => {
+    const lease = activeLease(ctx, pageCoordKey(page));
+    return !lease || lease.ownerId === ctx.ownerId;
+  }) : allPages;
+  if (ctx && coordinationLimits(ctx).participants.filter(x => x.stream.runState === 'running').length > 1) {
+    // Đang có từ 2 tài khoản cùng live: mỗi tài khoản bám Page đích đã giữ
+    // của mình (kể cả transcript sinh 2 comment) để không chiếm hết pool
+    // giống nhau và luôn chừa Page khác cho tài khoản còn lại.
+    const ownLeased = pages.filter(page => activeLease(ctx, pageCoordKey(page))?.ownerId === ctx.ownerId);
+    if (ownLeased.length) pages = ownLeased;
+  }
   const recentWindow = Math.min(240, Math.max(30, pages.length * 2));
-  const recentKeys = new Set(st.queue.slice(-recentWindow).map(q => textKey(q.text)));
+  if (ctx && allPages.length && !pages.length) {
+    log(st, 'warn', 'Điều phối cùng live: mọi Page đang được tài khoản khác giữ — SKIP sinh để không trùng Page đích');
+    return [];
+  }
+  const recentTexts = ctx ? coordinationRecentTexts(ctx) : st.queue.slice(-recentWindow).map(q => q.text);
+  const recentKeys = new Set(recentTexts.map(q => textKey(q)));
   const made = [];
   let hostGeneration = null;
   const lo = Math.min(st.spacingMin || 45, st.spacingMax || 90);
@@ -951,14 +1161,20 @@ async function genQueue(st, text, source, opts = {}) {
     // Chọn Page lâu chưa được gán nhất (LRU) thay round-robin theo index:
     // thêm/tắt/xoá Page giữa chừng không làm lệch vòng, 80 Page chia đều,
     // Page đang cooldown (rate-limit) tự bị loại ở filter trên.
-    const page = pages.length
-      ? [...pages].sort((a, b) => (a.lastAssignedAt || a.lastUsedAt || 0) - (b.lastAssignedAt || b.lastUsedAt || 0)
+    const candidatePages = ctx && made.length
+      && coordinationLimits(ctx).participants.filter(x => x.stream.runState === 'running').length > 1
+      ? pages.filter(page => pageCoordKey(page) === pageCoordKey(made[0].coordination?.graphId
+          ? { graphId: made[0].coordination.graphId } : pages.find(x => x.id === made[0].pageId)))
+      : pages;
+    const page = candidatePages.length
+      ? [...candidatePages].sort((a, b) => (a.lastAssignedAt || a.lastUsedAt || 0) - (b.lastAssignedAt || b.lastUsedAt || 0)
           || (a.sentCount || 0) - (b.sentCount || 0))[0]
       : null;
-    if (page) { page.lastAssignedAt = now() + n; st.lastPageIdx = pages.indexOf(page); }
+    if (page) { page.lastAssignedAt = now() + n; st.lastPageIdx = st.pages.indexOf(page); }
     let txt = '', src = '', generationSource = '';
     if (shouldUseBank(st)) {
-      const avail = st.bank.filter(b => b.enabled && !b.used && !recentKeys.has(textKey(normalize(b.text, st, page))));
+      const avail = st.bank.filter(b => b.enabled && !b.used
+        && !recentTexts.some(old => isNearDuplicateText(normalize(b.text, st, page), old)));
       if (avail.length) {
         const b = avail[Math.floor(Math.random() * avail.length)];
         b.used = true; b.usedAt = now(); b.updatedAt = now(); st.bankUpdatedAt = now();
@@ -978,18 +1194,33 @@ async function genQueue(st, text, source, opts = {}) {
       if (!pick) continue; // không bám được ý cụ thể thì SKIP, không generic
       txt = normalize(pick, st, page); src = 'host'; generationSource = hostGeneration.source;
     }
-    if (recentKeys.has(textKey(txt))) continue;
-    recentKeys.add(textKey(txt));
+    if (recentTexts.some(old => isNearDuplicateText(txt, old))) continue;
+    recentTexts.push(txt); recentKeys.add(textKey(txt));
     const rawGap = lo + Math.floor(Math.random() * (hi - lo + 1));
     const gap = Math.max(5, Math.round(rawGap / (st.speed > 0 ? st.speed : 1)));
-    const scheduledAt = nextScheduledAt(st, gap); // cộng dồn sau item pending cuối, không stacking cùng giờ
+    let scheduledAt = nextScheduledAt(st, gap); // cộng dồn sau item pending cuối, không stacking cùng giờ
+    if (ctx) {
+      // Rate toàn cục theo live: hai tài khoản không nhân đôi nhịp. Mốc cuối
+      // tính cả pending/dispatching/sent của tài khoản kia; giãn toàn cục là
+      // spacingMin lớn nhất trong các tài khoản đang chạy cùng live.
+      const limits = coordinationLimits(ctx);
+      const globalBase = Math.max(0, ...coordinationQueue(ctx)
+        .filter(q => q.status === 'pending' || q.status === 'dispatching' || q.status === 'sent')
+        .map(q => q.status === 'sent' ? (q.sentAt || 0)
+          : Math.max(q.scheduledAt || 0, q.claimedAt || 0)));
+      if (globalBase) scheduledAt = Math.max(scheduledAt, globalBase + limits.spacingSec * 1000);
+    }
     st.lastScheduledAt = scheduledAt;
     const item = {
       id: id(), text: txt, source: src, generationSource, pageId: page?.id || null, pageName: page?.name || '',
       status: 'pending', approved: st.autoApprove !== false, createdAt: now(), scheduledAt, gapSec: gap,
       transcript: String(text || '').slice(0, 500), externalId: '', error: '', attempts: 0,
       idempotencyKey: id(),
+      coordination: ctx && page ? { liveId: ctx.liveId, graphId: page.graphId || '', ownerLabel: ctx.ownerLabel } : undefined,
     };
+    if (ctx && page && !reserveCoordinationPage(ctx, page, {
+      itemId: item.id, expiresAt: Math.max(now() + COORD_PAGE_LEASE_MS, scheduledAt + CLAIM_LEASE_MS),
+    })) continue; // lease vừa bị tài khoản khác giữ trong cùng lượt xử lý
     st.queue.push(item); made.push(item);
   }
   const win = ratioWindow(st);
@@ -999,6 +1230,10 @@ async function genQueue(st, text, source, opts = {}) {
   const sourceSummary = made.map(m => m.generationSource || m.source).join(',') || 'skip';
   log(st, made.length ? 'ok' : 'warn', `Transcript (${source}/${sourceSummary}) → ${made.length} comment: ` + made.map(m => m.text).join(' '));
   if (!pages.length && made.length) log(st, 'warn', 'Chưa có Page/tài khoản bật — comment chờ gán Page');
+  if (ctx && allPages.length && !pages.length)
+    log(st, 'warn', 'Điều phối cùng live: mọi Page đang được tài khoản khác giữ, chưa sinh comment để tránh trùng Page đích');
+  if (ctx && made.length)
+    log(st, 'info', `Điều phối cùng live ${ctx.liveId}: ${ctx.ownerLabel} giữ ${[...new Set(made.map(m => m.pageName).filter(Boolean))].join(', ') || 'chưa gán Page'}`);
   return made;
 }
 
@@ -1020,6 +1255,7 @@ function failItem(st, item, message) {
 }
 async function dispatch(st, item, opts = {}) {
   const saveFn = opts.save || (async () => {});
+  const ctx = coordinationContext(st, opts);
   if (item.status === 'sent') return { duplicate: true, externalId: item.externalId };
   if (['failed', 'cancelled', 'dry_run', 'needs_review'].includes(item.status))
     return { duplicate: true, terminal: true, status: item.status };
@@ -1034,8 +1270,28 @@ async function dispatch(st, item, opts = {}) {
     item.error = assignedPage ? 'Page đã tắt trước khi gửi' : 'Page đã bị xoá trước khi gửi';
     return { cancelled: true, error: item.error };
   }
+  if (ctx && assignedPage) {
+    const lease = activeLease(ctx, pageCoordKey(assignedPage));
+    if (lease && lease.ownerId !== ctx.ownerId) {
+      // Lease của mình đã hết hạn và tài khoản kia đã giữ Page này: gán lại
+      // Page khác trong pool, không claim/gửi trùng Graph Page ID.
+      const replacement = st.pages.filter(p => p.enabled && p.token && !(p.cooldownUntil > now())
+        && p.id !== assignedPage.id
+        && (!activeLease(ctx, pageCoordKey(p)) || activeLease(ctx, pageCoordKey(p)).ownerId === ctx.ownerId))
+        .sort((a, b) => (a.lastAssignedAt || a.lastUsedAt || 0) - (b.lastAssignedAt || b.lastUsedAt || 0))[0];
+      if (!replacement) {
+        item.scheduledAt = now() + 30e3; item.retryAt = item.scheduledAt;
+        item.error = `Page ${assignedPage.name} đang được ${lease.ownerLabel} giữ trên cùng live — chờ lease hết hạn hoặc bật thêm Page`;
+        log(st, 'warn', `Điều phối cùng live: hoãn comment, ${item.error}`);
+        return { postponed: true, coordination: true, error: item.error, retryAt: item.retryAt };
+      }
+      log(st, 'info', `Điều phối cùng live: ${assignedPage.name} đang do ${lease.ownerLabel} giữ, gán lại ${replacement.name} cho ${ctx.ownerLabel}`);
+      assignedPage = replacement; item.pageId = replacement.id; item.pageName = replacement.name;
+    }
+  }
   if (!assignedPage) {
-    assignedPage = st.pages.filter(p => p.enabled && (st.platform === 'tiktok' || p.token) && !(p.cooldownUntil > now()))
+    assignedPage = st.pages.filter(p => p.enabled && (st.platform === 'tiktok' || p.token) && !(p.cooldownUntil > now())
+      && (!ctx || !activeLease(ctx, pageCoordKey(p)) || activeLease(ctx, pageCoordKey(p)).ownerId === ctx.ownerId))
       .sort((a, b) => (a.lastAssignedAt || a.lastUsedAt || 0) - (b.lastAssignedAt || b.lastUsedAt || 0))[0];
     if (!assignedPage && st.mode === 'eaa_live' && st.platform === 'facebook')
       return { postponed: true, error: 'Chưa có Page bật để gán' }; // không đốt attempts
@@ -1044,6 +1300,44 @@ async function dispatch(st, item, opts = {}) {
   const sentHour = st.queue.filter(q => q.status === 'sent' && q.sentMode !== 'dry_run'
     && q.sentAt > now() - 3600e3).length;
   if (sentHour >= st.hourlyLimit) { item.error = 'Đạt giới hạn/giờ'; return { postponed: true }; }
+  if (ctx) {
+    const limits = coordinationLimits(ctx);
+    const globalQueue = coordinationQueue(ctx);
+    const duplicate = globalQueue.find(q => q.id !== item.id && q._ownerId !== ctx.ownerId
+      && ['pending', 'dispatching', 'sent', 'needs_review'].includes(q.status)
+      && isNearDuplicateText(item.text, q.text)
+      && ((q.createdAt || 0) < (item.createdAt || 0) || q.status !== 'pending'));
+    if (duplicate) {
+      item.status = 'cancelled'; item.failedAt = now();
+      item.error = `Trùng nội dung với ${duplicate._ownerLabel} trên cùng live — huỷ để không đăng trùng`;
+      log(st, 'warn', `Điều phối cùng live: ${item.error}: “${item.text}”`);
+      return { cancelled: true, coordination: true, error: item.error };
+    }
+    const sentHourGlobal = globalQueue.filter(q => q.status === 'sent' && q.sentMode !== 'dry_run'
+      && q.sentAt > now() - 3600e3).length;
+    if (sentHourGlobal >= limits.hourlyLimit) {
+      item.error = `Đạt giới hạn toàn cục ${limits.hourlyLimit}/giờ trên cùng live`;
+      return { postponed: true, coordination: true, error: item.error };
+    }
+    const lastGlobalAt = Math.max(0, ...globalQueue
+      .filter(q => q.id !== item.id && (q.status === 'sent' || q.status === 'dispatching'))
+      .map(q => q.sentAt || q.claimedAt || 0));
+    const nextGlobalAt = lastGlobalAt ? lastGlobalAt + limits.spacingSec * 1000 : 0;
+    if (nextGlobalAt > now()) {
+      item.scheduledAt = Math.max(item.scheduledAt || 0, nextGlobalAt);
+      item.retryAt = nextGlobalAt;
+      item.error = `Chờ giãn cách toàn cục ${limits.spacingSec}s trên cùng live`;
+      return { postponed: true, coordination: true, error: item.error, retryAt: item.retryAt };
+    }
+    if (assignedPage && !reserveCoordinationPage(ctx, assignedPage, {
+      itemId: item.id, expiresAt: now() + CLAIM_LEASE_MS,
+    })) {
+      item.scheduledAt = now() + 30e3; item.retryAt = item.scheduledAt;
+      item.error = 'Page đích vừa được tài khoản khác giữ trên cùng live — hoãn để gán lại';
+      return { postponed: true, coordination: true, error: item.error, retryAt: item.retryAt };
+    }
+    item.coordination = { liveId: ctx.liveId, graphId: assignedPage?.graphId || '', ownerLabel: ctx.ownerLabel };
+  }
   // Claim + lưu TRƯỚC khi gọi Graph: crash/race sau bước này không gửi trùng lặng lẽ
   item.status = 'dispatching'; item.claimedAt = now(); item.claimId = id();
   item.attempts = (item.attempts || 0) + 1;
@@ -1079,6 +1373,9 @@ async function dispatch(st, item, opts = {}) {
       throw Error('TikTok gửi thật qua worker trình duyệt (workerPoll/workerAck)');
     }
     item.status = 'sent'; item.sentAt = now(); item.sentMode = st.mode; item.error = ''; item.claimedAt = 0; item.retryAt = 0;
+    if (ctx && assignedPage) reserveCoordinationPage(ctx, assignedPage, {
+      itemId: item.id, expiresAt: now() + Math.max(60e3, coordinationLimits(ctx).spacingSec * 1000),
+    });
     const pg = st.pages.find(p => p.id === item.pageId);
     if (pg) { pg.sentCount = (pg.sentCount || 0) + 1; pg.lastUsedAt = now(); }
     log(st, 'ok', `${st.mode === 'eaa_live' ? 'THẬT' : 'DRY-RUN'} · ${item.pageName || st.platform}: “${item.text}” ${item.externalId ? '· ' + item.externalId : ''}`);
@@ -1098,6 +1395,7 @@ async function dispatch(st, item, opts = {}) {
     const pg = st.pages.find(p => p.id === item.pageId);
     if (pg && [190, 102, 463, 467].includes(code)) {
       pg.enabled = false; pg.verificationStatus = 'token_invalid'; pg.tokenError = String(e.message || e);
+      if (ctx) releaseCoordinationLease(ctx, pg);
       item.status = 'pending'; item.pageId = null; item.pageName = ''; item.claimedAt = 0;
       item.attempts = Math.max(0, (item.attempts || 1) - 1); item.retryAt = now() + 1000;
       item.scheduledAt = Math.max(item.scheduledAt || 0, item.retryAt);
@@ -1107,6 +1405,7 @@ async function dispatch(st, item, opts = {}) {
     }
     if (pg && [4, 17, 32, 613, 80004].includes(code)) {
       pg.cooldownUntil = now() + 15 * 60e3; pg.tokenError = 'Graph rate-limit, nghỉ 15 phút';
+      if (ctx) releaseCoordinationLease(ctx, pg);
       item.status = 'pending'; item.pageId = null; item.pageName = ''; item.claimedAt = 0;
       item.attempts = Math.max(0, (item.attempts || 1) - 1); item.retryAt = now() + 1000;
       item.scheduledAt = Math.max(item.scheduledAt || 0, item.retryAt);
@@ -1129,8 +1428,10 @@ async function dispatchDue(st, opts = {}) {
   const results = [];
   // Chống burst: mỗi lượt chỉ gửi 1 comment tới giờ, số còn lại giãn lại theo spacing
   const [first, ...rest] = due;
+  const ctx = coordinationContext(st, opts);
+  const restSpacingSec = ctx ? coordinationLimits(ctx).spacingSec : (st.spacingMin || 45);
   rest.forEach((item, i) => {
-    item.scheduledAt = now() + (st.spacingMin || 45) * 1000 * (i + 1);
+    item.scheduledAt = now() + restSpacingSec * 1000 * (i + 1);
     item.retryAt = 0;
   });
   if (rest.length) st.lastScheduledAt = Math.max(st.lastScheduledAt || 0, rest[rest.length - 1].scheduledAt);
@@ -1219,6 +1520,7 @@ async function emergencyStop(req, res, b) {
       const w = ws(s, sess.email);
       const st = w[b.stream === 'tiktok' ? 'tiktok' : 'fb'];
       st.runState = 'stopped';
+      if (st.platform === 'facebook') releaseCoordinationForAccount(s, sess.email, st.liveObjectId);
       let cancelled = 0;
       for (const q of st.queue) if (q.status === 'pending') {
         q.status = 'cancelled'; q.failedAt = now(); q.error = 'Dừng khẩn cấp'; cancelled++;
@@ -1226,7 +1528,7 @@ async function emergencyStop(req, res, b) {
       log(st, 'warn', `DỪNG KHẨN CẤP: đã huỷ ${cancelled} comment chờ gửi`);
       pruneAll(s);
       await save(s); // ghi có điều kiện ETag; xung đột -> vòng lặp load lại
-      return send(200, { ok: true, emergencyStop: true, cancelled, fb: pubStream(w.fb), tiktok: pubStream(w.tiktok) });
+      return send(200, { ok: true, emergencyStop: true, cancelled, fb: pubStream(w.fb, coordOpts(s, sess.email)), tiktok: pubStream(w.tiktok) });
     } catch (e) {
       lastErr = e;
       if (!isStateConflict(e)) break;
@@ -1303,7 +1605,7 @@ async function runHandler(req, res, parsedBody) {
       for (const email of new Set([...Object.keys(ACCOUNTS), ...Object.keys(s.data)])) {
         const w = ws(s, email);
         summary[email] = {
-          fb: (await dispatchDue(w.fb, { save: saveState })).dispatched || 0,
+          fb: (await dispatchDue(w.fb, { save: saveState, ...coordOpts(s, email) })).dispatched || 0,
           tiktok: 'worker-poll', // TikTok không dispatch từ cron, worker tự pull
         };
       }
@@ -1316,7 +1618,7 @@ async function runHandler(req, res, parsedBody) {
       if (!sess) { if (migrated) await save(s); return send(200, { authed: false }); }
       const w = ws(s, sess.email);
       if (migrated) await save(s);
-      return send(200, { authed: true, email: sess.email, role: ACCOUNTS[sess.email], fb: pubStream(w.fb), tiktok: pubStream(w.tiktok) });
+      return send(200, { authed: true, email: sess.email, role: ACCOUNTS[sess.email], fb: pubStream(w.fb, coordOpts(s, sess.email)), tiktok: pubStream(w.tiktok) });
     }
 
     const b = parsedBody ?? {};
@@ -1327,7 +1629,7 @@ async function runHandler(req, res, parsedBody) {
       const summary = {};
       for (const email of new Set([...Object.keys(ACCOUNTS), ...Object.keys(s.data)])) {
         const w = ws(s, email);
-        summary[email] = { fb: (await dispatchDue(w.fb, { save: saveState })).dispatched || 0 };
+        summary[email] = { fb: (await dispatchDue(w.fb, { save: saveState, ...coordOpts(s, email) })).dispatched || 0 };
       }
       pruneAll(s); await save(s);
       return send(200, { ok: true, cron: 'dispatchDue', summary });
@@ -1382,6 +1684,7 @@ async function runHandler(req, res, parsedBody) {
         pending: st.queue.filter(q => q.status === 'pending').length,
         dispatching: st.queue.filter(q => q.status === 'dispatching').length,
         enabledPages: st.pages.filter(pg => pg.enabled).length,
+        coordination: (() => { const c = coordinationContext(st, coordOpts(s, email)); return c ? coordinationStatus(c) : null; })(),
       };
       if (b.action === 'workerGeminiTest') {
         // Chẩn đoán bằng WORKER_KEY: ListModels + generateContent mẫu, tuyệt đối
@@ -1399,16 +1702,30 @@ async function runHandler(req, res, parsedBody) {
       }
       if (b.action === 'workerConfig' || b.action === 'workerHeartbeat') {
         st.workerLastSeenAt = now(); st.workerStatus = String(b.status || 'running').slice(0, 50);
+        const heartbeatCtx = coordinationContext(st, coordOpts(s, email));
+        if (heartbeatCtx && st.runState === 'running') {
+          // Worker còn sống thì gia hạn lease Page đang có pending sắp hết hạn;
+          // worker chết/không heartbeat thì lease tự hết hạn và tài khoản kia dùng được.
+          for (const q of st.queue.filter(x => x.status === 'pending' && x.pageId)) {
+            const page = st.pages.find(x => x.id === q.pageId);
+            const lease = page ? activeLease(heartbeatCtx, pageCoordKey(page)) : null;
+            if (page && lease?.ownerId === heartbeatCtx.ownerId && lease.expiresAt < now() + 2 * 60e3)
+              reserveCoordinationPage(heartbeatCtx, page, { itemId: q.id });
+          }
+        }
         // Heartbeat worker = nhịp scheduler thay cron Vercel Hobby (1 lần/ngày):
         // worker đang nghe host thì comment tới giờ được gửi ngay cả khi host
         // im lặng (không có transcript mới) và web đang đóng. Chỉ stream FB;
         // TikTok giữ nguyên cơ chế worker pull/ack, không dispatch từ heartbeat.
         let dispatched = [];
         if (st.platform === 'facebook' && st.runState === 'running') {
-          const due = await dispatchDue(st, { save: saveState });
+          const due = await dispatchDue(st, { save: saveState, ...coordOpts(s, email) });
           dispatched = due.results || [];
         }
         pruneAll(s); await save(s);
+        const freshCtx = coordinationContext(st, coordOpts(s, email));
+        if (freshCtx) config.coordination = coordinationStatus(freshCtx);
+        config.pending = st.queue.filter(q => q.status === 'pending').length;
         return send(200, { ok: true, config, runState: st.runState, mode: st.mode, liveUrl: st.liveUrl, liveObjectId: st.liveObjectId, dispatched });
       }
       if (b.action === 'workerTranscript') {
@@ -1421,9 +1738,12 @@ async function runHandler(req, res, parsedBody) {
         st.transcripts.unshift({ id: id(), text: String(b.text || '').slice(0, 2000), at: now(), source: 'auto-stt' });
         // Mỗi chunk/transcript: ngắn sinh 1, dài/nhiều ý sinh 2, trần cấu hình 1–2
         if (b.chunkId) { st.recentChunkIds.push(String(b.chunkId)); st.recentChunkIds = st.recentChunkIds.slice(-200); }
-        const made = await genQueue(st, b.text, 'auto-stt', { count: clampCommentLimit(st.autoCommentsPerChunk), recentTranscripts });
-        const due = await dispatchDue(st, { save: saveState }); // quét cả queue cũ tới giờ
+        const made = await genQueue(st, b.text, 'auto-stt', { count: clampCommentLimit(st.autoCommentsPerChunk), recentTranscripts, ...coordOpts(s, email) });
+        const due = await dispatchDue(st, { save: saveState, ...coordOpts(s, email) }); // quét cả queue cũ tới giờ
         pruneAll(s); await save(s);
+        const freshCtx = coordinationContext(st, coordOpts(s, email));
+        if (freshCtx) config.coordination = coordinationStatus(freshCtx);
+        config.pending = st.queue.filter(q => q.status === 'pending').length;
         return send(200, { ok: true, made: made.map(m => m.text), dispatched: due.results || [], config });
       }
       if (st.platform !== 'tiktok') return send(400, { error: 'workerPoll/workerAck chỉ cho stream tiktok' });
@@ -1522,6 +1842,7 @@ async function runHandler(req, res, parsedBody) {
       }
       const newLive = st.liveObjectId || st.liveUrl;
       if (oldLive && newLive && oldLive !== newLive) {
+        if (st.platform === 'facebook') releaseCoordinationForAccount(s, email, oldLive);
         let cancelled = 0;
         for (const q of st.queue) if (q.status === 'pending') { q.status = 'cancelled'; q.failedAt = now(); q.error = 'Đổi phiên live'; cancelled++; }
         st.transcripts = []; st.lastScheduledAt = 0; st.sessionStartedAt = now();
@@ -1615,8 +1936,11 @@ async function runHandler(req, res, parsedBody) {
       st.pages.push(page);
       log(st, 'ok', 'Thêm ' + (st.platform === 'facebook' ? 'Page ' : 'tài khoản ') + page.name);
     } else if (b.action === 'togglePage') {
-      const p = st.pages.find(x => x.id === b.id); if (p) p.enabled = !p.enabled;
+      const p = st.pages.find(x => x.id === b.id);
+      if (p) { p.enabled = !p.enabled; if (!p.enabled && st.platform === 'facebook') { const c = coordinationContext(st, coordOpts(s, email)); if (c) releaseCoordinationLease(c, p); } }
     } else if (b.action === 'deletePage') {
+      const deleting = st.pages.find(x => x.id === b.id);
+      if (deleting && st.platform === 'facebook') { const c = coordinationContext(st, coordOpts(s, email)); if (c) releaseCoordinationLease(c, deleting); }
       st.pages = st.pages.filter(x => x.id !== b.id);
       for (const q of st.queue) if (q.status === 'pending' && q.pageId === b.id) {
         q.status = 'cancelled'; q.failedAt = now(); q.error = 'Page đã bị xoá trước khi gửi';
@@ -1629,29 +1953,30 @@ async function runHandler(req, res, parsedBody) {
       st.bank.forEach(x => { x.used = false; x.usedAt = 0; x.updatedAt = now(); });
       st.bankUpdatedAt = now(); log(st, 'info', 'Reset trạng thái đã dùng của kho cố định');
     } else if (b.action === 'addTranscript') {
-      if (isSkippableTranscript(b.text)) { extra = { skipped: true, dispatched: [] }; pruneAll(s); await save(s); return send(200, { ok: true, ...extra, fb: pubStream(w.fb), tiktok: pubStream(w.tiktok) }); }
+      if (isSkippableTranscript(b.text)) { extra = { skipped: true, dispatched: [] }; pruneAll(s); await save(s); return send(200, { ok: true, ...extra, fb: pubStream(w.fb, coordOpts(s, email)), tiktok: pubStream(w.tiktok) }); }
       const recentTranscripts = st.transcripts.slice(0, 4).map(t => t.text);
       st.transcripts.unshift({ id: id(), text: String(b.text || '').slice(0, 2000), at: now(), source: 'paste' });
-      await genQueue(st, b.text, 'paste', { count: clampCommentLimit(st.commentsPerTranscript), recentTranscripts });
-      const due = await dispatchDue(st, { save: saveState });
+      await genQueue(st, b.text, 'paste', { count: clampCommentLimit(st.commentsPerTranscript), recentTranscripts, ...coordOpts(s, email) });
+      const due = await dispatchDue(st, { save: saveState, ...coordOpts(s, email) });
       extra = { dispatched: due.results || [] };
     } else if (b.action === 'setRun') {
       if (!['running', 'paused', 'stopped'].includes(b.state)) return send(400, { error: 'state chạy không hợp lệ' });
       st.runState = b.state;
+      if (b.state !== 'running' && st.platform === 'facebook') releaseCoordinationForAccount(s, email, st.liveObjectId);
       if (b.state === 'running') st.sessionStartedAt = now(); // cửa sổ tỉ lệ tính từ phiên này
       log(st, 'warn', 'Trạng thái chạy: ' + b.state);
-      const due = await dispatchDue(st, { save: saveState });
+      const due = await dispatchDue(st, { save: saveState, ...coordOpts(s, email) });
       extra = { dispatched: due.results || [] };
     } else if (b.action === 'dispatchDue') {
       // Nút bấm tay trên UI: gửi các comment tới giờ kể cả khi chưa bấm Chạy (giữ hành vi cũ)
-      const due = await dispatchDue(st, { save: saveState, force: true, manual: true });
+      const due = await dispatchDue(st, { save: saveState, force: true, manual: true, ...coordOpts(s, email) });
       extra = { dispatched: due.results || [] };
     } else if (b.action === 'dispatchOne') {
       const it = st.queue.find(q => q.id === b.id);
-      if (it) { it.approved = true; extra = { dispatched: [{ id: it.id, ...(await dispatch(st, it, { save: saveState, force: true, manual: true })) }] }; }
+      if (it) { it.approved = true; extra = { dispatched: [{ id: it.id, ...(await dispatch(st, it, { save: saveState, force: true, manual: true, ...coordOpts(s, email) })) }] }; }
     } else if (b.action === 'approveQueue') {
       const it = st.queue.find(q => q.id === b.id); if (it) it.approved = true;
-      const due = await dispatchDue(st, { save: saveState });
+      const due = await dispatchDue(st, { save: saveState, ...coordOpts(s, email) });
       extra = { dispatched: due.results || [] };
     } else if (b.action === 'deleteQueue') {
       st.queue = st.queue.filter(q => q.id !== b.id || q.status === 'dispatching');
@@ -1762,7 +2087,7 @@ async function runHandler(req, res, parsedBody) {
 
     pruneAll(s);
     await save(s);
-    return send(200, { ok: true, ...extra, fb: pubStream(w.fb), tiktok: pubStream(w.tiktok) });
+    return send(200, { ok: true, ...extra, fb: pubStream(w.fb, coordOpts(s, email)), tiktok: pubStream(w.tiktok) });
   } catch (e) {
     if (isStateConflict(e)) return send(409, { error: 'State vừa thay đổi bởi tiến trình khác, hãy thử lại', retryable: true });
     return send(500, { error: String(e.message || e) });
@@ -1784,6 +2109,9 @@ export const _test = {
   geminiKeyInfo, validGeminiModel, buildGeminiPrompt, validateAiComments,
   generateAiHostComments, generateHostComments, DEFAULT_GEMINI_MODEL,
   listGeminiModels, geminiFlashCandidates, testGemini,
+  coordinationContext, coordinationStatus, coordinationLimits, activeLease,
+  reserveCoordinationPage, releaseCoordinationForAccount, pruneCoordination,
+  registerCoordinationTranscript, isNearDuplicateText, coordOwnerId, coordOwnerLabel,
   setStore(store) { storeOverride = store; },
   setFetch(fn) { fetchOverride = fn; },
 };
