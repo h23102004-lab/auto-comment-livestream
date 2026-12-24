@@ -424,6 +424,10 @@ function statsHtml(st){const sent=st.queue.filter(q=>q.status==='sent'),pend=st.
  return[['Comment đã gửi',sent.length],['Đang chờ',pend.length],['Kho chưa dùng',st.bank.filter(b=>!b.used&&b.enabled!==false).length+'/'+st.bank.length],['Transcript',st.transcripts.length],
  ['Nguồn kho',st.queue.filter(q=>q.source==='bank').length],['Theo host',st.queue.filter(q=>q.source==='host').length],['Page/tài khoản Mở',st.pages.filter(p=>p.enabled).length],['Giới hạn/giờ',st.hourlyLimit]]
  .map(x=>`<div class="stat"><b>${x[1]}</b>${x[0]}</div>`).join('')}
+function leaseTargetLabel(x){return x.username?'@'+x.username:x.pageName}
+function leaseForPage(st,p){return (st.coordination?.leases||[]).find(x=>
+ (x.targetKey&&(x.targetKey==='username:'+(p.username||'')||x.targetKey===String(p.graphId||'')))
+ ||(x.username&&x.username===p.username)||(x.graphId&&String(x.graphId)===String(p.graphId||'')))}
 function nextPending(st){return st.queue.filter(q=>q.status==='pending').sort((a,b)=>(a.scheduledAt||0)-(b.scheduledAt||0))[0]||null}
 function fmtCountdown(ms){if(ms<=0)return'tới giờ gửi';const s=Math.ceil(ms/1000);return Math.floor(s/60)+':'+String(s%60).padStart(2,'0')}
 function updateLiveBits(){if(!DATA)return;const st=DATA[cur],isFb=cur==='fb';
@@ -434,7 +438,7 @@ function updateLiveBits(){if(!DATA)return;const st=DATA[cur],isFb=cur==='fb';
  ds.className='pill '+(st.runState==='running'?'run':st.runState==='stopped'?'stop':'wait');
  $('dashWorker').textContent=st.runState==='running'?(st.liveUrl?'Đang nghe host (auto) · '+(st.liveTitle||'phiên live'):'Đang chạy nhưng chưa có link live — bổ sung ở Bước 1.1'):st.runState==='paused'?'Đang tạm dừng — bấm Chạy để nghe tiếp':'Chưa chạy — bấm Chạy toàn bộ để bắt đầu nghe host';
  $('dashMode').textContent='Chế độ: '+(st.mode==='eaa_live'?(isFb?'EAA (gửi thật bằng token từng Page)':'gửi thật qua worker trình duyệt TikTok'):'dry-run mô phỏng')+' · kho '+st.bank.length+' câu · tỉ lệ kho '+st.bankRatio+'% / host '+(100-st.bankRatio)+'% · giãn '+st.spacingMin+'–'+st.spacingMax+'s · giới hạn '+st.hourlyLimit+'/giờ'
-  +(st.coordination?' · Điều phối cùng live: '+st.coordination.activeParticipants+'/'+st.coordination.participants+' tài khoản đang chạy · giãn toàn cục '+st.coordination.globalSpacingSec+'s · trần toàn cục '+st.coordination.globalHourlyLimit+'/giờ (đã gửi '+st.coordination.sentHourGlobal+')'+(st.coordination.leases.length?' · Page đang giữ: '+st.coordination.leases.map(x=>x.pageName+' → '+x.ownerLabel+(x.mine?' (mình)':'')).join(', '):' · chưa giữ Page đích'):'');
+  +(st.coordination?' · Điều phối cùng live: '+st.coordination.activeParticipants+'/'+st.coordination.participants+' tài khoản đang chạy · giãn toàn cục '+st.coordination.globalSpacingSec+'s · trần toàn cục '+st.coordination.globalHourlyLimit+'/giờ (đã gửi '+st.coordination.sentHourGlobal+')'+(st.coordination.leases.length?' · '+(isFb?'Page':'Tài khoản TikTok')+' đang giữ: '+st.coordination.leases.map(x=>leaseTargetLabel(x)+' → '+x.ownerLabel+(x.mine?' (mình)':'')).join(', '):' · chưa giữ đích'):'');
  const tr=st.transcripts[0];
  $('dashTr').textContent=tr?new Date(tr.at).toLocaleTimeString('vi-VN')+' · '+tr.source+' · “'+tr.text+'”':'Chưa có transcript — worker auto sẽ tự đẩy vào đây khi chạy.';
  const nx=nextPending(st);
@@ -519,9 +523,9 @@ function stepsHtml(st,isFb){const s1ok=st.liveUrl&&st.pages.some(p=>p.enabled);
 const pageRows=st.pages.map(p=>`<tr><td><b>${esc(p.name)}</b>${p.note?'<br><span class="muted">'+esc(p.note)+'</span>':''}</td>
 <td>${pageStatusBadge(p)}</td>
 <td>${p.hasToken?'••••'+esc(p.tokenLast4):'<span class="st wait">chưa token</span>'}${p.tokenError?'<br><span class="log-error">'+esc(p.tokenError)+'</span>':''}</td>
-<td>${esc(p.graphId||'—')}</td><td class="num">${p.sentCount||0}</td>
+<td>${esc(isFb?(p.graphId||'—'):(p.username?'@'+p.username:'—'))}</td><td class="num">${p.sentCount||0}</td>
 <td>${p.personaKnowledge==='medium'?'hiểu biết trung':'hiểu biết thấp'} · ${p.personaSpelling==='correct'?'đúng dấu':'sai/thiếu dấu'}<br><span class="muted">${esc(p.personaProfile)} ${esc(p.personaNotes)}</span></td>
-<td>${esc(p.verificationStatus||'—')}</td>
+<td>${esc(p.verificationStatus||'—')}${(()=>{const lease=leaseForPage(st,p);return lease?'<br><span class="st '+(lease.mine?'ok':'wait')+'">'+esc(lease.ownerLabel)+(lease.mine?' (mình)':'')+' đang giữ</span>':''})()}</td>
 <td class="act">${pageActButtons(p,isFb)}</td></tr>`).join('');
 const trRows=st.transcripts.slice(0,20).map(t=>`<tr><td class="num">${new Date(t.at).toLocaleTimeString('vi-VN')}</td><td><span class="st src">${esc(t.source)}</span></td><td>${esc(t.text)}</td></tr>`).join('');
 const ruleRows=(st.rules||[]).map(r=>`<tr><td>${esc(r.fromText)}</td><td>${(r.toVariants&&r.toVariants.length?r.toVariants:String(r.toText||'').split('/')).map(v=>`<span class="st src">${esc(v.trim())}</span>`).join(' ')}</td>
@@ -548,10 +552,10 @@ return stepCard(1,'Bước 1 · Setup '+(isFb?'link live + Page/token':'auto Tik
 <p class="connect">${s1ok?'✓ Đủ đầu vào → Bước 2 tự nghe host.':'○ Còn thiếu: '+(!st.liveUrl?'link live ':'')+(!st.pages.some(p=>p.enabled)?(isFb?'Page đang Mở':'tài khoản đang Mở'):'')+' → bổ sung xong bấm Chạy toàn bộ ở màn Chạy tool.'}</p>
 <details class="subsec" id="s1-live" open><summary><span class="n">1.1</span> Phiên live <span class="chev">›</span></summary><div class="subin">
 <label>Link livestream</label><div class="row"><input id="liveUrl" value="${esc(st.liveUrl)}" placeholder="Link livestream">
-<input id="liveTitle" value="${esc(st.liveTitle)}" placeholder="Tên live"><input id="liveObjectId" value="${esc(st.liveObjectId)}" placeholder="Graph object ID (FB, tự tách nếu trống)"></div><br>
+<input id="liveTitle" value="${esc(st.liveTitle)}" placeholder="Tên live"><input id="liveObjectId" value="${esc(st.liveObjectId)}" placeholder="${isFb?'Graph object ID (tự tách nếu trống)':'Room ID TikTok (tự tách từ link nếu trống)'}"></div><br>
 <button onclick="saveSession()">Lưu phiên live</button></div></details>
 <details class="subsec" id="s1-pages" open><summary><span class="n">1.2</span> ${isFb?'Page token EAA không VIA':'Tài khoản TikTok'} + persona người xem <span class="chev">›</span></summary><div class="subin">
-<div class="row"><input id="pname" placeholder="Tên ${isFb?'Page':'tài khoản TikTok'}"><input id="purl" placeholder="Link ${isFb?'Page':'profile'}"></div><br>
+<div class="row"><input id="pname" placeholder="Tên ${isFb?'Page':'tài khoản TikTok (@username hoặc tên profile worker)'}"><input id="purl" placeholder="Link ${isFb?'Page':'profile TikTok (https://www.tiktok.com/@username)'}"></div><br>
 ${isFb?'<div class="row"><input id="ptoken" type="password" autocomplete="off" placeholder="Token EAA — dán thẳng vào đây, không qua chat"></div><br>':''}
 <div class="row"><select id="pKnow"><option value="low">Persona: hiểu biết thấp</option><option value="medium">Persona: hiểu biết trung</option></select>
 <select id="pSpell"><option value="natural">Gõ sai/thiếu dấu tự nhiên</option><option value="correct">Gõ đúng dấu</option></select>
@@ -563,7 +567,7 @@ ${isFb?`<details class="subsec" id="s1-bulkpages"><summary><span class="n">1.2b<
 <button onclick="addPagesBulk()">Nạp hàng loạt + kiểm tra token</button>
 <p class="muted" id="bulkPagesOut"></p></div></details>`:''}
 <div class="tblcap">Bảng ${isFb?'Page luân phiên':'tài khoản TikTok'} <span class="count">${st.pages.length}</span></div>
-${tbl([['Page/tài khoản'],['Trạng thái'],['Token'],['Graph ID'],['Đã gửi','num'],['Persona'],['Kiểm tra'],['Thao tác']],pageRows,'Chưa có Page/tài khoản.')}
+${tbl([['Page/tài khoản'],['Trạng thái'],['Token'],[isFb?'Graph ID':'Username'],['Đã gửi','num'],['Persona'],['Kiểm tra'],['Thao tác']],pageRows,'Chưa có Page/tài khoản.')}
 <p class="muted">Sửa tên/persona hoặc thay token: bấm <b>Sửa</b> ở từng dòng — token mới nhập ở ô mật khẩu trong modal, bảng chỉ hiện dạng che •••• + 4 ký tự cuối.</p>
 </div></details>
 <details class="subsec" id="s1-bank" open><summary><span class="n">1.3</span> Kho comment lưu cố định + tỉ lệ trộn <span class="chev">›</span></summary><div class="subin">
@@ -749,9 +753,9 @@ function renderConsole(st,isFb){
  <td class="num">${i+1}</td><td><b>${esc(p.name)}</b>${p.note?'<br><span class="muted">'+esc(p.note)+'</span>':''}</td><td>${isFb?'Facebook':'TikTok'}</td>
  <td>${pageStatusBadge(p)}</td>
  <td>${p.hasToken?'••••'+esc(p.tokenLast4):'<span class="st wait">Chưa gắn token</span>'}</td>
- <td>${esc(p.graphId||'—')}</td>
+ <td>${esc(isFb?(p.graphId||'—'):(p.username?'@'+p.username:'—'))}</td>
  <td>${p.personaKnowledge==='medium'?'hiểu biết trung':'hiểu biết thấp'} · ${p.personaSpelling==='correct'?'đúng dấu':'sai/thiếu dấu'}</td>
- <td>${esc(p.verificationStatus||'—')}${(()=>{const lease=(st.coordination?.leases||[]).find(x=>String(x.graphId)===String(p.graphId||''));return lease?'<br><span class="st '+(lease.mine?'ok':'wait')+'">'+esc(lease.ownerLabel)+(lease.mine?' (mình)':'')+' đang giữ</span>':''})()}</td><td class="num">${p.sentCount||0}</td>
+ <td>${esc(p.verificationStatus||'—')}${(()=>{const lease=leaseForPage(st,p);return lease?'<br><span class="st '+(lease.mine?'ok':'wait')+'">'+esc(lease.ownerLabel)+(lease.mine?' (mình)':'')+' đang giữ</span>':''})()}</td><td class="num">${p.sentCount||0}</td>
  <td class="act">${pageActButtons(p,isFb)}</td></tr>`).join('');
  const qPend=st.queue.filter(q=>q.status==='pending'),qSent=st.queue.filter(q=>q.status==='sent');
  const tabRows=consoleTab==='queue'
@@ -779,7 +783,7 @@ function renderConsole(st,isFb){
    <button class="ghost sm" data-pagebulk ${selCount?'':'disabled'} onclick="bulkPages(false)">Tắt đã chọn</button>
    <button class="red sm" data-pagebulk ${selCount?'':'disabled'} onclick="bulkPagesDelete()">Xoá đã chọn</button></div>
   <div class="tblcap">Danh sách ${isFb?'Page':'tài khoản'} luân phiên <span class="count">${pages.length}</span></div>
-  ${tbl([['<input type="checkbox" '+(allSel?'checked':'')+' onchange="toggleSelAll(this.checked)" aria-label="Chọn tất cả">','sel'],['STT','num'],['Tên Page/tài khoản'],['Nền tảng'],['Trạng thái'],['Token (che)'],['Graph ID'],['Persona'],['Kiểm tra'],['Đã gửi','num'],['Thao tác']],accRows,'Chưa có Page/tài khoản — bấm Thêm để nạp.')}
+  ${tbl([['<input type="checkbox" '+(allSel?'checked':'')+' onchange="toggleSelAll(this.checked)" aria-label="Chọn tất cả">','sel'],['STT','num'],['Tên Page/tài khoản'],['Nền tảng'],['Trạng thái'],['Token (che)'],[isFb?'Graph ID':'Username'],['Persona'],['Kiểm tra'],['Đã gửi','num'],['Thao tác']],accRows,'Chưa có Page/tài khoản — bấm Thêm để nạp.')}
   <div class="tabs">
    <button class="${consoleTab==='queue'?'on':''}" onclick="consoleTab='queue';render()">Hàng đợi gửi</button>
    <button class="${consoleTab==='log'?'on':''}" onclick="consoleTab='log';render()">Nhật ký vận hành</button>
@@ -787,7 +791,7 @@ function renderConsole(st,isFb){
   ${consoleTab==='queue'
     ? tbl([['Page'],['Nguồn'],['Trạng thái'],['Hẹn gửi','num'],['Comment'],['ID']],tabRows,'Hàng đợi trống.')
     : tbl([['Giờ','num'],['Mức'],['Nội dung']],tabRows,'Chưa có log.')}
-  <div class="statusbar"><span>Trạng thái: <b>${esc(st.runState)}</b></span><span>Chế độ: <b>${esc(st.mode)}</b></span><span>Chờ gửi: <b>${qPend.length}</b></span><span>Đã gửi: <b>${qSent.length}</b></span><span>Giới hạn: <b>${st.hourlyLimit}/giờ</b></span><span>Giãn: <b>${st.spacingMin}–${st.spacingMax}s</b></span>${st.coordination?`<span>Điều phối live: <b>${st.coordination.activeParticipants}/${st.coordination.participants} tài khoản</b></span><span>Giãn toàn cục: <b>${st.coordination.globalSpacingSec}s</b></span><span>Trần toàn cục: <b>${st.coordination.sentHourGlobal}/${st.coordination.globalHourlyLimit}/giờ</b></span><span>Page đang giữ: <b>${st.coordination.leases.length?st.coordination.leases.map(x=>esc(x.pageName)+' → '+esc(x.ownerLabel)+(x.mine?' (mình)':'')).join(', '):'chưa có'}</b></span>`:''}</div>
+  <div class="statusbar"><span>Trạng thái: <b>${esc(st.runState)}</b></span><span>Chế độ: <b>${esc(st.mode)}</b></span><span>Chờ gửi: <b>${qPend.length}</b></span><span>Đã gửi: <b>${qSent.length}</b></span><span>Giới hạn: <b>${st.hourlyLimit}/giờ</b></span><span>Giãn: <b>${st.spacingMin}–${st.spacingMax}s</b></span>${st.coordination?`<span>Điều phối live: <b>${st.coordination.activeParticipants}/${st.coordination.participants} tài khoản</b></span><span>Giãn toàn cục: <b>${st.coordination.globalSpacingSec}s</b></span><span>Trần toàn cục: <b>${st.coordination.sentHourGlobal}/${st.coordination.globalHourlyLimit}/giờ</b></span><span>${isFb?'Page':'Tài khoản TikTok'} đang giữ: <b>${st.coordination.leases.length?st.coordination.leases.map(x=>esc(leaseTargetLabel(x))+' → '+esc(x.ownerLabel)+(x.mine?' (mình)':'')).join(', '):'chưa có'}</b></span>`:''}</div>
  </div>`;
 }
 function toggleSel(id,on){on?selPages.add(selKey(id)):selPages.delete(selKey(id));
@@ -858,7 +862,7 @@ function openCfg(kind){const st=DATA[cur],isFb=cur==='fb';let title='',sub='',bo
   <div class="cfgbox"><h4>Phiên live</h4>
    <label>Link livestream</label><input id="cfgLiveUrl" value="${esc(st.liveUrl)}" placeholder="Link livestream" style="width:100%">
    <label>Tên live</label><input id="cfgLiveTitle" value="${esc(st.liveTitle)}" placeholder="Tên live" style="width:100%">
-   <label>Graph object ID (tự tách nếu trống)</label><input id="cfgLiveId" value="${esc(st.liveObjectId)}" style="width:100%"></div>
+   <label>${isFb?'Graph object ID':'Room ID TikTok'} (tự tách từ link nếu trống)</label><input id="cfgLiveId" value="${esc(st.liveObjectId)}" style="width:100%"></div>
   <div class="cfgbox"><h4>Tỉ lệ trộn</h4>
    <label>Tỉ lệ kho <span id="cfgRatioVal">${st.bankRatio}</span>% / theo host <span id="cfgRatioHost">${100-st.bankRatio}</span>%</label>
    <input id="cfgRatio" type="range" min="0" max="100" value="${st.bankRatio}" style="width:100%" oninput="cfgRatioVal.textContent=this.value;cfgRatioHost.textContent=100-this.value">
@@ -868,7 +872,7 @@ function openCfg(kind){const st=DATA[cur],isFb=cur==='fb';let title='',sub='',bo
    <textarea id="cfgBank" rows="8" style="width:100%" placeholder="Dán thêm câu mới vào kho cố định…"></textarea></div></div>`;
   save=async()=>{await api({action:'saveSession',stream:cur,liveUrl:$('cfgLiveUrl').value,liveTitle:$('cfgLiveTitle').value,liveObjectId:$('cfgLiveId').value});
    DATA=await api({action:'saveBankSettings',stream:cur,text:$('cfgBank').value,bankRatio:+$('cfgRatio').value,mode:st.mode,spacingMin:st.spacingMin,spacingMax:st.spacingMax,hourlyLimit:st.hourlyLimit});render()};}
- else if(kind==='addPage'){title=isFb?'Thêm Page':'Thêm tài khoản TikTok';sub=isFb?'Token dán thẳng vào ô mật khẩu này, lưu xong chỉ hiện dạng che.':'Mỗi tài khoản dùng 1 profile trình duyệt đã đăng nhập sẵn ở worker (tên khớp nhau).';
+ else if(kind==='addPage'){title=isFb?'Thêm Page':'Thêm tài khoản TikTok';sub=isFb?'Token dán thẳng vào ô mật khẩu này, lưu xong chỉ hiện dạng che.':'Mỗi tài khoản dùng 1 profile trình duyệt đã đăng nhập sẵn ở worker; nhập @username hoặc link profile để điều phối hai tài khoản tool không dùng trùng đích.';
   body=`<div class="cfggrid"><div class="cfgbox full">
    <label>Tên ${isFb?'Page':'tài khoản'}</label><input id="cfgPName" style="width:100%" placeholder="Tên hiển thị">
    <label>Link ${isFb?'Page':'profile'}</label><input id="cfgPUrl" style="width:100%" placeholder="https://…">

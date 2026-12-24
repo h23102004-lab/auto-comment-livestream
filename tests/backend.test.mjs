@@ -1078,3 +1078,230 @@ test('coordination: transcript dài sinh 2 vẫn bám một Page đích/tài kho
   assert.notEqual(madeA[0].coordination.graphId, madeB[0].coordination.graphId);
   assert.equal(new Set([...madeA, ...madeB].map(x => T.textKey(x.text))).size, 4);
 });
+
+/* ----- điều phối TikTok: 2 tài khoản tool cùng live, pool username giống nhau ----- */
+function tiktokCoordFixture(overA = {}, overB = {}) {
+  const bank = () => [
+    { id: 'tb1', text: 'câu kho tiktok một cho live này.', enabled: true, used: false },
+    { id: 'tb2', text: 'câu kho tiktok hai khác hẳn câu một.', enabled: true, used: false },
+    { id: 'tb3', text: 'câu kho tiktok ba hỏi thêm thông tin.', enabled: true, used: false },
+    { id: 'tb4', text: 'câu kho tiktok bốn xin tư vấn kỹ hơn.', enabled: true, used: false },
+  ];
+  const pages = prefix => [
+    mkPage({ id: prefix + 'p1', name: prefix === 'a' ? 'Tên hiển thị A1' : 'Tên khác B1',
+      url: 'https://www.tiktok.com/@acc.one', username: 'acc.one', token: '', graphId: '' }),
+    mkPage({ id: prefix + 'p2', name: prefix === 'a' ? 'Tên hiển thị A2' : 'Tên khác B2',
+      url: 'https://www.tiktok.com/@acc.two?lang=vi', username: 'acc.two', token: '', graphId: '' }),
+  ];
+  const mkTikTok = (prefix, over) => Object.assign(T.streamDef('tiktok'), {
+    runState: 'running', mode: 'dry_run', liveUrl: 'https://www.tiktok.com/@shop.live/live?is_from_webapp=1&sender_device=pc',
+    bankRatio: 100, bank: bank(), pages: pages(prefix), spacingMin: 45, spacingMax: 45, hourlyLimit: 30, ...over,
+  });
+  const ttA = mkTikTok('a', overA);
+  const ttB = mkTikTok('b', {
+    liveUrl: 'https://www.tiktok.com/@SHOP.LIVE/live?share_id=khac&tt_from=copy_link', ...overB,
+  });
+  ttA.liveCoordKey = T.streamCoordinationKey(ttA);
+  ttB.liveCoordKey = T.streamCoordinationKey(ttB);
+  const state = { users: {}, revokedSessions: {}, loginAttempts: {},
+    coordination: { leases: {}, transcripts: {}, revision: 0 },
+    data: {
+      'admin@test.vn': { fb: T.streamDef('facebook'), tiktok: ttA },
+      'user2@test.vn': { fb: T.streamDef('facebook'), tiktok: ttB },
+    } };
+  return { state, ttA, ttB,
+    ctxA: { coordination: { state, email: 'admin@test.vn' } },
+    ctxB: { coordination: { state, email: 'user2@test.vn' } } };
+}
+test('tiktok coordination: chuẩn hoá khóa live/username, không khóa nhầm host lạ', () => {
+  assert.equal(T.parseTikTokLiveKey('https://www.tiktok.com/@Shop.Live/live?is_from_webapp=1'),
+    'tiktok:host:@shop.live');
+  assert.equal(T.parseTikTokLiveKey('https://www.tiktok.com/@shop.live/live?share_id=abc'),
+    'tiktok:host:@shop.live');
+  assert.equal(T.parseTikTokLiveKey('https://vt.tiktok.com/ZSabc123/?share=1'),
+    'tiktok:share:vt.tiktok.com:ZSabc123');
+  assert.equal(T.parseTikTokLiveKey('https://www.tiktok.com/@shop/live?room_id=123456789&x=1'),
+    'tiktok:room:123456789');
+  assert.equal(T.parseTikTokLiveKey('https://www.tiktok.com/@shop/live', '987654321'),
+    'tiktok:room:987654321');
+  assert.equal(T.parseTikTokLiveKey('https://example.com/@shop/live'), '');
+  assert.equal(T.parseTikTokLiveKey('https://www.tiktok.com/@shop'), '');
+  assert.equal(T.tiktokUsername({ name: 'Tên hiển thị', url: 'https://www.tiktok.com/@Acc.One' }), 'acc.one');
+  assert.equal(T.tiktokUsername({ name: '@Acc.Two' }), 'acc.two');
+});
+test('tiktok coordination: 2 tài khoản cùng live + pool giống nhau nhận username khác nhau', async () => {
+  const { state, ttA, ttB, ctxA, ctxB } = tiktokCoordFixture();
+  const transcript = 'host đang nói ưu đãi hôm nay và cách dùng sản phẩm này';
+  const madeA = await T.genQueue(ttA, transcript, 'auto-stt', { count: 1, ...ctxA });
+  const madeB = await T.genQueue(ttB, transcript, 'auto-stt', { count: 1, ...ctxB });
+  assert.equal(madeA.length, 1); assert.equal(madeB.length, 1);
+  assert.notEqual(madeA[0].coordination.username, madeB[0].coordination.username);
+  assert.notEqual(madeA[0].coordination.targetKey, madeB[0].coordination.targetKey);
+  assert.notEqual(T.textKey(madeA[0].text), T.textKey(madeB[0].text));
+  assert.ok(madeB[0].scheduledAt - madeA[0].scheduledAt >= 45000, 'rate toàn cục TikTok không nhân đôi');
+  const status = T.coordinationStatus(T.coordinationContext(ttB, ctxB));
+  assert.equal(status.platform, 'tiktok');
+  assert.equal(status.participants, 2);
+  assert.deepEqual(status.leases.map(x => x.username).sort(), ['acc.one', 'acc.two']);
+  assert.doesNotMatch(JSON.stringify(status), /admin@test|user2@test|session|password/i);
+  assert.equal((await T.genQueue(ttA, transcript, 'auto-stt', { count: 1, ...ctxA })).length, 0,
+    'worker lặp transcript cho chính tài khoản A bị SKIP');
+  assert.ok(state.coordination.revision >= 2);
+});
+test('tiktok coordination: transcript dài sinh 2 vẫn bám một username/tài khoản', async () => {
+  const { ttA, ttB, ctxA, ctxB } = tiktokCoordFixture();
+  const transcript = 'host nói ưu đãi hôm nay giảm giá, cách dùng mỗi ngày và ship về tỉnh mất mấy ngày vậy chị';
+  const madeA = await T.genQueue(ttA, transcript, 'auto-stt', { count: 2, ...ctxA });
+  const madeB = await T.genQueue(ttB, transcript, 'auto-stt', { count: 2, ...ctxB });
+  assert.equal(madeA.length, 2); assert.equal(madeB.length, 2);
+  assert.equal(new Set(madeA.map(x => x.coordination.username)).size, 1);
+  assert.equal(new Set(madeB.map(x => x.coordination.username)).size, 1);
+  assert.notEqual(madeA[0].coordination.username, madeB[0].coordination.username);
+  assert.equal(new Set([...madeA, ...madeB].map(x => T.textKey(x.text))).size, 4);
+});
+test('tiktok coordination claim: trùng username gán lại, hết đích hoãn, lease hết hạn/dừng nhả', () => {
+  const { ttA, ttB, ctxA, ctxB } = tiktokCoordFixture({ spacingMin: 5 }, { spacingMin: 5 });
+  T.reserveCoordinationPage(T.coordinationContext(ttA, ctxA), ttA.pages[0]);
+  const item = mkItem({ id: 'tqb1', pageId: 'bp1', pageName: ttB.pages[0].name,
+    text: 'câu tiktok của tài khoản hai.' });
+  ttB.queue = [item];
+  const claim = T.claimTikTokJob(ttB, ctxB);
+  assert.equal(claim.items.length, 1);
+  assert.equal(item.pageId, 'bp2');
+  assert.equal(item.coordination.username, 'acc.two');
+  assert.ok(item.claimId && item.idempotencyKey);
+
+  const only = tiktokCoordFixture({}, { pages: [mkPage({ id: 'bp1', name: 'Tên B1',
+    url: 'https://www.tiktok.com/@acc.one', username: 'acc.one', token: '', graphId: '' })] });
+  T.reserveCoordinationPage(T.coordinationContext(only.ttA, only.ctxA), only.ttA.pages[0]);
+  const blocked = mkItem({ id: 'tqb2', pageId: 'bp1', pageName: 'Tên B1',
+    text: 'câu tiktok bị hoãn vì trùng username.' });
+  only.ttB.queue = [blocked];
+  assert.equal(T.claimTikTokJob(only.ttB, only.ctxB).items.length, 0);
+  assert.equal(blocked.status, 'pending');
+  assert.match(blocked.error, /đang được Tài khoản A giữ/);
+  assert.equal(T.releaseCoordinationForAccount(only.state, 'admin@test.vn',
+    T.streamCoordinationKey(only.ttA), 'tiktok'), 1, 'dừng tài khoản A nhả username');
+  assert.equal(T.coordinationStatus(T.coordinationContext(only.ttB, only.ctxB)).leases.length, 0);
+  T.reserveCoordinationPage(T.coordinationContext(only.ttA, only.ctxA), only.ttA.pages[0],
+    { expiresAt: Date.now() - 1000 });
+  assert.equal(T.pruneCoordination(only.state), true);
+  assert.equal(Object.keys(only.state.coordination.leases).length, 0);
+});
+test('tiktok coordination claim: chống trùng nội dung, giãn và trần giờ toàn cục', () => {
+  const dup = tiktokCoordFixture();
+  dup.ttA.queue = [mkItem({ id: 'tqa-dup', pageId: 'ap1', text: 'câu trùng tiktok giữa hai tài khoản.',
+    status: 'sent', sentAt: Date.now() - 10 * 60e3, sentMode: 'eaa_live', createdAt: Date.now() - 11 * 60e3 })];
+  const dupItem = mkItem({ id: 'tqb-dup', pageId: 'bp2', pageName: dup.ttB.pages[1].name,
+    text: 'cau trung tiktok giua hai tai khoan' });
+  dup.ttB.queue = [dupItem];
+  assert.equal(T.claimTikTokJob(dup.ttB, dup.ctxB).items.length, 0);
+  assert.equal(dupItem.status, 'cancelled'); assert.match(dupItem.error, /Trùng nội dung/);
+
+  const rate = tiktokCoordFixture();
+  rate.ttA.queue = [mkItem({ id: 'tqa-rate', pageId: 'ap1', text: 'câu tiktok vừa gửi của tài khoản một.',
+    status: 'sent', sentAt: Date.now() - 1000, sentMode: 'eaa_live' })];
+  const rateItem = mkItem({ id: 'tqb-rate', pageId: 'bp2', pageName: rate.ttB.pages[1].name,
+    text: 'câu tiktok khác của tài khoản hai.' });
+  rate.ttB.queue = [rateItem];
+  assert.equal(T.claimTikTokJob(rate.ttB, rate.ctxB).items.length, 0);
+  assert.match(rateItem.error, /giãn cách toàn cục 45s/);
+  assert.ok(rateItem.retryAt > Date.now() + 40000);
+
+  const hourly = tiktokCoordFixture({ hourlyLimit: 1 }, { hourlyLimit: 1 });
+  hourly.ttA.queue = [mkItem({ id: 'tqa-hour', pageId: 'ap1', text: 'câu tiktok đã gửi trong giờ này.',
+    status: 'sent', sentAt: Date.now() - 10 * 60e3, sentMode: 'eaa_live' })];
+  const hourItem = mkItem({ id: 'tqb-hour', pageId: 'bp2', pageName: hourly.ttB.pages[1].name,
+    text: 'câu tiktok chờ trần giờ toàn cục.' });
+  hourly.ttB.queue = [hourItem];
+  assert.equal(T.claimTikTokJob(hourly.ttB, hourly.ctxB).items.length, 0);
+  assert.match(hourItem.error, /giới hạn toàn cục 1\/giờ/);
+});
+test('tiktok coordination handler: hai worker cùng transcript/poll khác username, dry-run không gửi thật', async () => {
+  const { state } = tiktokCoordFixture({ spacingMin: 5, spacingMax: 5 }, { spacingMin: 5, spacingMax: 5 });
+  const store = freshStore(state);
+  const transcript = 'host đang giới thiệu ưu đãi và hướng dẫn cách dùng hôm nay';
+  const a = await call({ action: 'workerTranscript', key: 'worker-secret', email: 'admin@test.vn',
+    stream: 'tiktok', chunkId: 'tt-chunk-a', text: transcript });
+  const b = await call({ action: 'workerTranscript', key: 'worker-secret', email: 'user2@test.vn',
+    stream: 'tiktok', chunkId: 'tt-chunk-b', text: transcript });
+  assert.equal(a.code, 200, JSON.stringify(a.json)); assert.equal(b.code, 200, JSON.stringify(b.json));
+  assert.equal(a.json.made.length, 1); assert.equal(b.json.made.length, 1);
+  const qa = store.state.data['admin@test.vn'].tiktok.queue[0];
+  const qb = store.state.data['user2@test.vn'].tiktok.queue[0];
+  assert.notEqual(qa.coordination.username, qb.coordination.username);
+  assert.notEqual(T.textKey(qa.text), T.textKey(qb.text));
+  assert.equal(b.json.config.coordination.leases.length, 2);
+  assert.doesNotMatch(JSON.stringify(b.json.config.coordination), /admin@test|user2@test/);
+  const again = await call({ action: 'workerTranscript', key: 'worker-secret', email: 'admin@test.vn',
+    stream: 'tiktok', chunkId: 'tt-chunk-a-retry', text: transcript });
+  assert.equal(again.json.made.length, 0, 'worker A lặp transcript không sinh trùng');
+
+  // Ép hai job tới giờ để kiểm tra claim đồng thời theo thứ tự poll.
+  for (const email of ['admin@test.vn', 'user2@test.vn']) {
+    const q = store.state.data[email].tiktok.queue[0];
+    q.scheduledAt = Date.now() - 1000; q.retryAt = 0;
+  }
+  const pollA = await call({ action: 'workerPoll', key: 'worker-secret', email: 'admin@test.vn', stream: 'tiktok' });
+  assert.equal(pollA.json.dryRun, true, 'web dry-run là chốt không gửi thật');
+  assert.equal(pollA.json.items.length, 1);
+  const pollBBlocked = await call({ action: 'workerPoll', key: 'worker-secret', email: 'user2@test.vn', stream: 'tiktok' });
+  assert.equal(pollBBlocked.json.items.length, 0, 'giãn toàn cục chặn worker B claim ngay sau A');
+  const gotA = pollA.json.items[0];
+  const ackA = await call({ action: 'workerAck', key: 'worker-secret', email: 'admin@test.vn',
+    stream: 'tiktok', id: gotA.id, claimId: gotA.claimId, ok: false, status: 'needs_review',
+    error: 'đã bấm gửi chưa kiểm chứng được' });
+  assert.equal(ackA.json.status, 'needs_review');
+  const qbAfter = store.state.data['user2@test.vn'].tiktok.queue[0];
+  qbAfter.scheduledAt = Date.now() - 1000; qbAfter.retryAt = 0;
+  store.state.data['admin@test.vn'].tiktok.queue[0].failedAt = Date.now() - 10000;
+  const pollB = await call({ action: 'workerPoll', key: 'worker-secret', email: 'user2@test.vn', stream: 'tiktok' });
+  assert.equal(pollB.json.items.length, 1);
+  assert.notEqual(pollB.json.items[0].username, gotA.username);
+  assert.ok(pollB.json.items[0].claimId && pollB.json.items[0].idempotencyKey);
+});
+test('tiktok coordination ack: profile hết đăng nhập tắt đích, nhả lease, job gán lại', async () => {
+  const { state, ttB } = tiktokCoordFixture({ spacingMin: 5 }, { spacingMin: 5 });
+  ttB.queue = [mkItem({ id: 'tt-login', pageId: 'bp1', pageName: ttB.pages[0].name,
+    text: 'câu chờ profile tiktok đăng nhập lại.' })];
+  const store = freshStore(state);
+  const poll = await call({ action: 'workerPoll', key: 'worker-secret', email: 'user2@test.vn', stream: 'tiktok' });
+  const got = poll.json.items[0]; assert.equal(got.username, 'acc.one');
+  const ack = await call({ action: 'workerAck', key: 'worker-secret', email: 'user2@test.vn',
+    stream: 'tiktok', id: got.id, claimId: got.claimId, ok: false,
+    error: 'Profile chưa đăng nhập TikTok hoặc phiên hết hạn' });
+  assert.equal(ack.json.status, 'pending');
+  assert.equal(ack.json.reassigned, true);
+  const saved = store.state.data['user2@test.vn'].tiktok;
+  assert.equal(saved.pages.find(p => p.id === 'bp1').enabled, false);
+  assert.equal(saved.queue[0].pageId, null);
+  assert.equal(saved.queue[0].attempts, 0, 'lỗi profile không đốt attempts của comment');
+  assert.ok(!ack.json.coordination.leases.some(x => x.username === 'acc.one' && x.ownerLabel === 'Tài khoản B'),
+    'lease acc.one của tài khoản B đã nhả');
+  saved.queue[0].scheduledAt = Date.now() - 1000; saved.queue[0].retryAt = 0;
+  const poll2 = await call({ action: 'workerPoll', key: 'worker-secret', email: 'user2@test.vn', stream: 'tiktok' });
+  assert.equal(poll2.json.items[0].username, 'acc.two', 'job được gán username khác');
+});
+test('tiktok coordination handler: saveSession cùng khóa live, đổi live nhả lease; addPage chống trùng username', async () => {
+  const { state } = tiktokCoordFixture();
+  const store = freshStore(state);
+  const cookie = await login();
+  let r = await call({ action: 'saveSession', stream: 'tiktok',
+    liveUrl: 'https://www.tiktok.com/@shop.live/live?tt_from=copy_link' }, { cookie });
+  assert.equal(r.json.liveCoordKey, 'tiktok:host:@shop.live');
+  assert.equal(r.json.tiktok.coordination.participants, 2);
+  r = await call({ action: 'addPage', stream: 'tiktok', name: 'Tên hiển thị khác',
+    url: 'https://www.tiktok.com/@acc.one' }, { cookie });
+  assert.equal(r.code, 400); assert.match(r.json.error, /đã có trong tool/);
+  // Tạo lease của admin rồi đổi live: lease live cũ phải nhả, pending cũ huỷ.
+  const ttA = store.state.data['admin@test.vn'].tiktok;
+  const ctxA = { coordination: { state: store.state, email: 'admin@test.vn' } };
+  T.reserveCoordinationPage(T.coordinationContext(ttA, ctxA), ttA.pages[0]);
+  ttA.queue = [mkItem({ id: 'tt-old-live', pageId: 'ap1', pageName: ttA.pages[0].name })];
+  r = await call({ action: 'saveSession', stream: 'tiktok',
+    liveUrl: 'https://www.tiktok.com/@other.shop/live' }, { cookie });
+  assert.equal(r.json.liveCoordKey, 'tiktok:host:@other.shop');
+  assert.ok(r.json.tiktok.queue.every(q => q.status !== 'pending'));
+  assert.ok(!Object.values(store.state.coordination.leases)
+    .some(x => x.liveKey === 'tiktok:host:@shop.live' && x.ownerLabel === 'Tài khoản A'));
+});

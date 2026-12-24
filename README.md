@@ -23,7 +23,7 @@ Thiếu AUTH_SECRET/TOKEN_KEY server trả 503; đặt mật khẩu lần đầu
 - Web: deploy Vercel, mở https://auto-comment-livestream.vercel.app
 - Worker nghe host: `WORKER_KEY=... python3 worker.py --email <email> --url <link live>`
   (cần yt-dlp + ffmpeg + faster-whisper; `YTDLP_NO_CHECK_CERT=1` chỉ khi máy sau proxy MITM)
-- TikTok đăng nhập từng tài khoản (tên khớp tên tài khoản trên web):
+- TikTok đăng nhập từng tài khoản (dùng đúng username đích trên web):
   `python3 worker.py --mode tiktok-login --account <tên>` rồi kiểm tra
   `python3 worker.py --mode tiktok-check --account <tên>`
 - TikTok chạy trọn luồng (nghe host + gửi thật), web chọn chế độ Gửi thật:
@@ -117,3 +117,45 @@ Thiếu AUTH_SECRET/TOKEN_KEY server trả 503; đặt mật khẩu lần đầu
   trên state mới. Giới hạn còn lại: nếu một tài khoản đã chiếm mọi Page trước
   khi tài khoản kia bắt đầu, tài khoản mới phải chờ lease hết hạn/Page được
   nhả; comment đã claim và đang gọi Graph không thu hồi được.
+
+## Hai tài khoản cùng một live TikTok
+- Khi hai tài khoản tool cùng chạy một live TikTok và nạp pool tài khoản
+  TikTok giống nhau, backend điều phối theo **username đích** (lấy từ link
+  profile `https://www.tiktok.com/@username`, `@username` hoặc username nhập
+  ở tên tài khoản; tên hiển thị khác nhau vẫn nhận diện cùng đích nếu cùng
+  username). Mỗi tài khoản tool giữ lease một username khác nhau trên live đó
+  (lease 10 phút, worker heartbeat gia hạn khi còn chạy; dừng/tạm dừng/đổi
+  live/tắt/xoá tài khoản đích/profile hết đăng nhập/worker lỗi terminal thì
+  nhả, hết hạn tự nhả). Transcript dài sinh 2 comment vẫn bám username đích
+  của tài khoản tool đó. `workerPoll` claim vào username đang do tài khoản
+  tool kia giữ sẽ gán lại username khác, hết đích thì hoãn thay vì gửi trùng.
+- Khóa live TikTok được chuẩn hoá không cần resolve mạng: URL có
+  `room_id`/`live_id` hoặc Room ID nhập tay dùng khóa room; link chuẩn
+  `/@host/live` bỏ query/share params và dùng khóa theo host; link rút gọn
+  `vt.tiktok.com/<mã>`, `vm.tiktok.com/<mã>` hoặc `tiktok.com/t/<mã>` bỏ
+  query và dùng khóa theo mã share. Giới hạn còn lại: hai mã share khác nhau
+  cùng trỏ một live, hoặc một bên dùng link `/@host/live` còn bên kia dùng mã
+  share/Room ID, sẽ không tự nhận là cùng live nếu không resolve; khi chạy hai
+  tài khoản nên nhập cùng dạng link chuẩn `/@host/live` hoặc cùng Room ID.
+  Khóa `/@host/live` là khóa phòng của host, lease/chống trùng chỉ giữ trong
+  cửa sổ ngắn của phiên chạy.
+- Nội dung chống trùng giữa các tài khoản cùng live theo text đã bỏ dấu/câu
+  trong cửa sổ 30 phút. Cùng transcript từ hai worker được phép sinh cho mỗi
+  tài khoản tool một lần, nhưng chính tài khoản đó lặp lại trong 90 giây thì
+  SKIP. Rate toàn cục theo live không nhân đôi: giãn cách toàn cục là
+  `spacingMin` lớn nhất của các tài khoản đang chạy cùng live; trần giờ toàn
+  cục là `hourlyLimit` lớn nhất của nhóm, đồng thời vẫn giữ giới hạn riêng.
+- `workerPoll` là điểm claim gửi thật: backend kiểm tra lease username, trùng
+  nội dung, giãn/trần toàn cục ngay tại claim, chỉ phát tối đa 1 job/lượt và
+  giữ `claimId`/`idempotencyKey` cho `workerAck`. Web dry-run vẫn trả
+  `dryRun=true` để worker tuyệt đối không gửi thật dù có `--send-real`.
+  `needs_review` là terminal, không tự retry. Profile chưa đăng nhập/phiên hết
+  hạn được ack lỗi sẽ tắt tài khoản đích đó, nhả lease, không đốt attempts của
+  comment và trả job chờ gán username khác. Worker mở profile theo username
+  đích trong job, vì vậy đăng nhập profile bằng đúng username
+  (`--mode tiktok-login --account <username>`).
+- Màn Chạy tool, bảng tài khoản TikTok, log và `workerConfig` hiện số tài
+  khoản tool cùng live, giãn/trần toàn cục và username nào đang do Tài khoản
+  A/B giữ; không hiện email/mật khẩu/session. Bản ghi điều phối dùng chung
+  `app_meta.key='coordination'` như Facebook nên hai instance đồng thời chỉ
+  một ghi thắng transaction, lượt thua chạy lại trên state mới.

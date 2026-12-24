@@ -193,7 +193,7 @@ const validGeminiModel = v => {
 };
 function streamDef(platform) {
   return {
-    platform, liveUrl: '', liveObjectId: '', liveTitle: '', liveSlug: '', liveNeedsResolve: false,
+    platform, liveUrl: '', liveObjectId: '', liveCoordKey: '', liveTitle: '', liveSlug: '', liveNeedsResolve: false,
     runState: 'stopped', mode: 'dry_run', bankRatio: 50, bank: [], bankUpdatedAt: 0, pages: [],
     queue: [], transcripts: [], logs: [], spacingMin: 45, spacingMax: 90, hourlyLimit: 30,
     lastPageIdx: -1, hostCount: 0, bankCount: 0, sessionStartedAt: 0, lastScheduledAt: 0,
@@ -264,7 +264,9 @@ function ws(s, email) {
       id: b.id || id(), text: String(b.text), enabled: b.enabled !== false, used: !!b.used,
       createdAt: b.createdAt || 0, updatedAt: b.updatedAt || b.createdAt || 0, usedAt: b.usedAt || 0,
     }));
+    st.liveCoordKey = streamCoordinationKey(st);
     for (const pg of st.pages) {
+      if (st.platform === 'tiktok') pg.username = tiktokUsername(pg);
       pg.personaKnowledge ??= 'low'; pg.personaSpelling ??= 'natural';
       pg.personaProfile ??= ''; pg.personaNotes ??= ''; pg.note ??= '';
       pg.sentCount ??= st.queue.filter(q => q.pageId === pg.id && q.status === 'sent').length;
@@ -289,6 +291,8 @@ function normalizeState(s) {
         const perTranscript = clampCommentLimit(stream.commentsPerTranscript);
         if (stream.autoCommentsPerChunk !== auto) { stream.autoCommentsPerChunk = auto; changed = true; }
         if (stream.commentsPerTranscript !== perTranscript) { stream.commentsPerTranscript = perTranscript; changed = true; }
+        const coordKey = streamCoordinationKey(stream);
+        if (stream.liveCoordKey !== coordKey) { stream.liveCoordKey = coordKey; changed = true; }
         const model = validGeminiModel(stream.geminiModel);
         if (stream.geminiModel !== model) { stream.geminiModel = model; changed = true; }
         if (stream.geminiApiKey && !isEncrypted(stream.geminiApiKey)) { stream.geminiApiKey = encryptToken(stream.geminiApiKey); changed = true; }
@@ -296,6 +300,10 @@ function normalizeState(s) {
         if (!stream.geminiApiKey && stream.geminiKeyLast4) { stream.geminiKeyLast4 = ''; changed = true; }
       }
       for (const pg of s.data[email]?.[key]?.pages || []) {
+        if (key === 'tiktok') {
+          const username = tiktokUsername(pg);
+          if (pg.username !== username) { pg.username = username; changed = true; }
+        }
         if (pg.token && !isEncrypted(pg.token)) { pg.token = encryptToken(pg.token); changed = true; }
         if (pg.token && !pg.tokenLast4) { pg.tokenLast4 = decryptToken(pg.token).slice(-4); changed = true; }
         if (!pg.token && pg.tokenLast4) { pg.tokenLast4 = ''; changed = true; }
@@ -346,13 +354,14 @@ function log(st, level, message) {
   st.logs = st.logs.slice(0, 200);
 }
 
-/* ---------- điều phối nhiều tài khoản cùng live Facebook ----------
-   Hai tài khoản có pool Page giống nhau vẫn tách queue/settings, nhưng khi
-   cùng liveObjectId thì dùng chung một bản ghi coordination (app_meta trên
-   Postgres / top-level JSON trên Blob). Mọi lần sinh/claim đều chạm bản ghi
-   này nên hai instance ghi đồng thời chỉ một thắng transaction; lượt thua
-   nhận STATE_CONFLICT và worker/action replay-safe tự chạy lại trên state
-   mới, thấy lease/nội dung/rate của tài khoản kia thay vì gửi trùng. */
+/* ---------- điều phối nhiều tài khoản cùng live Facebook/TikTok ----------
+   Hai tài khoản có pool Page/tài khoản TikTok giống nhau vẫn tách
+   queue/settings, nhưng khi cùng một live thì dùng chung một bản ghi
+   coordination (app_meta trên Postgres / top-level JSON trên Blob). Mọi lần
+   sinh/claim đều chạm bản ghi này nên hai instance ghi đồng thời chỉ một
+   thắng transaction; lượt thua nhận STATE_CONFLICT và worker/action
+   replay-safe tự chạy lại trên state mới, thấy lease/nội dung/rate của tài
+   khoản kia thay vì gửi trùng. */
 function ensureCoordination(s) {
   if (!s.coordination || typeof s.coordination !== 'object') s.coordination = { leases: {}, transcripts: {}, revision: 0 };
   s.coordination.leases ||= {}; s.coordination.transcripts ||= {}; s.coordination.revision ||= 0;
@@ -392,20 +401,88 @@ function coordOwnerLabel(email) {
   const idx = emails.indexOf(String(email || '').toLowerCase());
   return idx >= 0 ? `Tài khoản ${String.fromCharCode(65 + idx)}` : 'Tài khoản khác';
 }
+const cleanTikTokHandle = value => {
+  const handle = decodeURIComponent(String(value || '')).trim().replace(/^@+/, '').toLowerCase();
+  return /^[a-z0-9._-]{2,64}$/.test(handle) ? handle : '';
+};
+function tiktokUsername(page) {
+  // Ưu tiên @handle trong URL profile vì tên hiển thị có thể khác nhau giữa
+  // hai tài khoản tool; sau đó mới tới username đã lưu/tên nhập dạng @handle.
+  for (const value of [page?.url, page?.username, page?.name]) {
+    const raw = String(value || '').trim();
+    if (!raw) continue;
+    try {
+      const url = new URL(/^https?:\/\//i.test(raw) ? raw : 'https://' + raw);
+      if (/(^|\.)tiktok\.com$/i.test(url.hostname)) {
+        const handle = cleanTikTokHandle(url.pathname.split('/').find(x => x.startsWith('@')));
+        if (handle) return handle;
+      }
+    } catch { /* không phải URL, xét dạng @handle/tên bên dưới */ }
+    const handle = cleanTikTokHandle(raw);
+    if (handle && (raw.startsWith('@') || value === page?.username || /^[a-z0-9._-]+$/i.test(raw))) return handle;
+  }
+  return '';
+}
+function parseTikTokLiveKey(input, manualRoomId = '') {
+  const manual = String(manualRoomId || '').trim();
+  if (/^\d{5,}$/.test(manual)) return `tiktok:room:${manual}`;
+  const raw = String(input || '').trim();
+  if (!raw) return '';
+  let url;
+  try { url = new URL(/^https?:\/\//i.test(raw) ? raw : 'https://' + raw); } catch { return ''; }
+  const host = url.hostname.toLowerCase().replace(/^(www\.|m\.)/, '');
+  if (!/(^|\.)tiktok\.com$/.test(host)) return '';
+  const parts = url.pathname.split('/').filter(Boolean).map(x => {
+    try { return decodeURIComponent(x); } catch { return x; }
+  });
+  // Room/live ID là định danh chắc nhất khi URL mang theo; bỏ mọi query còn lại.
+  for (const key of ['room_id', 'roomId', 'live_id', 'liveId', 'roomID', 'liveID']) {
+    const value = String(url.searchParams.get(key) || '').trim();
+    if (/^\d{5,}$/.test(value)) return `tiktok:room:${value}`;
+  }
+  const roomPath = parts.findIndex(x => ['room', 'live-room'].includes(x.toLowerCase()));
+  if (roomPath >= 0 && /^\d{5,}$/.test(parts[roomPath + 1] || ''))
+    return `tiktok:room:${parts[roomPath + 1]}`;
+  // Link rút gọn: cùng mã share dù query khác nhau là cùng live. Hai mã share
+  // khác nhau trỏ cùng live thì không thể biết chắc nếu không resolve mạng,
+  // nên giữ hai khóa riêng thay vì khóa nhầm hai live khác nhau.
+  if (['vt.tiktok.com', 'vm.tiktok.com'].includes(host) && parts[0])
+    return `tiktok:share:${host}:${parts[0]}`;
+  if (parts[0]?.toLowerCase() === 't' && parts[1])
+    return `tiktok:share:tiktok.com/t:${parts[1]}`;
+  // Dạng chuẩn /@host/live: query/share params không đổi khóa. Đây là khóa
+  // theo phòng live của host; lease/content window ngắn nên không khóa dài hạn.
+  const hostHandle = cleanTikTokHandle(parts.find(x => x.startsWith('@')));
+  const liveAt = parts.findIndex(x => x.toLowerCase() === 'live');
+  if (hostHandle && liveAt > 0) {
+    const maybeRoom = parts.slice(liveAt + 1).find(x => /^\d{5,}$/.test(x));
+    return maybeRoom ? `tiktok:room:${maybeRoom}` : `tiktok:host:@${hostHandle}`;
+  }
+  return '';
+}
+function streamCoordinationKey(st) {
+  if (st?.platform === 'facebook')
+    return /^\d{5,}$/.test(String(st.liveObjectId || '')) ? `facebook:${st.liveObjectId}` : '';
+  if (st?.platform === 'tiktok')
+    return parseTikTokLiveKey(st.liveUrl, st.liveObjectId) || String(st.liveCoordKey || '');
+  return '';
+}
 function coordinationContext(st, opts = {}) {
   const state = opts.coordination?.state || opts.state;
   const email = String(opts.coordination?.email || opts.email || '').toLowerCase();
-  if (!state || !email || st?.platform !== 'facebook' || !/^\d{5,}$/.test(String(st.liveObjectId || ''))) return null;
+  const liveKey = streamCoordinationKey(st);
+  if (!state || !email || !liveKey) return null;
   ensureCoordination(state); pruneCoordination(state);
   return { state, email, ownerId: coordOwnerId(email), ownerLabel: coordOwnerLabel(email),
-    liveId: String(st.liveObjectId), stream: st };
+    platform: st.platform, streamKey: st.platform === 'tiktok' ? 'tiktok' : 'fb',
+    liveKey, liveId: st.platform === 'facebook' ? String(st.liveObjectId) : liveKey, stream: st };
 }
 const coordOpts = (s, email) => ({ coordination: { state: s, email } });
 function coordinationParticipants(ctx) {
   const out = [];
   for (const [email, workspace] of Object.entries(ctx.state.data || {})) {
-    const stream = workspace?.fb;
-    if (stream?.platform === 'facebook' && String(stream.liveObjectId || '') === ctx.liveId)
+    const stream = workspace?.[ctx.streamKey];
+    if (stream?.platform === ctx.platform && streamCoordinationKey(stream) === ctx.liveKey)
       out.push({ email, ownerId: coordOwnerId(email), ownerLabel: coordOwnerLabel(email), stream });
   }
   if (!out.some(x => x.email === ctx.email)) out.push({ email: ctx.email, ownerId: ctx.ownerId, ownerLabel: ctx.ownerLabel, stream: ctx.stream });
@@ -421,12 +498,23 @@ function coordinationLimits(ctx) {
     hourlyLimit: Math.max(1, ...pool.map(x => Number(x.stream.hourlyLimit) || 30)),
   };
 }
-const pageCoordKey = page => String(page?.graphId || '').trim()
-  || (page?.name ? 'name:' + textKey(page.name) : '');
-const leaseKey = (liveId, graphKey) => `${liveId}|${graphKey}`;
-function activeLease(ctx, graphKey, at = now()) {
-  if (!graphKey) return null;
-  const lease = ensureCoordination(ctx.state).leases[leaseKey(ctx.liveId, graphKey)];
+const pageCoordKey = (page, platform = 'facebook') => {
+  if (platform === 'tiktok') {
+    const username = tiktokUsername(page);
+    if (username) return 'username:' + username;
+    // Chưa có @handle/URL profile: tên nhập giống nhau vẫn nhận diện cùng
+    // profile worker; tên hiển thị khác nhau thì không đoán là cùng tài khoản.
+    return page?.name ? 'name:' + textKey(page.name) : '';
+  }
+  return String(page?.graphId || '').trim()
+    || (page?.name ? 'name:' + textKey(page.name) : '');
+};
+const leaseKey = (liveKey, targetKey) => `${liveKey}|${targetKey}`;
+function activeLease(ctx, targetKey, at = now()) {
+  if (!targetKey) return null;
+  const leases = ensureCoordination(ctx.state).leases;
+  const lease = leases[leaseKey(ctx.liveKey, targetKey)]
+    || (ctx.platform === 'facebook' ? leases[leaseKey(ctx.liveId, targetKey)] : null);
   return lease && lease.expiresAt > at ? lease : null;
 }
 function touchCoordination(ctx) {
@@ -435,12 +523,14 @@ function touchCoordination(ctx) {
   c.updatedAt = now();
 }
 function reserveCoordinationPage(ctx, page, { itemId = '', expiresAt = now() + COORD_PAGE_LEASE_MS } = {}) {
-  const graphKey = pageCoordKey(page);
-  if (!graphKey) return false;
-  const existing = activeLease(ctx, graphKey);
+  const targetKey = pageCoordKey(page, ctx.platform);
+  if (!targetKey) return false;
+  const existing = activeLease(ctx, targetKey);
   if (existing && existing.ownerId !== ctx.ownerId) return false;
-  ensureCoordination(ctx.state).leases[leaseKey(ctx.liveId, graphKey)] = {
-    liveId: ctx.liveId, graphId: String(page.graphId || ''), pageKey: graphKey,
+  ensureCoordination(ctx.state).leases[leaseKey(ctx.liveKey, targetKey)] = {
+    platform: ctx.platform, liveKey: ctx.liveKey, liveId: ctx.liveId,
+    graphId: String(page.graphId || ''), username: ctx.platform === 'tiktok' ? tiktokUsername(page) : '',
+    pageKey: targetKey, targetKey,
     pageName: page.name || '', ownerId: ctx.ownerId, ownerLabel: ctx.ownerLabel,
     queueItemId: itemId || existing?.queueItemId || '', updatedAt: now(), expiresAt,
   };
@@ -448,19 +538,25 @@ function reserveCoordinationPage(ctx, page, { itemId = '', expiresAt = now() + C
   return true;
 }
 function releaseCoordinationLease(ctx, pageOrKey) {
-  const graphKey = typeof pageOrKey === 'string' ? pageOrKey : pageCoordKey(pageOrKey);
-  const key = leaseKey(ctx.liveId, graphKey);
-  const lease = ensureCoordination(ctx.state).leases[key];
-  if (lease?.ownerId === ctx.ownerId) { delete ensureCoordination(ctx.state).leases[key]; touchCoordination(ctx); return true; }
-  return false;
+  const targetKey = typeof pageOrKey === 'string' ? pageOrKey : pageCoordKey(pageOrKey, ctx.platform);
+  const leases = ensureCoordination(ctx.state).leases;
+  let released = false;
+  for (const key of [leaseKey(ctx.liveKey, targetKey), leaseKey(ctx.liveId, targetKey)]) {
+    if (leases[key]?.ownerId === ctx.ownerId) { delete leases[key]; released = true; }
+  }
+  if (released) touchCoordination(ctx);
+  return released;
 }
-function releaseCoordinationForAccount(state, email, liveId = '') {
+function releaseCoordinationForAccount(state, email, liveKey = '', platform = '') {
   if (!state || !email) return 0;
   const ownerId = coordOwnerId(email);
   const c = ensureCoordination(state);
   let released = 0;
   for (const [key, lease] of Object.entries(c.leases)) {
-    if (lease.ownerId === ownerId && (!liveId || String(lease.liveId) === String(liveId))) {
+    const sameLive = !liveKey || String(lease.liveKey || lease.liveId || '') === String(liveKey)
+      || String(lease.liveId || '') === String(liveKey);
+    const samePlatform = !platform || !lease.platform || lease.platform === platform;
+    if (lease.ownerId === ownerId && sameLive && samePlatform) {
       delete c.leases[key]; released++;
     }
   }
@@ -491,32 +587,35 @@ function coordinationStatus(ctx) {
   const limits = coordinationLimits(ctx);
   const at = now();
   const leases = Object.values(ensureCoordination(ctx.state).leases)
-    .filter(lease => String(lease.liveId) === ctx.liveId && lease.expiresAt > at)
+    .filter(lease => String(lease.liveKey || lease.liveId) === ctx.liveKey && lease.expiresAt > at)
     .sort((a, b) => String(a.pageName).localeCompare(String(b.pageName)))
-    .map(lease => ({ graphId: lease.graphId, pageName: lease.pageName,
-      ownerLabel: lease.ownerLabel, mine: lease.ownerId === ctx.ownerId, expiresAt: lease.expiresAt }));
+    .map(lease => ({ platform: lease.platform || ctx.platform, graphId: lease.graphId || '',
+      username: lease.username || '', targetKey: lease.targetKey || lease.pageKey || '',
+      pageName: lease.pageName, ownerLabel: lease.ownerLabel,
+      mine: lease.ownerId === ctx.ownerId, expiresAt: lease.expiresAt }));
   const sentHourGlobal = coordinationQueue(ctx)
     .filter(q => q.status === 'sent' && q.sentMode !== 'dry_run' && q.sentAt > at - 3600e3).length;
   return {
-    liveId: ctx.liveId, participants: limits.participants.length,
+    platform: ctx.platform, liveKey: ctx.liveKey, liveId: ctx.liveId, participants: limits.participants.length,
     activeParticipants: limits.participants.filter(x => x.stream.runState === 'running').length,
     ownerLabel: ctx.ownerLabel, leases,
     globalSpacingSec: limits.spacingSec, globalHourlyLimit: limits.hourlyLimit, sentHourGlobal,
   };
 }
-function registerCoordinationTranscript(ctx, text) {
+function registerCoordinationTranscript(ctx, text, { checkOnly = false } = {}) {
   const normalized = textKey(text).slice(0, 1000);
   if (!normalized) return { duplicate: false };
   const c = ensureCoordination(ctx.state);
   const at = now();
   for (const entry of Object.values(c.transcripts)) {
-    if (String(entry.liveId) !== ctx.liveId) continue;
+    if (String(entry.liveKey || entry.liveId) !== ctx.liveKey) continue;
     if ((entry.owners?.[ctx.ownerId] || 0) > at
         && (entry.normalized === normalized || textSimilarity(entry.normalized, normalized) >= 0.92))
       return { duplicate: true };
   }
-  const fingerprint = crypto.createHash('sha256').update(ctx.liveId + '|' + normalized).digest('hex').slice(0, 24);
-  const entry = c.transcripts[fingerprint] ||= { liveId: ctx.liveId, normalized, owners: {}, updatedAt: at };
+  if (checkOnly) return { duplicate: false };
+  const fingerprint = crypto.createHash('sha256').update(ctx.liveKey + '|' + normalized).digest('hex').slice(0, 24);
+  const entry = c.transcripts[fingerprint] ||= { liveKey: ctx.liveKey, liveId: ctx.liveId, normalized, owners: {}, updatedAt: at };
   entry.normalized = normalized; entry.updatedAt = at;
   entry.owners[ctx.ownerId] = at + COORD_TRANSCRIPT_WINDOW_MS;
   touchCoordination(ctx);
@@ -1112,7 +1211,7 @@ async function genQueue(st, text, source, opts = {}) {
   if (isSkippableTranscript(text)) { log(st, 'info', 'Transcript rỗng/thưa — SKIP, không sinh comment'); return []; }
   const ctx = coordinationContext(st, opts);
   if (ctx) {
-    const registered = registerCoordinationTranscript(ctx, text);
+    const registered = registerCoordinationTranscript(ctx, text, { checkOnly: true });
     if (registered.duplicate) {
       log(st, 'info', 'Điều phối cùng live: transcript này đã sinh cho tài khoản này trong 90 giây — SKIP trùng worker');
       return [];
@@ -1136,21 +1235,22 @@ async function genQueue(st, text, source, opts = {}) {
   // Cùng live + pool Page giống nhau: Page đang được tài khoản khác giữ thì
   // không chọn nữa. Page của chính mình vẫn dùng tiếp được.
   let pages = ctx ? allPages.filter(page => {
-    const lease = activeLease(ctx, pageCoordKey(page));
+    const lease = activeLease(ctx, pageCoordKey(page, ctx.platform));
     return !lease || lease.ownerId === ctx.ownerId;
   }) : allPages;
   if (ctx && coordinationLimits(ctx).participants.filter(x => x.stream.runState === 'running').length > 1) {
     // Đang có từ 2 tài khoản cùng live: mỗi tài khoản bám Page đích đã giữ
     // của mình (kể cả transcript sinh 2 comment) để không chiếm hết pool
     // giống nhau và luôn chừa Page khác cho tài khoản còn lại.
-    const ownLeased = pages.filter(page => activeLease(ctx, pageCoordKey(page))?.ownerId === ctx.ownerId);
+    const ownLeased = pages.filter(page => activeLease(ctx, pageCoordKey(page, ctx.platform))?.ownerId === ctx.ownerId);
     if (ownLeased.length) pages = ownLeased;
   }
   const recentWindow = Math.min(240, Math.max(30, pages.length * 2));
   if (ctx && allPages.length && !pages.length) {
-    log(st, 'warn', 'Điều phối cùng live: mọi Page đang được tài khoản khác giữ — SKIP sinh để không trùng Page đích');
+    log(st, 'warn', `Điều phối cùng live: mọi ${st.platform === 'tiktok' ? 'tài khoản TikTok' : 'Page'} đang được tài khoản khác giữ — SKIP sinh để không trùng đích`);
     return [];
   }
+  if (ctx) registerCoordinationTranscript(ctx, text);
   const recentTexts = ctx ? coordinationRecentTexts(ctx) : st.queue.slice(-recentWindow).map(q => q.text);
   const recentKeys = new Set(recentTexts.map(q => textKey(q)));
   const made = [];
@@ -1163,8 +1263,8 @@ async function genQueue(st, text, source, opts = {}) {
     // Page đang cooldown (rate-limit) tự bị loại ở filter trên.
     const candidatePages = ctx && made.length
       && coordinationLimits(ctx).participants.filter(x => x.stream.runState === 'running').length > 1
-      ? pages.filter(page => pageCoordKey(page) === pageCoordKey(made[0].coordination?.graphId
-          ? { graphId: made[0].coordination.graphId } : pages.find(x => x.id === made[0].pageId)))
+      ? pages.filter(page => pageCoordKey(page, ctx.platform)
+          === (made[0].coordination?.targetKey || pageCoordKey(pages.find(x => x.id === made[0].pageId), ctx.platform)))
       : pages;
     const page = candidatePages.length
       ? [...candidatePages].sort((a, b) => (a.lastAssignedAt || a.lastUsedAt || 0) - (b.lastAssignedAt || b.lastUsedAt || 0)
@@ -1205,9 +1305,10 @@ async function genQueue(st, text, source, opts = {}) {
       // spacingMin lớn nhất trong các tài khoản đang chạy cùng live.
       const limits = coordinationLimits(ctx);
       const globalBase = Math.max(0, ...coordinationQueue(ctx)
-        .filter(q => q.status === 'pending' || q.status === 'dispatching' || q.status === 'sent')
-        .map(q => q.status === 'sent' ? (q.sentAt || 0)
-          : Math.max(q.scheduledAt || 0, q.claimedAt || 0)));
+        .filter(q => ['pending', 'dispatching', 'sent', 'dry_run', 'needs_review'].includes(q.status))
+        .map(q => ['sent', 'dry_run'].includes(q.status) ? (q.sentAt || 0)
+          : q.status === 'needs_review' ? (q.failedAt || q.claimedAt || 0)
+            : Math.max(q.scheduledAt || 0, q.claimedAt || 0)));
       if (globalBase) scheduledAt = Math.max(scheduledAt, globalBase + limits.spacingSec * 1000);
     }
     st.lastScheduledAt = scheduledAt;
@@ -1216,7 +1317,7 @@ async function genQueue(st, text, source, opts = {}) {
       status: 'pending', approved: st.autoApprove !== false, createdAt: now(), scheduledAt, gapSec: gap,
       transcript: String(text || '').slice(0, 500), externalId: '', error: '', attempts: 0,
       idempotencyKey: id(),
-      coordination: ctx && page ? { liveId: ctx.liveId, graphId: page.graphId || '', ownerLabel: ctx.ownerLabel } : undefined,
+      coordination: ctx && page ? { platform: ctx.platform, liveKey: ctx.liveKey, liveId: ctx.liveId, graphId: page.graphId || '', username: ctx.platform === 'tiktok' ? tiktokUsername(page) : '', targetKey: pageCoordKey(page, ctx.platform), ownerLabel: ctx.ownerLabel } : undefined,
     };
     if (ctx && page && !reserveCoordinationPage(ctx, page, {
       itemId: item.id, expiresAt: Math.max(now() + COORD_PAGE_LEASE_MS, scheduledAt + CLAIM_LEASE_MS),
@@ -1230,10 +1331,8 @@ async function genQueue(st, text, source, opts = {}) {
   const sourceSummary = made.map(m => m.generationSource || m.source).join(',') || 'skip';
   log(st, made.length ? 'ok' : 'warn', `Transcript (${source}/${sourceSummary}) → ${made.length} comment: ` + made.map(m => m.text).join(' '));
   if (!pages.length && made.length) log(st, 'warn', 'Chưa có Page/tài khoản bật — comment chờ gán Page');
-  if (ctx && allPages.length && !pages.length)
-    log(st, 'warn', 'Điều phối cùng live: mọi Page đang được tài khoản khác giữ, chưa sinh comment để tránh trùng Page đích');
   if (ctx && made.length)
-    log(st, 'info', `Điều phối cùng live ${ctx.liveId}: ${ctx.ownerLabel} giữ ${[...new Set(made.map(m => m.pageName).filter(Boolean))].join(', ') || 'chưa gán Page'}`);
+    log(st, 'info', `Điều phối cùng live ${ctx.liveKey}: ${ctx.ownerLabel} giữ ${[...new Set(made.map(m => m.coordination?.username ? '@' + m.coordination.username : m.pageName).filter(Boolean))].join(', ') || 'chưa gán đích'}`);
   return made;
 }
 
@@ -1271,13 +1370,13 @@ async function dispatch(st, item, opts = {}) {
     return { cancelled: true, error: item.error };
   }
   if (ctx && assignedPage) {
-    const lease = activeLease(ctx, pageCoordKey(assignedPage));
+    const lease = activeLease(ctx, pageCoordKey(assignedPage, ctx.platform));
     if (lease && lease.ownerId !== ctx.ownerId) {
       // Lease của mình đã hết hạn và tài khoản kia đã giữ Page này: gán lại
       // Page khác trong pool, không claim/gửi trùng Graph Page ID.
       const replacement = st.pages.filter(p => p.enabled && p.token && !(p.cooldownUntil > now())
         && p.id !== assignedPage.id
-        && (!activeLease(ctx, pageCoordKey(p)) || activeLease(ctx, pageCoordKey(p)).ownerId === ctx.ownerId))
+        && (!activeLease(ctx, pageCoordKey(p, ctx.platform)) || activeLease(ctx, pageCoordKey(p, ctx.platform)).ownerId === ctx.ownerId))
         .sort((a, b) => (a.lastAssignedAt || a.lastUsedAt || 0) - (b.lastAssignedAt || b.lastUsedAt || 0))[0];
       if (!replacement) {
         item.scheduledAt = now() + 30e3; item.retryAt = item.scheduledAt;
@@ -1291,7 +1390,7 @@ async function dispatch(st, item, opts = {}) {
   }
   if (!assignedPage) {
     assignedPage = st.pages.filter(p => p.enabled && (st.platform === 'tiktok' || p.token) && !(p.cooldownUntil > now())
-      && (!ctx || !activeLease(ctx, pageCoordKey(p)) || activeLease(ctx, pageCoordKey(p)).ownerId === ctx.ownerId))
+      && (!ctx || !activeLease(ctx, pageCoordKey(p, ctx.platform)) || activeLease(ctx, pageCoordKey(p, ctx.platform)).ownerId === ctx.ownerId))
       .sort((a, b) => (a.lastAssignedAt || a.lastUsedAt || 0) - (b.lastAssignedAt || b.lastUsedAt || 0))[0];
     if (!assignedPage && st.mode === 'eaa_live' && st.platform === 'facebook')
       return { postponed: true, error: 'Chưa có Page bật để gán' }; // không đốt attempts
@@ -1336,7 +1435,7 @@ async function dispatch(st, item, opts = {}) {
       item.error = 'Page đích vừa được tài khoản khác giữ trên cùng live — hoãn để gán lại';
       return { postponed: true, coordination: true, error: item.error, retryAt: item.retryAt };
     }
-    item.coordination = { liveId: ctx.liveId, graphId: assignedPage?.graphId || '', ownerLabel: ctx.ownerLabel };
+    item.coordination = { platform: ctx.platform, liveKey: ctx.liveKey, liveId: ctx.liveId, graphId: assignedPage?.graphId || '', username: ctx.platform === 'tiktok' ? tiktokUsername(assignedPage) : '', targetKey: assignedPage ? pageCoordKey(assignedPage, ctx.platform) : '', ownerLabel: ctx.ownerLabel };
   }
   // Claim + lưu TRƯỚC khi gọi Graph: crash/race sau bước này không gửi trùng lặng lẽ
   item.status = 'dispatching'; item.claimedAt = now(); item.claimId = id();
@@ -1440,6 +1539,131 @@ async function dispatchDue(st, opts = {}) {
   return { results, dispatched: results.filter(r => r.ok).length };
 }
 
+/* TikTok claim: worker pull là điểm gửi thật nên phải áp cùng điều phối như
+   dispatch Facebook tại thời điểm claim, không chỉ lúc sinh comment. Hàm này
+   chỉ claim tối đa 1 job; transaction/version của save() ở handler bảo vệ hai
+   worker/instance đồng thời, claimId + idempotencyKey giữ nguyên cho ack. */
+function claimTikTokJob(st, opts = {}) {
+  pruneStream(st);
+  const ctx = coordinationContext(st, opts);
+  for (const q of st.queue) {
+    if (q.status === 'pending' && q.pageId) {
+      const pg = st.pages.find(x => x.id === q.pageId);
+      if (!pg || !pg.enabled || pg.cooldownUntil > now()) {
+        if (ctx && pg && !pg.enabled) releaseCoordinationLease(ctx, pg);
+        q.pageId = null; q.pageName = '';
+        q.error = !pg ? 'Tài khoản TikTok đã bị xoá — chờ gán tài khoản khác'
+          : !pg.enabled ? 'Tài khoản TikTok đã tắt — chờ gán tài khoản khác'
+            : 'Tài khoản TikTok đang cooldown — chờ gán tài khoản khác';
+      }
+    }
+  }
+  if (st.runState !== 'running') return { items: [], coordination: ctx ? coordinationStatus(ctx) : null };
+  const sentHour = st.queue.filter(q => q.status === 'sent' && q.sentMode !== 'dry_run'
+    && q.sentAt > now() - 3600e3).length;
+  if (sentHour >= st.hourlyLimit) return { items: [], postponed: true, error: 'Đạt giới hạn/giờ',
+    coordination: ctx ? coordinationStatus(ctx) : null };
+  const due = st.queue
+    .filter(q => q.status === 'pending' && q.approved !== false
+      && (q.scheduledAt || 0) <= now() && (!q.retryAt || q.retryAt <= now()))
+    .sort((a, b) => (a.scheduledAt || 0) - (b.scheduledAt || 0));
+  const limits = ctx ? coordinationLimits(ctx) : null;
+  const globalQueue = ctx ? coordinationQueue(ctx) : [];
+  let claimed = null;
+  for (const item of due) {
+    let assignedPage = st.pages.find(pg => pg.id === item.pageId);
+    if (ctx) {
+      const duplicate = globalQueue.find(q => q.id !== item.id && q._ownerId !== ctx.ownerId
+        && ['pending', 'dispatching', 'sent', 'dry_run', 'needs_review'].includes(q.status)
+        && isNearDuplicateText(item.text, q.text)
+        && ((q.createdAt || 0) < (item.createdAt || 0) || q.status !== 'pending'));
+      if (duplicate) {
+        item.status = 'cancelled'; item.failedAt = now();
+        item.error = `Trùng nội dung với ${duplicate._ownerLabel} trên cùng live TikTok — huỷ để không đăng trùng`;
+        log(st, 'warn', `Điều phối TikTok cùng live: ${item.error}: “${item.text}”`);
+        continue;
+      }
+      const sentHourGlobal = globalQueue.filter(q => q.status === 'sent' && q.sentMode !== 'dry_run'
+        && q.sentAt > now() - 3600e3).length;
+      if (sentHourGlobal >= limits.hourlyLimit) {
+        item.error = `Đạt giới hạn toàn cục ${limits.hourlyLimit}/giờ trên cùng live TikTok`;
+        item.retryAt = now() + 30e3; item.scheduledAt = Math.max(item.scheduledAt || 0, item.retryAt);
+        log(st, 'warn', `Điều phối TikTok cùng live: hoãn claim, ${item.error}`);
+        break;
+      }
+      const lastGlobalAt = Math.max(0, ...globalQueue
+        .filter(q => q.id !== item.id && ['sent', 'dry_run', 'dispatching', 'needs_review'].includes(q.status))
+        .map(q => q.sentAt || q.failedAt || q.claimedAt || 0));
+      const nextGlobalAt = lastGlobalAt ? lastGlobalAt + limits.spacingSec * 1000 : 0;
+      if (nextGlobalAt > now()) {
+        item.scheduledAt = Math.max(item.scheduledAt || 0, nextGlobalAt);
+        item.retryAt = nextGlobalAt;
+        item.error = `Chờ giãn cách toàn cục ${limits.spacingSec}s trên cùng live TikTok`;
+        log(st, 'info', `Điều phối TikTok cùng live: ${item.error}`);
+        break;
+      }
+    }
+    if (assignedPage && ctx) {
+      const lease = activeLease(ctx, pageCoordKey(assignedPage, ctx.platform));
+      if (lease && lease.ownerId !== ctx.ownerId) {
+        const replacement = st.pages.filter(pg => pg.enabled && !(pg.cooldownUntil > now())
+          && pg.id !== assignedPage.id
+          && (!activeLease(ctx, pageCoordKey(pg, ctx.platform))
+            || activeLease(ctx, pageCoordKey(pg, ctx.platform)).ownerId === ctx.ownerId))
+          .sort((a, b) => (a.lastAssignedAt || a.lastUsedAt || 0) - (b.lastAssignedAt || b.lastUsedAt || 0))[0];
+        if (!replacement) {
+          item.scheduledAt = now() + 30e3; item.retryAt = item.scheduledAt;
+          item.error = `Tài khoản TikTok ${tiktokUsername(assignedPage) ? '@' + tiktokUsername(assignedPage) : assignedPage.name} đang được ${lease.ownerLabel} giữ trên cùng live — chờ lease hết hạn hoặc bật thêm tài khoản`;
+          log(st, 'warn', `Điều phối TikTok cùng live: hoãn claim, ${item.error}`);
+          continue;
+        }
+        log(st, 'info', `Điều phối TikTok cùng live: ${assignedPage.name} đang do ${lease.ownerLabel} giữ, gán lại ${replacement.name} cho ${ctx.ownerLabel}`);
+        assignedPage = replacement; item.pageId = replacement.id; item.pageName = replacement.name;
+      }
+    }
+    if (!assignedPage) {
+      assignedPage = st.pages.filter(pg => pg.enabled && !(pg.cooldownUntil > now())
+        && (!ctx || !activeLease(ctx, pageCoordKey(pg, ctx.platform))
+          || activeLease(ctx, pageCoordKey(pg, ctx.platform)).ownerId === ctx.ownerId))
+        .sort((a, b) => (a.lastAssignedAt || a.lastUsedAt || 0) - (b.lastAssignedAt || b.lastUsedAt || 0))[0];
+      if (!assignedPage) {
+        item.scheduledAt = now() + 30e3; item.retryAt = item.scheduledAt;
+        item.error = ctx
+          ? 'Mọi tài khoản TikTok khả dụng đang được tài khoản tool khác giữ trên cùng live — hoãn claim'
+          : 'Chưa có tài khoản TikTok bật để gán';
+        log(st, 'warn', `TikTok workerPoll: ${item.error}`);
+        continue;
+      }
+      item.pageId = assignedPage.id; item.pageName = assignedPage.name;
+    }
+    if (ctx && !reserveCoordinationPage(ctx, assignedPage, {
+      itemId: item.id, expiresAt: now() + Math.max(COORD_PAGE_LEASE_MS, WORKER_LEASE_MS),
+    })) {
+      item.scheduledAt = now() + 30e3; item.retryAt = item.scheduledAt;
+      item.error = 'Tài khoản TikTok đích vừa được tài khoản tool khác giữ trên cùng live — hoãn claim';
+      continue;
+    }
+    item.coordination = ctx ? { platform: 'tiktok', liveKey: ctx.liveKey, liveId: ctx.liveId,
+      graphId: '', username: tiktokUsername(assignedPage),
+      targetKey: pageCoordKey(assignedPage, 'tiktok'), ownerLabel: ctx.ownerLabel } : item.coordination;
+    item.status = 'dispatching'; item.claimedAt = now(); item.claimId = id();
+    item.claimExpiresAt = now() + WORKER_LEASE_MS;
+    item.attempts = (item.attempts || 0) + 1; item.idempotencyKey ||= item.id;
+    assignedPage.lastAssignedAt = now();
+    claimed = item;
+    break;
+  }
+  // Các job due còn lại giãn lại theo spacing toàn cục (hoặc riêng nếu không
+  // điều phối) để hai worker không burst khi cùng poll.
+  const restSpacingSec = limits?.spacingSec || st.spacingMin || 45;
+  due.filter(q => q !== claimed && q.status === 'pending').forEach((item, i) => {
+    if ((item.retryAt || 0) > now()) return;
+    item.scheduledAt = now() + restSpacingSec * 1000 * (i + 1);
+    item.retryAt = 0;
+  });
+  return { items: claimed ? [claimed] : [], coordination: ctx ? coordinationStatus(ctx) : null };
+}
+
 /* Verify token FB: đổi System User/user token sang Page token qua /me/accounts,
    kiểm tra quyền pages_manage_engagement khi Graph trả danh sách quyền. */
 async function verifyFbToken(plainToken, hint = '') {
@@ -1520,7 +1744,7 @@ async function emergencyStop(req, res, b) {
       const w = ws(s, sess.email);
       const st = w[b.stream === 'tiktok' ? 'tiktok' : 'fb'];
       st.runState = 'stopped';
-      if (st.platform === 'facebook') releaseCoordinationForAccount(s, sess.email, st.liveObjectId);
+      releaseCoordinationForAccount(s, sess.email, streamCoordinationKey(st), st.platform);
       let cancelled = 0;
       for (const q of st.queue) if (q.status === 'pending') {
         q.status = 'cancelled'; q.failedAt = now(); q.error = 'Dừng khẩn cấp'; cancelled++;
@@ -1528,7 +1752,7 @@ async function emergencyStop(req, res, b) {
       log(st, 'warn', `DỪNG KHẨN CẤP: đã huỷ ${cancelled} comment chờ gửi`);
       pruneAll(s);
       await save(s); // ghi có điều kiện ETag; xung đột -> vòng lặp load lại
-      return send(200, { ok: true, emergencyStop: true, cancelled, fb: pubStream(w.fb, coordOpts(s, sess.email)), tiktok: pubStream(w.tiktok) });
+      return send(200, { ok: true, emergencyStop: true, cancelled, fb: pubStream(w.fb, coordOpts(s, sess.email)), tiktok: pubStream(w.tiktok, coordOpts(s, sess.email)) });
     } catch (e) {
       lastErr = e;
       if (!isStateConflict(e)) break;
@@ -1618,7 +1842,7 @@ async function runHandler(req, res, parsedBody) {
       if (!sess) { if (migrated) await save(s); return send(200, { authed: false }); }
       const w = ws(s, sess.email);
       if (migrated) await save(s);
-      return send(200, { authed: true, email: sess.email, role: ACCOUNTS[sess.email], fb: pubStream(w.fb, coordOpts(s, sess.email)), tiktok: pubStream(w.tiktok) });
+      return send(200, { authed: true, email: sess.email, role: ACCOUNTS[sess.email], fb: pubStream(w.fb, coordOpts(s, sess.email)), tiktok: pubStream(w.tiktok, coordOpts(s, sess.email)) });
     }
 
     const b = parsedBody ?? {};
@@ -1704,13 +1928,13 @@ async function runHandler(req, res, parsedBody) {
         st.workerLastSeenAt = now(); st.workerStatus = String(b.status || 'running').slice(0, 50);
         const heartbeatCtx = coordinationContext(st, coordOpts(s, email));
         if (heartbeatCtx && st.runState === 'running') {
-          // Worker còn sống thì gia hạn lease Page đang có pending sắp hết hạn;
-          // worker chết/không heartbeat thì lease tự hết hạn và tài khoản kia dùng được.
-          for (const q of st.queue.filter(x => x.status === 'pending' && x.pageId)) {
-            const page = st.pages.find(x => x.id === q.pageId);
-            const lease = page ? activeLease(heartbeatCtx, pageCoordKey(page)) : null;
-            if (page && lease?.ownerId === heartbeatCtx.ownerId && lease.expiresAt < now() + 2 * 60e3)
-              reserveCoordinationPage(heartbeatCtx, page, { itemId: q.id });
+          // Worker còn sống thì gia hạn lease đích của mình sắp hết hạn để hai
+          // tài khoản không đổi đích giữa phiên; worker chết/không heartbeat
+          // thì lease tự hết hạn và tài khoản kia dùng được.
+          for (const page of st.pages.filter(x => x.enabled)) {
+            const lease = activeLease(heartbeatCtx, pageCoordKey(page, heartbeatCtx.platform));
+            if (lease?.ownerId === heartbeatCtx.ownerId && lease.expiresAt < now() + 2 * 60e3)
+              reserveCoordinationPage(heartbeatCtx, page, { itemId: lease.queueItemId || '' });
           }
         }
         // Heartbeat worker = nhịp scheduler thay cron Vercel Hobby (1 lần/ngày):
@@ -1748,33 +1972,19 @@ async function runHandler(req, res, parsedBody) {
       }
       if (st.platform !== 'tiktok') return send(400, { error: 'workerPoll/workerAck chỉ cho stream tiktok' });
       if (b.action === 'workerPoll') {
-        pruneStream(st);
-        const limit = 1; // chống burst: worker nhận từng job một, job còn lại giãn lại
-        for (const q of st.queue) { // Page tắt/xoá sau xếp hàng: huỷ, worker không nhận job
-          if (q.status === 'pending' && q.pageId) {
-            const pg = st.pages.find(x => x.id === q.pageId);
-            if (!pg || !pg.enabled) { q.status = 'cancelled'; q.failedAt = now(); q.error = pg ? 'Page đã tắt trước khi gửi' : 'Page đã bị xoá trước khi gửi'; }
-          }
-        }
-        const sentHour = st.queue.filter(q => q.status === 'sent' && q.sentMode !== 'dry_run' && q.sentAt > now() - 3600e3).length;
-        const items = st.runState === 'running' && sentHour < st.hourlyLimit
-          ? st.queue.filter(q => q.status === 'pending' && q.approved !== false
-              && (q.scheduledAt || 0) <= now() && (!q.retryAt || q.retryAt <= now()))
-              .sort((a, b2) => (a.scheduledAt || 0) - (b2.scheduledAt || 0))
-          : [];
-        items.slice(1).forEach((item, i) => { item.scheduledAt = now() + (st.spacingMin || 45) * 1000 * (i + 1); });
-        items.length = Math.min(items.length, limit);
-        for (const item of items) { // claim + lưu trước khi trả cho worker
-          item.status = 'dispatching'; item.claimedAt = now(); item.claimId = id();
-          item.claimExpiresAt = now() + WORKER_LEASE_MS;
-          item.attempts = (item.attempts || 0) + 1; item.idempotencyKey ||= item.id;
-        }
+        const claim = claimTikTokJob(st, coordOpts(s, email));
+        if (claim.coordination) config.coordination = claim.coordination;
+        config.pending = st.queue.filter(q => q.status === 'pending').length;
+        config.dispatching = st.queue.filter(q => q.status === 'dispatching').length;
         await save(s);
         return send(200, {
           ok: true, config, liveUrl: st.liveUrl, dryRun: st.mode !== 'eaa_live',
-          items: items.map(q => ({
-            id: q.id, text: q.text, pageId: q.pageId, pageName: q.pageName, liveUrl: st.liveUrl,
-            scheduledAt: q.scheduledAt, idempotencyKey: q.idempotencyKey, claimId: q.claimId,
+          items: claim.items.map(q => ({
+            id: q.id, text: q.text, pageId: q.pageId, pageName: q.pageName,
+            username: q.coordination?.username || tiktokUsername(st.pages.find(pg => pg.id === q.pageId)),
+            liveUrl: st.liveUrl, scheduledAt: q.scheduledAt,
+            idempotencyKey: q.idempotencyKey, claimId: q.claimId,
+            coordination: q.coordination || null,
           })),
         });
       }
@@ -1784,6 +1994,8 @@ async function runHandler(req, res, parsedBody) {
       if (item.status === 'sent' || item.status === 'dry_run') { await save(s); return send(200, { ok: true, duplicate: true, status: item.status, externalId: item.externalId }); }
       if (item.status !== 'dispatching') return send(409, { error: 'comment không ở trạng thái đang gửi (status=' + item.status + ')' });
       if (!b.claimId || !item.claimId || b.claimId !== item.claimId) return send(409, { error: 'claim đã hết hạn/đã được worker khác nhận' });
+      const ackCtx = coordinationContext(st, coordOpts(s, email));
+      const ackPage = st.pages.find(pg => pg.id === item.pageId);
       let result;
       if (b.status === 'needs_review') {
         // Worker đã bấm gửi nhưng không kiểm chứng được: terminal, không tự retry gây trùng
@@ -1803,10 +2015,31 @@ async function runHandler(req, res, parsedBody) {
         log(st, 'ok', `${st.mode === 'eaa_live' ? 'THẬT' : 'DRY-RUN'} · TikTok worker · ${item.pageName}: “${item.text}”`);
         result = { ok: true };
       } else {
-        result = failItem(st, item, b.error || 'Worker gửi lỗi');
+        const workerError = String(b.error || 'Worker gửi lỗi');
+        if (ackPage && /chưa đăng nhập|phiên hết hạn|login required|session expired|profile.*(?:login|đăng nhập)/i.test(workerError)) {
+          // Profile/session hỏng là lỗi của tài khoản đích, không đốt attempts
+          // của comment: tắt tài khoản đó, nhả lease và trả job chờ đích khác.
+          ackPage.enabled = false; ackPage.verificationStatus = 'login_required';
+          ackPage.tokenError = workerError.slice(0, 500);
+          if (ackCtx) releaseCoordinationLease(ackCtx, ackPage);
+          item.status = 'pending'; item.pageId = null; item.pageName = ''; item.claimedAt = 0;
+          item.claimId = ''; item.claimExpiresAt = 0;
+          item.attempts = Math.max(0, (item.attempts || 1) - 1);
+          item.retryAt = now() + 1000; item.scheduledAt = Math.max(item.scheduledAt || 0, item.retryAt);
+          item.error = 'Profile TikTok chưa đăng nhập/phiên hết hạn — đã tắt tài khoản đích, comment chờ gán tài khoản khác';
+          log(st, 'error', `Tắt tài khoản TikTok ${ackPage.name}: ${item.error}`);
+          result = { ok: true, postponed: true, reassigned: true, error: item.error };
+        } else {
+          result = failItem(st, item, workerError);
+          // Worker lỗi tới terminal thì nhả đích; còn retry thì giữ lease để
+          // tài khoản tool kia không claim cùng username trong lúc job chờ lại.
+          if (item.status === 'failed' && ackCtx && ackPage) releaseCoordinationLease(ackCtx, ackPage);
+        }
       }
       pruneAll(s); await save(s);
-      return send(200, { ok: true, ...result, status: item.status });
+      const freshAckCtx = coordinationContext(st, coordOpts(s, email));
+      return send(200, { ok: true, ...result, status: item.status,
+        coordination: freshAckCtx ? coordinationStatus(freshAckCtx) : null });
     }
 
     const sess = auth(req, s);
@@ -1823,36 +2056,48 @@ async function runHandler(req, res, parsedBody) {
       return send(200, { ok: true }, { 'Set-Cookie': 'session=; Path=/; HttpOnly; Secure; Max-Age=0' });
     }
     if (b.action === 'saveSession') {
-      const oldLive = st.liveObjectId || st.liveUrl;
+      const oldLiveKey = streamCoordinationKey(st);
       st.liveUrl = b.liveUrl || ''; st.liveTitle = b.liveTitle || '';
       const manual = String(b.liveObjectId || '').trim();
-      if (manual) {
+      if (st.platform === 'tiktok') {
+        if (manual && !/^\d{5,}$/.test(manual))
+          return send(400, { error: 'Room ID TikTok phải là dãy số (từ 5 chữ số), hoặc để trống để tách từ link live' });
+        st.liveObjectId = manual;
+        st.liveCoordKey = parseTikTokLiveKey(st.liveUrl, manual);
+        st.liveSlug = st.liveCoordKey;
+        st.liveNeedsResolve = !!st.liveUrl && !st.liveCoordKey;
+      } else if (manual) {
         if (!/^\d{5,}$/.test(manual)) return send(400, { error: 'Graph object ID phải là dãy số (từ 5 chữ số)' });
         st.liveObjectId = manual; st.liveSlug = ''; st.liveNeedsResolve = false;
+        st.liveCoordKey = streamCoordinationKey(st);
       } else {
         const parsed = parseFbId(st.liveUrl);
         st.liveObjectId = parsed.id || ''; st.liveSlug = parsed.slug || '';
         st.liveNeedsResolve = !!parsed.needsResolve;
-        if (parsed.needsResolve && st.platform === 'facebook' && process.env.FB_RESOLVE !== '0') {
+        if (parsed.needsResolve && process.env.FB_RESOLVE !== '0') {
           try {
             const resolved = await resolveFbUrl(st.liveUrl);
             if (resolved?.id) { st.liveObjectId = resolved.id; st.liveNeedsResolve = false; }
           } catch { /* giữ slug + cờ needsResolve */ }
         }
+        st.liveCoordKey = streamCoordinationKey(st);
       }
-      const newLive = st.liveObjectId || st.liveUrl;
-      if (oldLive && newLive && oldLive !== newLive) {
-        if (st.platform === 'facebook') releaseCoordinationForAccount(s, email, oldLive);
+      const newLiveKey = streamCoordinationKey(st);
+      if (oldLiveKey && oldLiveKey !== newLiveKey) {
+        releaseCoordinationForAccount(s, email, oldLiveKey, st.platform);
         let cancelled = 0;
         for (const q of st.queue) if (q.status === 'pending') { q.status = 'cancelled'; q.failedAt = now(); q.error = 'Đổi phiên live'; cancelled++; }
         st.transcripts = []; st.lastScheduledAt = 0; st.sessionStartedAt = now();
         if (cancelled) log(st, 'warn', `Đổi phiên live: huỷ ${cancelled} comment hàng chờ live cũ`);
       }
-      extra = { liveObjectId: st.liveObjectId, liveNeedsResolve: st.liveNeedsResolve, liveSlug: st.liveSlug };
+      extra = { liveObjectId: st.liveObjectId, liveCoordKey: newLiveKey,
+        liveNeedsResolve: st.liveNeedsResolve, liveSlug: st.liveSlug };
       log(st, st.liveNeedsResolve ? 'warn' : 'info',
         'Lưu phiên live ' + st.liveUrl + (st.liveNeedsResolve
-          ? ` — link rút gọn (${st.liveSlug}) chưa resolve được, cần dán Graph object ID thật`
-          : st.liveObjectId ? ' · Graph ID ' + st.liveObjectId : ''));
+          ? (st.platform === 'tiktok'
+            ? ' — chưa tách được khóa live TikTok; dùng link /@host/live, link share vt/vm.tiktok.com hoặc nhập Room ID'
+            : ` — link rút gọn (${st.liveSlug}) chưa resolve được, cần dán Graph object ID thật`)
+          : newLiveKey ? ' · khóa điều phối ' + newLiveKey : ''));
     } else if (b.action === 'saveSettings' || b.action === 'saveBankSettings') {
       const added = b.action === 'saveBankSettings' ? addBankLines(st, b.text) : 0;
       if (b.bankRatio !== undefined) st.bankRatio = Math.max(0, Math.min(100, +b.bankRatio || 0));
@@ -1876,6 +2121,7 @@ async function runHandler(req, res, parsedBody) {
           personaKnowledge: entry?.personaKnowledge || 'low', personaSpelling: entry?.personaSpelling || 'natural',
           personaProfile: entry?.personaProfile || '', personaNotes: entry?.personaNotes || '', note: entry?.note || '',
           sentCount: 0, verificationStatus: plainToken ? 'verified' : 'awaiting_token', tokenError: '',
+          username: st.platform === 'tiktok' ? tiktokUsername(entry) : '',
         };
         try {
           if (st.platform === 'facebook' && plainToken) {
@@ -1884,10 +2130,12 @@ async function runHandler(req, res, parsedBody) {
             page.graphId = v.id; page.name = v.name; page.verifiedAt = now();
             page.token = encryptToken(v.token); page.tokenLast4 = v.token.slice(-4);
           }
-          const dup = dupGraphId(st, page.graphId);
-          if (dup) { results.push({ name: page.name, ok: false, error: 'Page đã có trong tool: ' + dup.name }); continue; }
+          const dup = st.platform === 'tiktok'
+            ? st.pages.find(x => pageCoordKey(x, 'tiktok') && pageCoordKey(x, 'tiktok') === pageCoordKey(page, 'tiktok'))
+            : dupGraphId(st, page.graphId);
+          if (dup) { results.push({ name: page.name, ok: false, error: (st.platform === 'tiktok' ? 'Tài khoản TikTok' : 'Page') + ' đã có trong tool: ' + dup.name }); continue; }
           st.pages.push(page);
-          results.push({ name: page.name, graphId: page.graphId, ok: true });
+          results.push({ name: page.name, graphId: page.graphId, username: page.username || '', ok: true });
         } catch (e) { results.push({ name: page.name, ok: false, error: String(e.message || e) }); }
       }
       extra = { bulkResults: results, addedPages: results.filter(r => r.ok).length };
@@ -1895,14 +2143,19 @@ async function runHandler(req, res, parsedBody) {
     } else if (b.action === 'bulkPages') {
       const ids = new Set(Array.isArray(b.ids) ? b.ids : []);
       let changed = 0;
+      const bulkCtx = coordinationContext(st, coordOpts(s, email));
       if (b.op === 'delete') {
+        if (bulkCtx) for (const pg of st.pages.filter(x => ids.has(x.id))) releaseCoordinationLease(bulkCtx, pg);
         const before = st.pages.length;
         st.pages = st.pages.filter(x => !ids.has(x.id)); changed = before - st.pages.length;
         for (const q of st.queue) if (q.status === 'pending' && ids.has(q.pageId)) {
           q.status = 'cancelled'; q.failedAt = now(); q.error = 'Page đã bị xoá trước khi gửi';
         }
       } else {
-        for (const p of st.pages) if (ids.has(p.id)) { p.enabled = !!b.enabled; changed++; }
+        for (const p of st.pages) if (ids.has(p.id)) {
+          p.enabled = !!b.enabled; changed++;
+          if (!p.enabled && bulkCtx) releaseCoordinationLease(bulkCtx, p);
+        }
       }
       extra = { changed };
     } else if (b.action === 'bulkBank') {
@@ -1924,6 +2177,7 @@ async function runHandler(req, res, parsedBody) {
         personaKnowledge: b.personaKnowledge || 'low', personaSpelling: b.personaSpelling || 'natural',
         personaProfile: b.personaProfile || '', personaNotes: b.personaNotes || '', note: b.note || '',
         sentCount: 0, verificationStatus: plainToken ? 'verified' : 'awaiting_token', tokenError: '', tokenLast4: plainToken.slice(-4),
+        username: st.platform === 'tiktok' ? tiktokUsername(b) : '',
       };
       if (st.platform === 'facebook' && plainToken) {
         const v = await verifyFbToken(plainToken, b.graphId || b.name || '');
@@ -1931,16 +2185,18 @@ async function runHandler(req, res, parsedBody) {
         page.graphId = v.id; page.name = v.name; page.verifiedAt = now();
         page.token = encryptToken(v.token); page.tokenLast4 = v.token.slice(-4); page.verificationStatus = 'verified';
       }
-      const dupPage = dupGraphId(st, page.graphId);
-      if (dupPage) return send(400, { error: 'Page đã có trong tool: ' + dupPage.name + ' — không thêm trùng' });
+      const dupPage = st.platform === 'tiktok'
+        ? st.pages.find(x => pageCoordKey(x, 'tiktok') && pageCoordKey(x, 'tiktok') === pageCoordKey(page, 'tiktok'))
+        : dupGraphId(st, page.graphId);
+      if (dupPage) return send(400, { error: (st.platform === 'tiktok' ? 'Tài khoản TikTok' : 'Page') + ' đã có trong tool: ' + dupPage.name + ' — không thêm trùng' });
       st.pages.push(page);
       log(st, 'ok', 'Thêm ' + (st.platform === 'facebook' ? 'Page ' : 'tài khoản ') + page.name);
     } else if (b.action === 'togglePage') {
       const p = st.pages.find(x => x.id === b.id);
-      if (p) { p.enabled = !p.enabled; if (!p.enabled && st.platform === 'facebook') { const c = coordinationContext(st, coordOpts(s, email)); if (c) releaseCoordinationLease(c, p); } }
+      if (p) { p.enabled = !p.enabled; if (!p.enabled) { const c = coordinationContext(st, coordOpts(s, email)); if (c) releaseCoordinationLease(c, p); } }
     } else if (b.action === 'deletePage') {
       const deleting = st.pages.find(x => x.id === b.id);
-      if (deleting && st.platform === 'facebook') { const c = coordinationContext(st, coordOpts(s, email)); if (c) releaseCoordinationLease(c, deleting); }
+      if (deleting) { const c = coordinationContext(st, coordOpts(s, email)); if (c) releaseCoordinationLease(c, deleting); }
       st.pages = st.pages.filter(x => x.id !== b.id);
       for (const q of st.queue) if (q.status === 'pending' && q.pageId === b.id) {
         q.status = 'cancelled'; q.failedAt = now(); q.error = 'Page đã bị xoá trước khi gửi';
@@ -1953,7 +2209,7 @@ async function runHandler(req, res, parsedBody) {
       st.bank.forEach(x => { x.used = false; x.usedAt = 0; x.updatedAt = now(); });
       st.bankUpdatedAt = now(); log(st, 'info', 'Reset trạng thái đã dùng của kho cố định');
     } else if (b.action === 'addTranscript') {
-      if (isSkippableTranscript(b.text)) { extra = { skipped: true, dispatched: [] }; pruneAll(s); await save(s); return send(200, { ok: true, ...extra, fb: pubStream(w.fb, coordOpts(s, email)), tiktok: pubStream(w.tiktok) }); }
+      if (isSkippableTranscript(b.text)) { extra = { skipped: true, dispatched: [] }; pruneAll(s); await save(s); return send(200, { ok: true, ...extra, fb: pubStream(w.fb, coordOpts(s, email)), tiktok: pubStream(w.tiktok, coordOpts(s, email)) }); }
       const recentTranscripts = st.transcripts.slice(0, 4).map(t => t.text);
       st.transcripts.unshift({ id: id(), text: String(b.text || '').slice(0, 2000), at: now(), source: 'paste' });
       await genQueue(st, b.text, 'paste', { count: clampCommentLimit(st.commentsPerTranscript), recentTranscripts, ...coordOpts(s, email) });
@@ -1962,7 +2218,7 @@ async function runHandler(req, res, parsedBody) {
     } else if (b.action === 'setRun') {
       if (!['running', 'paused', 'stopped'].includes(b.state)) return send(400, { error: 'state chạy không hợp lệ' });
       st.runState = b.state;
-      if (b.state !== 'running' && st.platform === 'facebook') releaseCoordinationForAccount(s, email, st.liveObjectId);
+      if (b.state !== 'running') releaseCoordinationForAccount(s, email, streamCoordinationKey(st), st.platform);
       if (b.state === 'running') st.sessionStartedAt = now(); // cửa sổ tỉ lệ tính từ phiên này
       log(st, 'warn', 'Trạng thái chạy: ' + b.state);
       const due = await dispatchDue(st, { save: saveState, ...coordOpts(s, email) });
@@ -1985,12 +2241,24 @@ async function runHandler(req, res, parsedBody) {
     } else if (b.action === 'updatePage') {
       const p = st.pages.find(x => x.id === b.id);
       if (p) {
+        const oldTargetKey = pageCoordKey(p, st.platform);
+        const nextIdentity = { ...p, name: b.name ?? p.name, url: b.url ?? p.url,
+          username: b.username ?? p.username };
+        const nextTargetKey = pageCoordKey(nextIdentity, st.platform);
+        if (st.platform === 'tiktok' && nextTargetKey
+            && st.pages.some(x => x.id !== p.id && pageCoordKey(x, 'tiktok') === nextTargetKey))
+          return send(400, { error: 'Tài khoản TikTok đã có trong tool — không đổi trùng username/tên profile' });
+        if (oldTargetKey !== nextTargetKey || b.enabled === false) {
+          const c = coordinationContext(st, coordOpts(s, email));
+          if (c) releaseCoordinationLease(c, oldTargetKey);
+        }
         Object.assign(p, {
           name: b.name ?? p.name, url: b.url ?? p.url, note: b.note ?? p.note,
           personaKnowledge: b.personaKnowledge ?? p.personaKnowledge,
           personaSpelling: b.personaSpelling ?? p.personaSpelling,
           personaProfile: b.personaProfile ?? p.personaProfile,
           personaNotes: b.personaNotes ?? p.personaNotes, enabled: b.enabled ?? p.enabled,
+          username: st.platform === 'tiktok' ? tiktokUsername(nextIdentity) : p.username,
         });
         if (b.token !== undefined && b.token) {
           if (st.platform === 'facebook') {
@@ -2087,7 +2355,7 @@ async function runHandler(req, res, parsedBody) {
 
     pruneAll(s);
     await save(s);
-    return send(200, { ok: true, ...extra, fb: pubStream(w.fb, coordOpts(s, email)), tiktok: pubStream(w.tiktok) });
+    return send(200, { ok: true, ...extra, fb: pubStream(w.fb, coordOpts(s, email)), tiktok: pubStream(w.tiktok, coordOpts(s, email)) });
   } catch (e) {
     if (isStateConflict(e)) return send(409, { error: 'State vừa thay đổi bởi tiến trình khác, hãy thử lại', retryable: true });
     return send(500, { error: String(e.message || e) });
@@ -2110,7 +2378,8 @@ export const _test = {
   generateAiHostComments, generateHostComments, DEFAULT_GEMINI_MODEL,
   listGeminiModels, geminiFlashCandidates, testGemini,
   coordinationContext, coordinationStatus, coordinationLimits, activeLease,
-  reserveCoordinationPage, releaseCoordinationForAccount, pruneCoordination,
+  reserveCoordinationPage, releaseCoordinationLease, releaseCoordinationForAccount, pruneCoordination,
+  parseTikTokLiveKey, tiktokUsername, streamCoordinationKey, pageCoordKey, claimTikTokJob,
   registerCoordinationTranscript, isNearDuplicateText, coordOwnerId, coordOwnerLabel,
   setStore(store) { storeOverride = store; },
   setFetch(fn) { fetchOverride = fn; },

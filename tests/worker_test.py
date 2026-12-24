@@ -556,6 +556,17 @@ class TiktokBrowserHookTest(unittest.TestCase):
                         "acc" in hook.profile_dir("@Acc Một"))
         self.assertNotEqual(hook.profile_dir("acc1"), hook.profile_dir("acc2"))
 
+    def test_job_dung_profile_theo_username_dich(self):
+        hook = worker.TikTokBrowserHook(profile_root="/tmp/tt-profiles")
+        seen = {}
+        hook.session_page = lambda account, live_url: seen.update(
+            account=account, live_url=live_url) or FakePage(enter_sends=True)
+        result = hook({"id": "j1", "text": "gia bn vay cj.",
+                       "pageName": "Tên hiển thị khác", "username": "acc.one",
+                       "liveUrl": "https://www.tiktok.com/@shop/live"})
+        self.assertEqual(result["status"], "sent")
+        self.assertEqual(seen["account"], "acc.one")
+
     def test_web_dry_run_worker_khong_gui_that(self):
         status, ok, _, _ = worker.execute_job(
             {"id": "j1", "text": "x", "dryRun": True}, True,

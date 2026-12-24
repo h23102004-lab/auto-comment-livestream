@@ -655,7 +655,7 @@ class TikTokBrowserHook:
     def __call__(self, job):
         if not job.get("liveUrl"):
             raise RuntimeError("Job không có liveUrl để mở phòng live TikTok.")
-        account = job.get("pageName") or job.get("pageId") or "default"
+        account = job.get("username") or job.get("pageName") or job.get("pageId") or "default"
         page = self.session_page(account, job["liveUrl"])
         return send_comment_on_page(page, job["text"])
 
