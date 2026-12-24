@@ -269,6 +269,8 @@ function ws(s, email) {
       if (st.platform === 'tiktok') pg.username = tiktokUsername(pg);
       pg.personaKnowledge ??= 'low'; pg.personaSpelling ??= 'natural';
       pg.personaProfile ??= ''; pg.personaNotes ??= ''; pg.note ??= '';
+      const personaStyle = pagePersonaStyle(pg);
+      pg.personaVoice ??= personaStyle.id; pg.personaTypingStyle ??= personaStyle.typing;
       pg.sentCount ??= st.queue.filter(q => q.pageId === pg.id && q.status === 'sent').length;
       pg.verificationStatus ??= (pg.token ? 'verified' : 'awaiting_token'); pg.tokenError ??= '';
       if (pg.token && !isEncrypted(pg.token)) pg.token = encryptToken(pg.token); // migrate plaintext
@@ -570,7 +572,90 @@ function textSimilarity(a, b) {
   const hit = [...A].filter(x => B.has(x)).length;
   return hit / new Set([...A, ...B]).size;
 }
-const isNearDuplicateText = (a, b) => textKey(a) === textKey(b); // trùng sau khi bỏ dấu/câu; biến thể khác 1 từ vẫn là câu khác
+const COMMENT_FILLER = new Set(['e', 'em', 'chi', 'cj', 'c', 'anh', 'a', 'da', 'oi', 'nha', 'nhe', 'a2']);
+function commentIntentTokens(text) {
+  const tokens = textKey(text).split(' ').filter(Boolean)
+    .filter(w => !COMMENT_FILLER.has(w));
+  // "can inbox..." và "co can inbox..." là cùng một ý; bỏ modal mở đầu
+  // không làm mất thực thể/aspect phía sau.
+  while (tokens.length > 2 && ['co', 'can', 'muon', 'dinh'].includes(tokens[0])) tokens.shift();
+  return tokens;
+}
+function commentSimilarity(a, b) {
+  const A = new Set(commentIntentTokens(a));
+  const B = new Set(commentIntentTokens(b));
+  if (!A.size || !B.size) return 0;
+  const hit = [...A].filter(x => B.has(x)).length;
+  return Math.max(hit / Math.min(A.size, B.size),
+    hit / new Set([...A, ...B]).size);
+}
+function isNearDuplicateText(a, b) {
+  if (textKey(a) === textKey(b)) return true;
+  const A = new Set(commentIntentTokens(a));
+  const B = new Set(commentIntentTokens(b));
+  if (!A.size || !B.size) return false;
+  if ([...A].sort().join(' ') === [...B].sort().join(' ')) return true;
+  const hit = [...A].filter(x => B.has(x)).length;
+  const containment = hit / Math.min(A.size, B.size);
+  const jaccard = hit / new Set([...A, ...B]).size;
+  if (Math.min(A.size, B.size) >= 3
+    && ((containment >= 0.9 && Math.abs(A.size - B.size) <= 1) || jaccard >= 0.8)) return true;
+  return isNearDuplicateStructure(a, b);
+}
+function commentAspect(text) {
+  const key = textKey(text);
+  const aspects = [
+    ['host-beauty', /\bda dep nhu (?:host|chi|em|cj|c)\b|\bdep nhu host\b/],
+    ['experience', /\b(?:trc|truoc|moi lam|lam may hom|dang bong|da lam|lam roi|sua duoc|sua dc|form la me|nhin thay form)\b/],
+    ['price', /\b(?:gia|bao nhieu|nhieu|combo|uu dai|giam|khuyen mai|voucher|tra gop|hoc sinh|sinh vien)\b/],
+    ['booking', /\b(?:dat lich|lich|hen|giu deal|giu gia|deal giu|con suat|dang ky)\b/],
+    ['review', /\b(?:review|nguoi tung lam|khach cu|hinh that|anh that|feedback)\b/],
+    ['warranty', /\b(?:bao hanh|dam lai|dam|doi tra|mat phi|phi dam)\b/],
+    ['aftercare', /\b(?:kieng|cham soc sau|sau lam|nghi duong|makeup|rua mat|chong nang)\b/],
+    ['pain', /\b(?:dau|buot|rat|xot|sung|bam|tham kim)\b/],
+    ['duration', /\b(?:bao lau|may buoi|may ngay|may tuan|bong|len mau|thay ket qua|lam lai)\b/],
+    ['eligibility', /\b(?:lam duoc khong|dung duoc khong|hop da|hop voi|truong hop|da nao|tuoi nao)\b/],
+    ['preparation', /\b(?:chuan bi|truoc khi lam|can lam gi truoc|an uong|ngung|tam ngung)\b/],
+    ['comparison', /\b(?:khac nhau|khac gi|so sanh|nen chon|phan van)\b/],
+  ];
+  return aspects.find(([, re]) => re.test(key))?.[0] || 'service';
+}
+function commentStructureKey(text) {
+  const aspect = commentAspect(text);
+  let tokens = commentIntentTokens(text).map(w => {
+    if (['chi', 'em', 'anh', 'minh', 'shop', 'ban'].includes(w)) return 'PRON';
+    if (/^\d+$/.test(w)) return 'NUM';
+    if (['rejuran', 'healer', 'restylen', 'fuller', 'ludo', 'peel', 'laser', 'filler', 'botox', 'meso'].includes(w)) return 'ENTITY';
+    if (['may', 'moi', 'da', 'toc', 'rang', 'combo'].includes(w)) return 'SERVICE';
+    return w;
+  });
+  const opening = tokens.slice(0, 3).join(' ');
+  const ending = /\bla sao\b/.test(textKey(text)) ? 'la-sao'
+    : /\bbao nhieu\b/.test(textKey(text)) ? 'bao-nhieu'
+      : /\bkhong\b/.test(textKey(text)) ? 'khong' : 'statement';
+  return `${aspect}|${opening}|${ending}|${tokens.join(' ')}`;
+}
+function isNearDuplicateStructure(a, b) {
+  const aspectA = commentAspect(a), aspectB = commentAspect(b);
+  const keyA = textKey(a), keyB = textKey(b);
+  const tokensA = commentIntentTokens(a), tokensB = commentIntentTokens(b);
+  const openingA = tokensA.slice(0, 2).join(' '), openingB = tokensB.slice(0, 2).join(' ');
+  const sim = commentSimilarity(a, b);
+  if (/\bla sao\b/.test(keyA) && /\bla sao\b/.test(keyB) && aspectA === aspectB) return true;
+  if (aspectA === aspectB && aspectA !== 'service' && openingA && openingA === openingB && sim >= 0.42) return true;
+  const skeletonA = commentStructureKey(a).split('|').slice(3).join('|').split(' ');
+  const skeletonB = commentStructureKey(b).split('|').slice(3).join('|').split(' ');
+  const setA = new Set(skeletonA), setB = new Set(skeletonB);
+  const hit = [...setA].filter(x => setB.has(x)).length;
+  const skeletonSim = hit / Math.max(1, new Set([...setA, ...setB]).size);
+  const sameOpening = tokensA[0] && tokensA[0] === tokensB[0];
+  return aspectA === aspectB && skeletonSim >= (sameOpening ? 0.72 : 0.86);
+}
+function isEmptyPraiseOrSarcasm(text) {
+  const key = textKey(text);
+  if (/\bda dep nhu\b.*\b(?:sao|lam sao|cach nao)\b/.test(key)) return false;
+  return /\b(?:dep qua|xinh qua|dinh qua|qua dep|qua xinh|host dep|chi dep|em dep|noi hay qua|that khong vay|co that khong|nghe ao|ao qua)\b/.test(key);
+}
 function coordinationQueue(ctx) {
   return coordinationParticipants(ctx).flatMap(participant =>
     (participant.stream.queue || []).map(item => ({ ...item, _ownerId: participant.ownerId,
@@ -673,11 +758,50 @@ const wordRe = phrase => new RegExp(`(?<![\\p{L}\\p{M}])${escRe(phrase)}(?![\\p{
 // Khớp từ khóa theo ranh giới từ: 'da' không khớp 'dang', 'tem' không khớp 'system', 'mã' không khớp 'mạnh'
 const hasPhrase = (text, phrases) => phrases.some(ph => wordRe(ph).test(String(text || '')));
 const stripDiacritics = s => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/g, 'd').replace(/Đ/g, 'D');
-const KEY_MAP = { cj: 'chi', c: 'chi', ko: 'khong', k: 'khong', kh: 'khong', dc: 'duoc', vs: 'voi', lun: 'luon', mk: 'minh', hnay: 'hom nay', bn: 'bao nhieu', e: 'em', a: 'anh' };
+const KEY_MAP = { cj: 'chi', c: 'chi', ko: 'khong', k: 'khong', kh: 'khong', khog: 'khong', dc: 'duoc', vs: 'voi', lun: 'luon', mk: 'minh', hnay: 'hom nay', bn: 'bao nhieu', e: 'em', a: 'anh', lm: 'lam', trc: 'truoc', v: 'vay', z: 'vay' };
 const textKey = s => stripDiacritics(String(s || '').toLowerCase()).replace(/[^\p{L}\p{N} ]/gu, '')
   .split(/\s+/).filter(Boolean).map(w => KEY_MAP[w] || w).join(' ').trim();
 const UNTEEN = [['cj', 'chị'], ['ko', 'không'], ['đc', 'được'], ['vs', 'với'], ['lun', 'luôn'], ['mk', 'mình'], ['hnay', 'hôm nay'], ['bn', 'bao nhiêu']];
 
+const PAGE_VOICES = [
+  { id: 'sinh-vien', label: 'sinh viên hỏi giá/điều kiện', self: 'e', host: 'cj', typing: 'medium' },
+  { id: 'chi-35', label: 'chị gái 35t, lo tự nhiên', self: 'chị', host: 'em', typing: 'light' },
+  { id: 'u40', label: 'U40 muốn căng bóng/trẻ hơn', self: 'c', host: 'e', typing: 'light' },
+  { id: 'me-bim', label: 'mẹ bỉm ít thời gian', self: 'e', host: 'c', typing: 'medium' },
+  { id: 'khach-nam', label: 'khách nam hỏi ngắn gọn', self: 'a', host: 'shop', typing: 'medium' },
+  { id: 'dat-me', label: 'dắt mẹ đi làm, hỏi cho mẹ', self: 'e', host: 'cj', typing: 'light' },
+  { id: 'phu-huynh', label: 'phụ huynh hỏi cho con mụn dậy thì', self: 'chị', host: 'em', typing: 'medium' },
+  { id: 'tung-lam', label: 'khách từng làm chỗ khác, hay chen trải nghiệm', self: 'mk', host: 'b', typing: 'heavy' },
+];
+function stableHash(value) {
+  let h = 2166136261;
+  for (const ch of String(value || '')) { h ^= ch.codePointAt(0); h = Math.imul(h, 16777619); }
+  return h >>> 0;
+}
+function pagePersonaStyle(page) {
+  const identity = page?.graphId || page?.username || page?.id || page?.name || 'page-mac-dinh';
+  const hash = stableHash(identity);
+  const voice = PAGE_VOICES.find(v => v.id === page?.personaVoice) || PAGE_VOICES[hash % PAGE_VOICES.length];
+  const typing = ['light', 'medium', 'heavy'].includes(page?.personaTypingStyle)
+    ? page.personaTypingStyle : voice.typing;
+  return { ...voice, typing, hash };
+}
+const TEENCODE_MARKER_RE = /(?<![\p{L}\p{M}])(?:e|c|cj|a|mk|ko|k|kh|khog|đc|dc|vs|v|z|lm|trc|gòi|goi|hnay|bn|lun|nhiu|nhiêu v)(?![\p{L}\p{M}])/iu;
+const hasTeencode = text => TEENCODE_MARKER_RE.test(String(text || ''));
+function applyPageVoice(s, page) {
+  if (!page) return s;
+  const style = pagePersonaStyle(page);
+  // Fallback/template thường viết em -> chị. Đổi theo giọng cố định của Page
+  // bằng placeholder để không swap ngược hai lần.
+  let out = s
+    .replace(wordRe('em'), '\uE000')
+    .replace(wordRe('chị'), '\uE001')
+    .replace(wordRe('e'), '\uE000')
+    .replace(wordRe('cj'), '\uE001')
+    .replace(wordRe('c'), '\uE001');
+  out = out.replaceAll('\uE000', style.self).replaceAll('\uE001', style.host);
+  return out;
+}
 function normalize(t, st, page) {
   let s = String(t || '').trim().replace(/\s+/g, ' ');
   const letters = s.replace(/[^\p{L}]/gu, '');
@@ -688,25 +812,59 @@ function normalize(t, st, page) {
   if (correct) {
     for (const [from, to] of UNTEEN) s = s.replace(wordRe(from), to);
   } else {
-    const rules = (st?.rules?.length
+    const style = pagePersonaStyle(page);
+    s = applyPageVoice(s, page);
+    const contentHash = stableHash(`${style.hash}|${textKey(s)}`);
+    // Kiểu gõ cố định theo Page, nhưng mức teencode không đều tay theo câu:
+    // light gần đúng chính tả/có ạ, medium bỏ dấu một phần, heavy tắt nặng.
+    const jitter = contentHash % 100;
+    const intensity = style.typing === 'heavy'
+      ? (jitter < 18 ? 'medium' : 'heavy')
+      : style.typing === 'medium'
+        ? (jitter < 22 ? 'light' : jitter < 82 ? 'medium' : 'heavy')
+        : (jitter < 72 ? 'light' : 'medium');
+    const customRules = st?.rules?.length
       ? st.rules.filter(r => r.enabled && r.fromText && ruleVariants(r).length)
           .sort((a, b) => b.fromText.length - a.fromText.length)
           .map(r => [r.fromText, ruleVariants(r)])
-      : TEEN);
-    const active = rules.filter(([from]) => wordRe(from).test(s));
-    const maxVars = Math.max(1, ...active.map(([, v]) => v.length));
-    const style = Math.floor(Math.random() * maxVars); // 1 comment = 1 kiểu teencode nhất quán
-    for (const [from, vars] of rules) s = s.replace(wordRe(from), () => vars[Math.min(style, vars.length - 1)]);
-    // persona sai/thiếu dấu tự nhiên: thỉnh thoảng bỏ dấu cả câu (theo hash để ổn định theo nội dung)
+      : null;
+    if (customRules) {
+      for (const [from, vars] of customRules) {
+        const fixed = vars[style.hash % vars.length];
+        s = s.replace(wordRe(from), () => fixed);
+      }
+    }
+    const fixedNo = intensity === 'heavy' ? 'khog' : style.hash % 3 === 0 ? 'ko' : style.hash % 3 === 1 ? 'k' : 'kh';
+    const replacements = [
+      ['bao nhiêu', intensity === 'light' ? 'bao nhiêu' : 'bn'],
+      ['hôm nay', intensity === 'light' ? 'hôm nay' : 'hnay'],
+      ['không', fixedNo],
+      ['được', intensity === 'heavy' ? 'dc' : 'đc'],
+      ['với', 'vs'],
+      ['luôn', intensity === 'light' ? 'luôn' : 'lun'],
+      ['mình', style.self === 'mk' ? 'mk' : 'mình'],
+      ['vậy', intensity === 'heavy' ? 'z' : 'v'],
+    ];
+    if (intensity !== 'light') {
+      replacements.push(
+        ['làm', intensity === 'heavy' ? 'lm' : 'làm'],
+        ['trước', intensity === 'heavy' ? 'trc' : 'trước'],
+        ['rồi', intensity === 'heavy' ? 'gòi' : 'rồi'],
+        ['sao', intensity === 'heavy' && jitter % 3 === 0 ? 's' : 'sao'],
+      );
+    }
+    for (const [from, to] of replacements) s = s.replace(wordRe(from), to);
     if (page?.personaSpelling === 'natural') {
-      let h = 0; for (const ch of s) h = (h * 31 + ch.codePointAt(0)) >>> 0;
-      if (h % 4 === 0) s = stripDiacritics(s);
+      const stripChance = intensity === 'heavy' ? 78 : intensity === 'medium' ? 38 : 8;
+      if (jitter < stripChance) s = stripDiacritics(s);
+    }
+    if (s && !hasTeencode(s)) {
+      // Chuẩn mới: mọi comment đều có teencode. Thêm hạt cuối câu theo giọng
+      // Page thay vì biến cả câu thành một mẫu cứng.
+      const particle = intensity === 'heavy' ? 'z' : 'v';
+      s = s.replace(/[!?…]+$/u, '').replace(/\.+$/u, '') + ' ' + particle;
     }
   }
-  // Persona sai/thiếu dấu (hoặc lowercaseStart bật) phải giống người thường gõ
-  // vội: viết thường TOÀN BỘ, kể cả tên dịch vụ/thương hiệu/thực thể trích từ
-  // transcript (Restylen -> restylen, Tam -> tam). Persona đúng dấu được giữ
-  // nguyên hoa tên riêng.
   const forceLowercase = !correct
     && (page?.personaSpelling === 'natural' || st?.lowercaseStart !== false);
   if (s && forceLowercase) s = s.toLowerCase();
@@ -720,28 +878,49 @@ const TOPICS = [
   [['giá','ưu đãi','giảm','khuyến mãi','sale','voucher','mã'], [
     'chị ơi giá này còn giảm nữa không ạ', 'ưu đãi hôm nay còn bao nhiêu vậy chị',
     'giá trên live rẻ hơn mua ngoài nhiều không chị', 'em mua hai cái có được giảm thêm không ạ',
-    'mã giảm còn dùng được không chị ơi', 'chị báo lại giá giúp em với ạ em mới vào']],
+    'mã giảm còn dùng được không chị ơi', 'chị báo lại giá giúp em với ạ em mới vào',
+    'giá này áp dụng tới khi nào vậy chị', 'điều kiện nhận ưu đãi này là gì vậy chị',
+    'em mua một cái có được giá trên live không ạ', 'giá này đã gồm phí ship chưa chị',
+    'ưu đãi này áp dụng cho khách mới không chị', 'em đặt hôm nay thì khi nào hết giá này ạ',
+    'mua combo thì tính giá sao vậy chị', 'có trả góp được không chị ơi',
+    'em sinh viên thì giá này còn bớt được không chị', 'mẹ em muốn làm thì combo tính sao vậy chị',
+    'anh hỏi cho vợ, giá hôm nay giữ tới mấy giờ vậy shop', 'em 35t rồi, ưu đãi này em áp dụng được không chị',
+    'giá này có gồm dặm lại không chị', 'em đặt lịch trước thì có giữ giá live không chị',
+    'mua hai người đi chung có giảm thêm không chị', 'combo này chia ra mỗi buổi nhiêu vậy chị']],
   [['khô','cấp ẩm','bong','nứt','thiếu ẩm'], [
     'da em khô bong nhẹ bôi có châm chích không ạ', 'bôi mỗi lần ít thôi hay nhiều mới đỡ khô ạ',
-    'da khô dùng mấy hôm thì mềm lại vậy chị', 'mùa này da em khô lắm dùng có đỡ không chị']],
+    'da khô dùng mấy hôm thì mềm lại vậy chị', 'mùa này da em khô lắm dùng có đỡ không chị',
+    'da em khô quanh miệng dùng có rát không chị', 'bôi sáng tối luôn hay chỉ tối vậy chị',
+    'dùng chung kem dưỡng cũ của em được không chị', 'bao lâu thì da bớt bong vậy chị']],
   [['nhạy cảm','đỏ','rát','kích ứng','mẩn'], [
     'da em hay đỏ dùng có xót không chị', 'da nhạy cảm có dùng được không ạ',
-    'em sợ kích ứng, chị hướng dẫn em test trước với ạ']],
-  [['chốt','đăng kí','đăng ký','đặt hàng','inbox','nhắn tin'], [
-    'em chốt một cái rồi chị kiểm tra giúp em', 'em đặt rồi ạ chị xác nhận giúp em với',
-    'chị hướng dẫn em cách đặt với ạ']],
+    'em sợ kích ứng, chị hướng dẫn em test trước với ạ', 'da đang đỏ có nên chờ hết đỏ mới dùng không chị',
+    'dùng lần đầu nên thử ở vùng nào vậy chị', 'nếu bị rát thì ngưng bao lâu vậy chị']],
   [['ship','giao hàng','vận chuyển','phí ship','cod'], [
-    'ship về tỉnh mất mấy ngày vậy chị', 'có freeship không chị ơi', 'nhận hàng kiểm tra rồi mới trả tiền được không ạ']],
+    'ship về tỉnh mất mấy ngày vậy chị', 'có freeship không chị ơi', 'nhận hàng kiểm tra rồi mới trả tiền được không ạ',
+    'ship nội thành có giao trong ngày không chị', 'phí ship tính theo cân hay đồng giá vậy chị',
+    'em ở xa đặt hôm nay khi nào nhận được ạ', 'có giao cuối tuần không chị ơi']],
   [['chính hãng','hàng thật','tem','bảo hành','đổi trả'], [
-    'hàng chính hãng có tem không chị', 'dùng không hợp có đổi được không ạ', 'bảo hành bao lâu vậy chị']],
+    'hàng chính hãng có tem không chị', 'dùng không hợp có đổi được không ạ', 'bảo hành bao lâu vậy chị',
+    'tem kiểm tra bằng cách nào vậy chị', 'đổi trả trong mấy ngày vậy chị',
+    'hàng lỗi thì bên mình xử lý sao vậy chị']],
   [['dầu','mụn','lỗ chân lông','nhờn'], [
-    'da dầu dùng có bị bí không chị', 'em hay lên mụn dùng được không ạ', 'dùng xong có nhờn rít không chị']],
+    'da dầu dùng có bị bí không chị', 'em hay lên mụn dùng được không ạ', 'dùng xong có nhờn rít không chị',
+    'da dầu dùng buổi sáng có bóng mặt không chị', 'mụn ẩn dùng có đẩy lên không chị',
+    'lỗ chân lông to dùng bao lâu thì đỡ vậy chị']],
   [['nám','sạm','tàn nhang','trắng','sáng da','thâm'], [
-    'da em sạm dùng bao lâu thì sáng lên ạ', 'vết thâm có mờ được không chị', 'dùng có bị bắt nắng không chị ơi']],
+    'da em sạm dùng bao lâu thì sáng lên ạ', 'vết thâm có mờ được không chị', 'dùng có bị bắt nắng không chị ơi',
+    'nám nhẹ dùng có cải thiện không chị', 'dùng ban ngày có cần chống nắng kỹ không chị',
+    'bao lâu mới thấy da đều màu vậy chị']],
   [['combo','bộ','kết hợp','routine','thứ tự'], [
-    'dùng chung với đồ em đang có được không chị', 'thứ tự bôi sao cho đúng vậy chị', 'mua combo có lợi hơn mua lẻ không ạ']],
+    'dùng chung với đồ em đang có được không chị', 'thứ tự bôi sao cho đúng vậy chị', 'mua combo có lợi hơn mua lẻ không ạ',
+    'combo dùng được khoảng bao lâu vậy chị', 'người mới dùng cả combo luôn được không chị',
+    'combo này hợp da nào nhất vậy chị', 'mua combo có được tặng thêm gì không chị']],
   [['tặng','quà','freeship','miễn phí'], [
-    'quà tặng kèm còn không chị', 'mua hôm nay được tặng gì vậy ạ']],
+    'quà tặng kèm còn không chị', 'mua hôm nay được tặng gì vậy ạ',
+    'điều kiện nhận quà tặng kèm là gì vậy chị', 'mua một cái có được tặng kèm không chị',
+    'quà tặng kèm còn bao nhiêu suất vậy chị', 'tặng kèm này dùng chung sao vậy chị',
+    'mua combo mới được tặng hay mua lẻ cũng được ạ', 'quà tặng có đổi mẫu được không chị']],
 ];
 const GENERIC = [
   'cái này dùng mấy hôm thì thấy đỡ vậy chị', 'em mới dùng lần đầu có khó không chị',
@@ -782,11 +961,11 @@ function personaVariants(page) {
 const ENTITY_STOP = new Set([
   'cái', 'em', 'nó', 'từ', 'đó', 'còn', 'nếu', 'ví', 'dụ', 'chị', 'anh', 'hôm', 'nay',
   'giá', 'da', 'mình', 'các', 'bạn', 'rồi', 'nha', 'nhé', 'ạ', 'ơi', 'là', 'thì',
-  'và', 'của', 'cho', 'với', 'không', 'được', 'này', 'kia', 'đây', 'khi', 'sẽ',
+  'và', 'của', 'cho', 'với', 'không', 'được', 'này', 'kia', 'đây', 'khi', 'sẽ', 'nhanh', 'tay',
 ]);
 const KNOWN_HOST_TERMS = [
   'rejuran healer', 'rejuran', 'healer', 'hido ludo', 'ludo', 'fuller', 'filler',
-  'skin booster', 'skim putter', 'resilido', 'restylen', 'peel', 'makeup', 'combo',
+  'skin booster', 'skim putter', 'resilido', 'restylen', 'peel', 'makeup', 'combo', 'kem dưỡng', 'phun xăm',
 ];
 const HOST_IDEA_PATTERNS = [
   /bù đắp(?:\s+\p{L}+){0,4}/iu,
@@ -803,6 +982,11 @@ const HOST_IDEA_PATTERNS = [
   /chính hãng(?:\s+\p{L}+){0,2}/iu,
   /xỉn màu(?:\s+\p{L}+){0,2}/iu,
   /khác nhau/iu,
+  /kem dưỡng(?:\s+\p{L}+){0,3}/iu,
+  /bước\s+\p{L}+(?:\s+\p{L}+){0,3}\s+cuối(?:\s+cùng)?/iu,
+  /phun xăm(?:\s+\p{L}+){0,3}/iu,
+  /liệu trình(?:\s+\p{L}+){0,3}/iu,
+  /ưu đãi(?:\s+\p{L}+){0,3}/iu,
 ];
 function cleanEntity(v) {
   return String(v || '').replace(/[“”"']/g, '').replace(/\s+/g, ' ')
@@ -862,8 +1046,37 @@ function hostSpecificComments(text) {
       `${e} hợp với trường hợp nào vậy chị`,
       `chị nói lại về ${e} giúp em với ạ`,
       `${e} dùng sao cho đúng vậy chị`,
+      `em sợ đau, làm ${e} cảm giác sao vậy chị`,
+      `${e} làm mấy buổi thì thấy rõ vậy chị`,
+      `sau ${e} có kiêng gì nhiều không chị`,
+      `trước khi làm ${e} em cần chuẩn bị gì vậy chị`,
+      `${e} bao lâu thì làm lại vậy chị`,
+      `deal ${e} hôm nay giữ được bao lâu vậy chị`,
+      `dặm lại ${e} có mất phí không chị`,
+      `${e} có bảo hành không vậy chị`,
+      `xin review người từng làm ${e} với chị`,
+      `em mới làm ${e} mấy hôm, đang chờ ổn định mà hồi hộp ghê`,
+      `trước em làm chỗ khác chưa ưng, đang ngó ${e} bên mình nè chị`,
+    );
+    if (/phun xăm|mày|môi/iu.test(t)) out.push(
+      `mày em thưa với bị trổ đỏ, làm ${e} có sửa được không chị`,
+      `môi em khô tróc vảy quanh năm, ${e} lên màu có đều không chị`,
+      `em sợ đậm quá, ${e} làm tự nhiên không cần kẻ được không chị`,
+      `em muốn màu đỏ cam đất nhẹ, ${e} có màu đó không chị`,
+      `${e} bao lâu thì bong với lên màu vậy chị`,
+      `em sợ sưng, làm ${e} xong chăm sóc sao vậy chị`,
+    );
+    if (/mụn|da dầu|lỗ chân lông/iu.test(t)) out.push(
+      `da em hay lên mụn ẩn, ${e} làm được không chị`,
+      `con trai em mụn dậy thì, ${e} có hợp không chị`,
+    );
+    if (/kem dưỡng|khô|bong/iu.test(t)) out.push(
+      `da em khô bong nhẹ, kẹp ${e} ở cuối có rát không chị`,
+      `môi em khô tróc vảy quanh năm, ${e} dùng sáng tối luôn được không chị`,
     );
   }
+  if (/da|căng bóng|phục hồi|peel|rejuran|healer/iu.test(t))
+    out.push('da chị đẹp vậy làm sao được vậy chị');
   if (/bù đắp/iu.test(t)) out.push(
     'bù đắp mô là sao vậy chị, em chưa hiểu chỗ này',
     'chị giải thích lại chỗ bù đắp mô giúp em với ạ',
@@ -878,18 +1091,126 @@ function hostSpecificComments(text) {
     && !/^(bù đắp|chỉ định|khác nhau)/iu.test(x)
     && !(strongProper.length && /^\p{Lu}\p{Ll}+$/u.test(x)));
   for (const e of ideaEntities.slice(0, 3)) {
-    out.push(`chị giải thích lại chỗ ${e} giúp em với ạ`, `${e} là sao vậy chị`);
+    out.push(`chị giải thích lại chỗ ${e} giúp em với ạ`, `${e} là sao vậy chị`, `em chưa rõ chỗ ${e}, mình áp dụng trường hợp nào vậy chị`);
   }
   return [...new Set(out)];
 }
-function hostComments(text, page, recentKeys = new Set()) {
-  const t = String(text || '').toLowerCase();
-  const specific = hostSpecificComments(text);
+/* CTA vận hành live không phải chủ đề để hỏi. Persona hiểu biết thấp về
+   dịch vụ/sản phẩm/quy trình/giá/điều kiện, không phải không biết thao tác
+   inbox/comment/hỗ trợ. Transcript chỉ CTA + không có ngữ cảnh cụ thể thì
+   SKIP; có ngữ cảnh dịch vụ gần đây thì hỏi đúng dịch vụ đó. */
+const CTA_PATTERNS = [
+  /\b(?:inbox|ib|nhan tin|comment|cmt|binh luan|tha tim|chia se|share|follow|theo doi)\b/,
+  /\b(?:con|co)\s+(?:thac mac|cau hoi)\s+gi\s+(?:khong|nua|vay|sao)\b/,
+  /\bcan\s+(?:tu van|ho tro)(?:\s+them)?\b/,
+  /\b(?:tu van|ho tro)\s+them\b/,
+  /\bnhanh tay\b.*\b(?:dang ky|dang ki|chot|dat hang|inbox|comment)\b/,
+  /\b(?:dang ky|dang ki|chot don|dat hang|len don)\b/,
+  /\b(?:vao|o lai|xem)\s+(?:phien\s+)?live\b/,
+  /\b(?:ai|chi nao|ban nao|moi nguoi)\b.*\b(?:can|muon)\b.*\b(?:tu van|ho tro|inbox|comment)\b/,
+];
+const CONTENT_PATTERNS = [
+  /\b(?:gia|uu dai|giam|khuyen mai|sale|voucher|ma giam|tang kem|qua tang|combo|freeship|mien phi)\b/,
+  /\b(?:dieu kien|ap dung|doi tuong|truong hop|chi dinh|chong chi dinh|hop voi|hop da|khong hop)\b/,
+  /\b(?:buoi|lieu trinh|quy trinh|cac buoc|buoc|thoi gian|bao lau|may ngay|may tuan|ket qua|hieu qua|thay ro)\b/,
+  /\b(?:dau|buot|rat|xot|kieng|nghi duong|phuc hoi|tac dung phu|kich ung|do da|bong da)\b/,
+  /\b(?:kem duong|serum|sua rua mat|chong nang|mat na|toner|tay trang|son|phan|nen)\b/,
+  /\b(?:peel|laser|tiem|phun xam|tri mun|tri nam|nang co|tre hoa|cang bong|skin booster|filler|botox|meso)\b/,
+  /\b(?:da kho|da dau|da mun|da nam|da nhay cam|lo chan long|nep nhan|tham|sam|tan nhang|mun an|mun viem)\b/,
+  /\b(?:cach dung|su dung|boi|thoa|uong|an sang|an toi|truoc khi|sau khi|ket hop|routine|thu tu)\b/,
+  /\b(?:khac nhau|so sanh|nen chon|phan van|tot hon|manh hon|nhe hon)\b/,
+  /\b(?:chinh hang|bao hanh|doi tra|ship|giao hang|van chuyen|cod|thanh toan|tra gop)\b/,
+  /\b\d+(?:[.,]\d+)?\s*(?:%|k|nghin|trieu|dong|buoi|ngay|tuan|thang|ml|g)\b/,
+];
+const CTA_ENTITY_KEYS = new Set([
+  'inbox', 'comment', 'live', 'tu van', 'ho tro', 'thac mac', 'nhanh tay',
+  'dang ky', 'dang ki', 'chot don', 'dat hang', 'tha tim', 'chia se',
+]);
+function contentEntities(text) {
+  return extractHostEntities(text).filter(e => {
+    const key = textKey(e);
+    return key && !CTA_ENTITY_KEYS.has(key)
+      && !/^(?:inbox|comment|live|tu van|ho tro)\b/.test(key);
+  });
+}
+function transcriptContentSignals(text) {
+  const key = textKey(text);
+  const entities = contentEntities(text);
+  const patterns = CONTENT_PATTERNS.filter(re => re.test(key));
+  const topicHits = TOPICS.filter(([phrases]) => hasPhrase(String(text || '').toLowerCase(), phrases));
+  return { key, entities, patterns, topicHits,
+    hasContent: entities.length > 0 || patterns.length > 0 || topicHits.length > 0 };
+}
+function analyzeHostTranscript(text, recentTranscripts = []) {
+  const key = textKey(text);
+  const hasCta = CTA_PATTERNS.some(re => re.test(key));
+  const signals = transcriptContentSignals(text);
+  const ctaOnly = hasCta && !signals.hasContent;
+  let contextText = '';
+  if (ctaOnly) {
+    for (const recent of recentTranscripts || []) {
+      const recentKey = textKey(recent);
+      if (!recentKey || recentKey === key) continue;
+      const recentSignals = transcriptContentSignals(recent);
+      const recentCtaOnly = CTA_PATTERNS.some(re => re.test(recentKey)) && !recentSignals.hasContent;
+      if (recentSignals.hasContent && !recentCtaOnly) { contextText = String(recent); break; }
+    }
+  }
+  return {
+    hasCta,
+    hasContent: signals.hasContent,
+    ctaOnly,
+    contextText,
+    shouldSkip: ctaOnly && !contextText,
+    effectiveText: contextText ? `${contextText}\n${text}` : String(text || ''),
+    entities: signals.entities,
+  };
+}
+const isCtaOnlyTranscript = (text, recentTranscripts = []) =>
+  analyzeHostTranscript(text, recentTranscripts).ctaOnly;
+function isCtaNonsenseComment(text) {
+  const key = ` ${textKey(text)} `;
+  const cta = '(?:inbox|ib|nhan tin|comment|cmt|binh luan|tha tim|chia se|share|follow|theo doi)';
+  const support = '(?:ho tro|tu van)';
+  const patterns = [
+    new RegExp(`\\b(?:co\\s+)?can\\s+${cta}(?:\\s+${support})?(?:\\s+them)?\\b`),
+    new RegExp(`\\b${cta}\\s+(?:${support}\\s+)?(?:la sao|sao vay|sao|nhu nao|the nao|o dau|cho nao|lam sao)\\b`),
+    new RegExp(`\\b(?:cach|lam sao de|sao de)\\s+${cta}\\b`),
+    new RegExp(`\\b(?:co\\s+)?can\\s+${support}(?:\\s+them)?\\s+(?:khong|la sao|sao vay|sao|nhu nao|the nao)\\b`),
+    new RegExp(`\\b${support}\\s+(?:la sao|sao vay|sao|nhu nao|the nao)\\b`),
+    /\b(?:con\s+)?thac mac\s+gi\s+(?:khong|vay|sao|nua)\b/,
+    /\b(?:co\s+)?can\s+(?:dang ky|dang ki|chot don|dat hang)\s+(?:khong|la sao|sao|nhu nao|the nao)\b/,
+  ];
+  return patterns.some(re => re.test(key));
+}
+const HOST_POOL_CACHE = new Map();
+function hostComments(text, page, recentKeys = new Set(), recentTranscripts = []) {
+  const analysis = analyzeHostTranscript(text, recentTranscripts);
+  if (analysis.shouldSkip) return [];
+  const effectiveText = analysis.effectiveText;
+  const style = pagePersonaStyle(page);
+  const cacheKey = [effectiveText, page?.id || '', page?.graphId || '', page?.username || '',
+    style.id, style.typing, page?.personaKnowledge || '', page?.personaSpelling || '',
+    page?.personaProfile || '', page?.personaNotes || ''].join('|');
+  const cached = HOST_POOL_CACHE.get(cacheKey);
+  if (cached) {
+    const fresh = cached.filter(v => !recentKeys.has(textKey(v)));
+    const stale = cached.filter(v => recentKeys.has(textKey(v)));
+    return [...fresh, ...stale];
+  }
+  const t = String(effectiveText || '').toLowerCase();
+  const specific = hostSpecificComments(effectiveText);
   let pool = [];
-  if (specific.length) {
+  const strongSpecific = contentEntities(effectiveText).some(e =>
+    KNOWN_HOST_TERMS.some(term => textKey(term) === textKey(e))
+    || /^(?:bù đắp|chỉ định|hốc mắt|mắt thâm|lỗ chân lông|nếp nhăn|căng bóng|phục hồi|giảm đau|kiêng makeup|nồng độ|chính hãng|xỉn màu|kem dưỡng|bước\b.*\bcuối|phun xăm|liệu trình)/iu.test(e)
+    || /^(?:\p{Lu}\.){2,}$/u.test(e)
+    || (/^\p{Lu}\p{Ll}+(?:\s+\p{Lu}\p{Ll}+)+$/u.test(e) && !ENTITY_STOP.has(e.split(/\s+/)[0].toLowerCase())));
+  if (specific.length && strongSpecific) {
     // Transcript có thực thể/ý rõ: chỉ hỏi bám ý đó, tuyệt đối không generic.
     pool = [...specific];
   } else {
+    pool.push(...specific);
     for (const [phrases, variants] of TOPICS) if (hasPhrase(t, phrases)) pool.push(...variants);
     // Không có thực thể/chủ đề rõ thì trả rỗng để genQueue SKIP, tuyệt đối
     // không fallback câu generic lạc lời host.
@@ -899,26 +1220,44 @@ function hostComments(text, page, recentKeys = new Set()) {
   }
   // Biến thể tổ hợp mở đầu/kết thúc: pool đủ lớn cho live 3-4 tiếng, không cạn sau ~10 câu
   const bases = [...pool];
-  for (const b of bases) {
-    // Tránh lặp "ạ ạ"/"chị ơi chị..." khi câu gốc đã có sẵn (test live 23/12)
+  const openings = [
+    'em sinh viên nè, ', 'em mới đi làm, ', 'em 35t rồi, ', 'em hỏi cho mẹ, ',
+    'anh hỏi cho vợ, ', 'da em nhạy cảm, ', 'em sợ đau lắm, ', 'em muốn tự nhiên thôi, ',
+    'em bận ít thời gian, ', 'em mới làm lần đầu, ', 'em ở tỉnh xa, ',
+    'em da hay đỏ, ', 'em muốn làm nhẹ nhàng, ', 'em hỏi cho em gái, ',
+    'em 40t rồi, ', 'em mới sinh xong, ', 'anh hỏi cho mẹ, ', 'em ngân sách ít, ',
+    'em sợ sưng, ', 'em muốn tự nhiên không cần kẻ, ',
+  ];
+  bases.forEach((b, i) => {
     if (!/^chị(\s|$)/.test(b)) pool.push('chị ơi ' + b);
     pool.push(b + (/ạ$/.test(b) ? ' em cảm ơn chị' : ' ạ em cảm ơn chị'));
-    if (!specific.length) pool.push('em hỏi chút, ' + b);
     if (!/chị$/.test(b)) pool.push(b + (/ạ$/.test(b) ? ' chị nhé' : ' ạ chị nhé'));
-    if (!/^(dạ|chị)(\s|$)/.test(b)) pool.push('dạ ' + b, 'dạ chị ơi ' + b);
-    if (!/^chị(\s|$)/.test(b)) pool.push('chị ơi, ' + b);
-    if (!/chị$/.test(b)) pool.push(b + ' chị tư vấn em nha');
-  }
-  pool = [...new Set(pool)];
-  // xáo trộn rồi đẩy câu chưa xuất hiện gần đây lên trước
-  for (let i = pool.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [pool[i], pool[j]] = [pool[j], pool[i]]; }
-  const fresh = pool.filter(v => !recentKeys.has(textKey(normalize(v, null, page))));
-  const stale = pool.filter(v => recentKeys.has(textKey(normalize(v, null, page))));
+    if (!/^(dạ|chị)(\s|$)/.test(b)) pool.push('dạ ' + b);
+    if (!/^(em|anh|da em|môi em|mày em|con trai|trước em)/iu.test(b)) {
+      for (const offset of [0, 2, 5, 8, 11, 14, 17]) pool.push(openings[(i + offset) % openings.length] + b);
+    }
+  });
+  const seenIntent = new Set();
+  pool = [...new Set(pool)].filter(v => {
+    if (isCtaNonsenseComment(v)) return false;
+    const intent = [...new Set(commentIntentTokens(v))].sort().join(' ');
+    if (seenIntent.has(intent)) return false;
+    seenIntent.add(intent);
+    return true;
+  });
+  const normalizedPool = [...new Set(pool.map(v => normalize(v, null, page)))];
+  if (HOST_POOL_CACHE.size >= 24) HOST_POOL_CACHE.delete(HOST_POOL_CACHE.keys().next().value);
+  HOST_POOL_CACHE.set(cacheKey, normalizedPool);
+  const fresh = normalizedPool.filter(v => !recentKeys.has(textKey(v)));
+  const stale = normalizedPool.filter(v => recentKeys.has(textKey(v)));
   return [...fresh, ...stale];
 }
 // Số comment cho một transcript: rỗng/thưa/[SKIP] = 0; có nội dung ngắn/ít ý
 // = 1; dài/nhiều ý = 2. Trần cấu hình chỉ được 1 hoặc 2.
-function transcriptCommentCount(text, ceiling = MAX_COMMENTS_PER_TRANSCRIPT) {
+function transcriptCommentCount(text, ceiling = MAX_COMMENTS_PER_TRANSCRIPT, recentTranscripts = []) {
+  const analysis = analyzeHostTranscript(text, recentTranscripts);
+  if (analysis.shouldSkip) return 0;
+  if (analysis.ctaOnly && analysis.contextText) return 1;
   const t = String(text || '').trim();
   const words = t.split(/\s+/).filter(Boolean);
   if (!t || /^\[?skip\]?$/i.test(t) || words.length < 3) return 0;
@@ -936,24 +1275,39 @@ function transcriptCommentCount(text, ceiling = MAX_COMMENTS_PER_TRANSCRIPT) {
 const GENERIC_COMMENT_RE = /(?:^|\b)(?:e|em)\s+hỏi\s+chút\b|(?:c|cj|chị)\s+(?:ơi\s+)?(?:e|em)\s+hỏi\s+cái\s+này\b|hỏi\s+thêm\s+chút\b|cho\s+(?:e|em)\s+hỏi\s+thêm\b|tư\s+vấn\s+giúp\s+(?:e|em)\s+với\s+ạ\.?$/iu;
 const CHEMICAL_RE = /\b(?:collagen|elastin|peptide|retinol|niacinamide|hyaluronic|polynucleotide|PN)\b/iu;
 function significantWords(text) {
-  const stop = new Set(['chị', 'anh', 'em', 'cái', 'này', 'kia', 'đó', 'đây', 'là', 'thì', 'và', 'của', 'cho', 'với', 'không', 'được', 'rồi', 'nha', 'nhé', 'ạ', 'ơi', 'mình', 'các', 'bạn', 'khi', 'sẽ', 'có', 'một', 'hai', 'vậy', 'sao', 'gì', 'nào', 'giúp', 'hỏi']);
+  const stop = new Set(['chi', 'anh', 'em', 'cai', 'nay', 'kia', 'do', 'day', 'la', 'thi', 'va', 'cua', 'cho', 'voi', 'khong', 'duoc', 'roi', 'nha', 'nhe', 'oi', 'minh', 'cac', 'ban', 'khi', 'se', 'co', 'mot', 'hai', 'vay', 'sao', 'gi', 'nao', 'giup', 'hoi', 'can', 'them', 'inbox', 'comment', 'cmt', 'binh', 'luan', 'nhan', 'tin', 'ho', 'tro', 'tu', 'van', 'tha', 'tim', 'chia', 'se', 'share', 'follow', 'live']);
   return new Set(textKey(text).split(/\s+/).filter(w => w.length >= 3 && !stop.has(w)));
 }
-function validateAiComments(raw, { text, count, recentKeys = new Set(), st = null, page = null } = {}) {
+function validateAiComments(raw, { text, count, recentKeys = new Set(), recentComments = [], recentTranscripts = [], st = null, page = null } = {}) {
   const list = Array.isArray(raw) ? raw : Array.isArray(raw?.comments) ? raw.comments : null;
   if (!list) return { ok: false, error: 'output không phải JSON {comments:[...]}' };
+  const analysis = analyzeHostTranscript(text, recentTranscripts);
+  if (list.length === 0 && analysis.shouldSkip)
+    return { ok: true, comments: [], skipped: true, skipReason: 'cta-only' };
   if (list.length !== count) return { ok: false, error: `cần đúng ${count} comment, nhận ${list.length}` };
-  const entities = extractHostEntities(text);
-  const transcriptWords = significantWords(text);
+  if (analysis.shouldSkip)
+    return { ok: false, error: 'transcript chỉ là CTA vận hành, phải SKIP thay vì sinh comment' };
+  const effectiveText = analysis.effectiveText;
+  const entities = contentEntities(effectiveText);
+  const transcriptWords = significantWords(effectiveText);
   const seen = new Set();
   const comments = [];
   for (const rawComment of list) {
     const original = String(rawComment || '').trim().replace(/\s+/g, ' ');
     if (!original || original.length > 220) return { ok: false, error: 'comment rỗng/quá dài' };
     if (GENERIC_COMMENT_RE.test(original)) return { ok: false, error: 'comment generic' };
+    if (isCtaNonsenseComment(original))
+      return { ok: false, error: 'comment hỏi tào lao về thao tác inbox/comment/hỗ trợ ai cũng biết' };
+    if (isEmptyPraiseOrSarcasm(original))
+      return { ok: false, error: 'comment khen rỗng hoặc mỉa mai, không có ý dịch vụ cụ thể' };
+    if (commentAspect(original) === 'host-beauty'
+      && [...comments, ...recentComments].some(old => commentAspect(old) === 'host-beauty'))
+      return { ok: false, error: 'câu hỏi da đẹp như host chỉ chen khoảng 1 lần/lô' };
+    if (/(?:chắc chắn|100%|cam kết khỏi|hết hẳn|đẹp ngay|không đau chút nào)/iu.test(original))
+      return { ok: false, error: 'comment trải nghiệm bịa cam kết/kết quả chắc chắn' };
     if (CHEMICAL_RE.test(original)) return { ok: false, error: 'comment chứa thuật ngữ hoá học' };
     if (/(?:cam kết|chính hãng\s*100%|\d+\s*(?:%|k|nghìn|triệu|đồng))/iu.test(original)
-      && !/(?:cam kết|chính hãng|\d)/iu.test(String(text || '')))
+      && !/(?:cam kết|chính hãng|\d)/iu.test(String(effectiveText || '')))
       return { ok: false, error: 'comment bịa giá/cam kết ngoài transcript' };
     const normalized = normalize(original, st, page);
     const forceLowercase = page?.personaSpelling !== 'correct'
@@ -962,9 +1316,15 @@ function validateAiComments(raw, { text, count, recentKeys = new Set(), st = nul
       return { ok: false, error: 'comment còn chữ hoa ở persona sai/thiếu dấu' };
     if (!normalized.endsWith('.') || normalized.endsWith('..'))
       return { ok: false, error: 'comment thiếu dấu chấm cuối' };
+    if (normalized.split(/\s+/).filter(Boolean).length > 28)
+      return { ok: false, error: 'comment quá dài, phải ngắn như khách gõ nhanh' };
+    if (page?.personaSpelling !== 'correct' && !hasTeencode(normalized))
+      return { ok: false, error: 'comment thiếu teencode' };
     const key = textKey(normalized);
-    if (!key || seen.has(key) || recentKeys.has(key))
-      return { ok: false, error: 'comment trùng gần đây' };
+    if (!key || seen.has(key) || recentKeys.has(key)
+      || comments.some(old => isNearDuplicateText(normalized, old))
+      || recentComments.some(old => isNearDuplicateText(normalized, old)))
+      return { ok: false, error: 'comment trùng hoặc gần trùng ý gần đây' };
     const commentWords = significantWords(normalized);
     const overlap = [...commentWords].filter(w => transcriptWords.has(w));
     const entityHit = entities.some(e => {
@@ -984,13 +1344,24 @@ function buildGeminiPrompt({ text, count, recentTranscripts = [], recentComments
   const selectedPages = page ? [page] : pages.filter(p => p.enabled).slice(0, 8);
   const correctSpelling = selectedPages.length > 0
     && selectedPages.every(p => p.personaSpelling === 'correct');
-  const personas = selectedPages.map(p =>
-    `- hiểu biết ${p.personaKnowledge === 'medium' ? 'trung' : 'thấp'}, gõ ${p.personaSpelling === 'correct' ? 'đúng dấu' : 'sai/thiếu dấu tự nhiên'}${p.personaProfile ? ', hồ sơ: ' + String(p.personaProfile).slice(0, 120) : ''}${p.personaNotes ? ', lưu ý: ' + String(p.personaNotes).slice(0, 120) : ''}`).join('\n');
+  const personas = selectedPages.map(p => {
+    const style = pagePersonaStyle(p);
+    return `- giọng cố định của Page: ${style.label}; xưng “${style.self}”, gọi host “${style.host}”; kiểu gõ cố định ${style.typing} (${style.typing === 'light' ? 'gần đúng chính tả, có ạ, teencode ít' : style.typing === 'heavy' ? 'gõ tắt nặng kiểu lm/s/khog/z/trc/gòi nhưng vẫn đọc hiểu' : 'teencode vừa, bỏ dấu một phần'}); hiểu biết ${p.personaKnowledge === 'medium' ? 'trung' : 'thấp'} về dịch vụ${p.personaProfile ? ', hồ sơ: ' + String(p.personaProfile).slice(0, 120) : ''}${p.personaNotes ? ', lưu ý: ' + String(p.personaNotes).slice(0, 120) : ''}`;
+  }).join('\n');
   return [
     'Bạn viết comment livestream tiếng Việt dưới vai người xem thường.',
-    `Trả JSON đúng schema {"comments":[...]} gồm ĐÚNG ${count} comment.`,
-    'Mỗi comment chỉ hỏi đúng một ý/thực thể host vừa nói trong transcript mới nhất; dùng ngữ cảnh gần đây chỉ để hiểu, không hỏi ý cũ đã qua.',
-    'Người xem hiểu biết thấp, đời thường. Teencode nhất quán một kiểu trong từng comment (chị=cj hoặc c; em=e; không=ko/k/kh chọn một kiểu), kết thúc bằng dấu chấm.',
+    `Trả JSON đúng schema {"comments":[...]} gồm ĐÚNG ${count} comment, trừ trường hợp SKIP ở dưới thì trả {"comments":[]}.`,
+    'Mỗi comment chỉ hỏi đúng một ý/thực thể host vừa nói trong transcript mới nhất. Nếu transcript mới nhất chỉ là CTA nhưng ngữ cảnh gần đây có dịch vụ/sản phẩm/giá/ưu đãi cụ thể, hỏi đúng thực thể/ý trong ngữ cảnh đó.',
+    'Persona hiểu biết thấp VỀ DỊCH VỤ/SẢN PHẨM/QUY TRÌNH/GIÁ/ĐIỀU KIỆN ÁP DỤNG: hỏi ngây ngô nhưng có ích, ví dụ dịch vụ hợp da/trường hợp nào, làm mấy buổi, có đau hay kiêng gì không, giá áp dụng điều kiện nào, khác dòng kia chỗ nào, bao lâu thấy kết quả. Không bịa thông tin ngoài transcript/ngữ cảnh.',
+    'CTA vận hành live không phải chủ đề: inbox, comment, thả tim, chia sẻ, còn thắc mắc gì không, cần tư vấn/hỗ trợ thêm, nhanh tay đăng ký. Nếu transcript chỉ có CTA và ngữ cảnh gần đây không có dịch vụ/sản phẩm/giá/ưu đãi/ý cụ thể thì trả {"comments":[]} để SKIP. Tuyệt đối không hỏi tào lao thao tác ai cũng biết như “inbox hỗ trợ là sao”, “có cần inbox không”, “comment là sao”, “hỗ trợ là sao”.',
+    'Phong cách: ngắn, tự nhiên như khách thật gõ nhanh, thân thiện chân thành, không mỉa mai, không khen rỗng. Teencode có trong MỌI comment nhưng không đều tay giữa các comment; giữ kiểu gõ cố định của Page, kết thúc bằng dấu chấm.',
+    'Không lặp cấu trúc câu hay mẫu câu với comment gần đây; mỗi comment khác nhau 100% về cách mở/cách hỏi. Không biến mọi câu thành “… là sao cj.” Cùng hỏi giá cũng phải đổi kiểu, ví dụ “mày combo nay nhiêu v.”, “giá combo môi hôm nay bao nhiêu v.”, “có giá cho học sinh sinh viên k.”',
+    'Xưng hô theo giọng cố định của Page, đa dạng giữa các Page: có Page xưng “chị” gọi host “em”, không phải comment nào cũng “e” nói với “chị”.',
+    'Khi phù hợp, mở bằng tình trạng cá nhân cụ thể của người hỏi và gắn 1 nỗi lo/mong muốn thật, không hỏi chung chung: “mày em thưa vs bị trổ đỏ”, “môi e bị khô, tróc vảy quanh năm”, “da em hay lên mụn ẩn”; sợ đậm quá/sưng/đau, muốn tự nhiên không cần kẻ, muốn màu đỏ cam đất nhẹ. Chỉ dùng tình trạng khớp dịch vụ/ngữ cảnh host, không bịa bệnh/trạng thái ngoài ngữ cảnh.',
+    'Hỏi đúng 1 ý theo vòng đời dịch vụ: làm được không, bao lâu bong/lên màu/làm lại, sau làm kiêng gì, cảm giác sau làm, chuẩn bị gì trước, deal giữ bao lâu, chăm sóc sau thế nào, dặm lại có mất phí không, bảo hành không, giá/combo/ưu đãi, đặt lịch sao, xin review người từng làm.',
+    'Chen comment trải nghiệm xen kẽ comment hỏi để không toàn câu hỏi, ví dụ “trc làm ở chỗ khác bị trổ xanh trổ đỏ, ai dè qua đây sửa đc luôn”, “e mới làm mấy hôm, đang bong nhẹ mà nhìn thấy form là mê gòi”. Trải nghiệm phải bám dịch vụ/ngữ cảnh, không bịa cam kết hay kết quả y khoa chắc chắn.',
+    'Đa dạng giọng người hỏi giữa các Page/lô: học sinh sinh viên hỏi giá, chị gái 35t, U40 muốn căng bóng, dắt mẹ đi làm, con trai mụn dậy thì, khách nam; mỗi comment như một người khác nhau nhưng vẫn giữ kiểu gõ cố định của Page đang gửi.',
+    'Thỉnh thoảng mới hỏi da đẹp như host sao được, khoảng 1 lần/lô. Một chủ đề đã có 2–3 comment gần đây thì chen góc dịch vụ khác, không hỏi vòng vòng cùng một ý.',
     correctSpelling
       ? 'Persona đúng dấu: được viết hoa tên riêng/dịch vụ đúng chính tả.'
       : 'Persona sai/thiếu dấu: viết thường TOÀN BỘ comment, kể cả chữ đầu câu và tên dịch vụ/thương hiệu/thực thể; ví dụ restylen, không viết Restylen. Không viết hoa bất kỳ chữ nào.',
@@ -1069,7 +1440,7 @@ async function callGeminiOnce(st, prompt, count, modelOverride = '') {
           type: 'OBJECT',
           properties: {
             comments: {
-              type: 'ARRAY', minItems: count, maxItems: count,
+              type: 'ARRAY', minItems: 0, maxItems: count,
               items: { type: 'STRING' },
             },
           },
@@ -1093,10 +1464,10 @@ async function generateAiHostComments(st, { text, count, recentTranscripts = [],
     const prompt = buildGeminiPrompt({ text, count, recentTranscripts, recentComments, pages, page, repairError, previous });
     try {
       const raw = await callGeminiOnce(st, prompt, count, model);
-      const valid = validateAiComments(raw, { text, count, recentKeys, st, page });
+      const valid = validateAiComments(raw, { text, count, recentKeys, recentComments, recentTranscripts, st, page });
       if (valid.ok) {
         st.geminiModel = model; // tự chữa cấu hình cũ/404 cho các lượt sau
-        return { comments: valid.comments, source: 'ai-host', model, availableModels };
+        return { comments: valid.comments, source: 'ai-host', model, availableModels, skipped: !!valid.skipped, skipReason: valid.skipReason || '' };
       }
       if (repairError) throw Error('Gemini output không đạt sau sửa: ' + valid.error);
       repairError = valid.error;
@@ -1161,25 +1532,50 @@ async function testGemini(st, { text = '', page = null } = {}) {
       error: String(e.message || e).slice(0, 420) };
   }
 }
-async function generateHostComments(st, { text, count, recentTranscripts = [], recentKeys = new Set(), page = null }) {
-  const recentComments = st.queue.slice(-12).map(q => q.text);
+async function generateHostComments(st, { text, count, recentTranscripts = [], recentKeys = new Set(), recentTexts = [], page = null }) {
+  const analysis = analyzeHostTranscript(text, recentTranscripts);
+  if (analysis.shouldSkip)
+    return { comments: [], source: 'skip-cta', skipped: true, skipReason: 'cta-only' };
+  const recentComments = recentTexts.length ? recentTexts : st.queue.slice(-30).map(q => q.text);
+  const fallbackComments = () => {
+    const recentSets = recentComments.map(old => new Set(commentIntentTokens(old)));
+    const similarityToRecent = c => {
+      const set = new Set(commentIntentTokens(c));
+      return Math.max(0, ...recentSets.map(old => {
+        const hit = [...set].filter(x => old.has(x)).length;
+        return Math.max(hit / Math.max(1, Math.min(set.size, old.size)),
+          hit / Math.max(1, new Set([...set, ...old]).size));
+      }));
+    };
+    const candidates = [];
+    const seenCandidate = new Set();
+    for (const raw of hostComments(text, page, recentKeys, recentTranscripts)) {
+      const c = normalize(raw, st, page);
+      const key = textKey(c);
+      if (!key || seenCandidate.has(key) || isCtaNonsenseComment(c) || recentKeys.has(key)) continue;
+      seenCandidate.add(key);
+      candidates.push({ text: c, score: similarityToRecent(c) });
+    }
+    candidates.sort((a, b) => a.score - b.score);
+    const out = [];
+    for (const { text: c } of candidates) {
+      if ([...recentComments, ...out].some(old => isNearDuplicateText(c, old))) continue;
+      out.push(c);
+      if (out.length >= count) break;
+    }
+    return out;
+  };
   const ai = geminiKeyInfo(st);
   if (ai.configured) {
     try {
       return await generateAiHostComments(st, { text, count, recentTranscripts, recentComments, recentKeys, page });
     } catch (e) {
-      const fallback = hostComments(text, page, recentKeys)
-        .map(c => normalize(c, st, page))
-        .filter((c, i, arr) => !recentKeys.has(textKey(c)) && arr.findIndex(x => textKey(x) === textKey(c)) === i)
-        .slice(0, count);
-      return { comments: fallback, source: 'fallback-host', fallbackReason: String(e.message || e).slice(0, 420) };
+      return { comments: fallbackComments(), source: 'fallback-host',
+        fallbackReason: String(e.message || e).slice(0, 420) };
     }
   }
-  const fallback = hostComments(text, page, recentKeys)
-    .map(c => normalize(c, st, page))
-    .filter((c, i, arr) => !recentKeys.has(textKey(c)) && arr.findIndex(x => textKey(x) === textKey(c)) === i)
-    .slice(0, count);
-  return { comments: fallback, source: 'fallback-host', fallbackReason: 'chưa cấu hình Gemini API key' };
+  return { comments: fallbackComments(), source: 'fallback-host',
+    fallbackReason: 'chưa cấu hình Gemini API key' };
 }
 
 /* ---------- tỉ lệ kho/host theo cửa sổ phiên gần đây ---------- */
@@ -1209,6 +1605,11 @@ const isSkippableTranscript = text => {
 };
 async function genQueue(st, text, source, opts = {}) {
   if (isSkippableTranscript(text)) { log(st, 'info', 'Transcript rỗng/thưa — SKIP, không sinh comment'); return []; }
+  const hostAnalysis = analyzeHostTranscript(text, opts.recentTranscripts || []);
+  if (hostAnalysis.shouldSkip) {
+    log(st, 'info', 'Transcript chỉ là CTA vận hành live, không có dịch vụ/giá/ý cụ thể — SKIP, không hỏi inbox/comment/hỗ trợ là sao');
+    return [];
+  }
   const ctx = coordinationContext(st, opts);
   if (ctx) {
     const registered = registerCoordinationTranscript(ctx, text, { checkOnly: true });
@@ -1218,7 +1619,7 @@ async function genQueue(st, text, source, opts = {}) {
     }
   }
   const ceiling = opts.count ?? (source === 'auto-stt' ? st.autoCommentsPerChunk : st.commentsPerTranscript);
-  const count = transcriptCommentCount(text, ceiling);
+  const count = transcriptCommentCount(text, ceiling, opts.recentTranscripts || []);
   const pendingNow = st.queue.filter(q => q.status === 'pending' || q.status === 'dispatching');
   const horizon = Math.max(0, ...pendingNow.map(q => q.scheduledAt || 0));
   if (pendingNow.length >= MAX_PENDING || horizon > now() + BACKLOG_HORIZON_MS) {
@@ -1272,8 +1673,9 @@ async function genQueue(st, text, source, opts = {}) {
       : null;
     if (page) { page.lastAssignedAt = now() + n; st.lastPageIdx = st.pages.indexOf(page); }
     let txt = '', src = '', generationSource = '';
-    if (shouldUseBank(st)) {
+    if (!hostAnalysis.hasCta && shouldUseBank(st)) {
       const avail = st.bank.filter(b => b.enabled && !b.used
+        && !isCtaNonsenseComment(b.text)
         && !recentTexts.some(old => isNearDuplicateText(normalize(b.text, st, page), old)));
       if (avail.length) {
         const b = avail[Math.floor(Math.random() * avail.length)];
@@ -1284,7 +1686,7 @@ async function genQueue(st, text, source, opts = {}) {
     if (!txt) {
       if (!hostGeneration) {
         hostGeneration = await generateHostComments(st, {
-          text, count, recentTranscripts: opts.recentTranscripts || [], recentKeys, page,
+          text, count, recentTranscripts: opts.recentTranscripts || [], recentKeys, recentTexts, page,
         });
         hostGeneration.used = 0;
         if (hostGeneration.fallbackReason)
@@ -1294,7 +1696,7 @@ async function genQueue(st, text, source, opts = {}) {
       if (!pick) continue; // không bám được ý cụ thể thì SKIP, không generic
       txt = normalize(pick, st, page); src = 'host'; generationSource = hostGeneration.source;
     }
-    if (recentTexts.some(old => isNearDuplicateText(txt, old))) continue;
+    if (isCtaNonsenseComment(txt) || recentTexts.some(old => isNearDuplicateText(txt, old))) continue;
     recentTexts.push(txt); recentKeys.add(textKey(txt));
     const rawGap = lo + Math.floor(Math.random() * (hi - lo + 1));
     const gap = Math.max(5, Math.round(rawGap / (st.speed > 0 ? st.speed : 1)));
@@ -2120,6 +2522,7 @@ async function runHandler(req, res, parsedBody) {
           token: plainToken ? encryptToken(plainToken) : '', tokenLast4: plainToken.slice(-4), enabled: true,
           personaKnowledge: entry?.personaKnowledge || 'low', personaSpelling: entry?.personaSpelling || 'natural',
           personaProfile: entry?.personaProfile || '', personaNotes: entry?.personaNotes || '', note: entry?.note || '',
+          personaVoice: entry?.personaVoice || '', personaTypingStyle: entry?.personaTypingStyle || '',
           sentCount: 0, verificationStatus: plainToken ? 'verified' : 'awaiting_token', tokenError: '',
           username: st.platform === 'tiktok' ? tiktokUsername(entry) : '',
         };
@@ -2176,6 +2579,7 @@ async function runHandler(req, res, parsedBody) {
         token: plainToken ? encryptToken(plainToken) : '', enabled: true, persona: b.persona || '',
         personaKnowledge: b.personaKnowledge || 'low', personaSpelling: b.personaSpelling || 'natural',
         personaProfile: b.personaProfile || '', personaNotes: b.personaNotes || '', note: b.note || '',
+        personaVoice: b.personaVoice || '', personaTypingStyle: b.personaTypingStyle || '',
         sentCount: 0, verificationStatus: plainToken ? 'verified' : 'awaiting_token', tokenError: '', tokenLast4: plainToken.slice(-4),
         username: st.platform === 'tiktok' ? tiktokUsername(b) : '',
       };
@@ -2258,6 +2662,7 @@ async function runHandler(req, res, parsedBody) {
           personaSpelling: b.personaSpelling ?? p.personaSpelling,
           personaProfile: b.personaProfile ?? p.personaProfile,
           personaNotes: b.personaNotes ?? p.personaNotes, enabled: b.enabled ?? p.enabled,
+          personaVoice: b.personaVoice ?? p.personaVoice, personaTypingStyle: b.personaTypingStyle ?? p.personaTypingStyle,
           username: st.platform === 'tiktok' ? tiktokUsername(nextIdentity) : p.username,
         });
         if (b.token !== undefined && b.token) {
@@ -2373,14 +2778,15 @@ export const _test = {
   makeSession, parseSession, streamDef, ws, pubStream, pruneStream, shouldUseBank,
   ratioWindow, nextScheduledAt, textKey, normalizeState, ACCOUNTS, isSkippableTranscript, verifyFbToken, hasPhrase, isStateConflict, strongEtag, addBankLines, dupGraphId, MAX_PAGES, MAX_PENDING,
   clampCommentLimit, transcriptCommentCount, extractHostEntities, hostSpecificComments,
+  analyzeHostTranscript, isCtaOnlyTranscript, isCtaNonsenseComment,
   MIN_COMMENTS_PER_TRANSCRIPT, MAX_COMMENTS_PER_TRANSCRIPT,
   geminiKeyInfo, validGeminiModel, buildGeminiPrompt, validateAiComments,
-  generateAiHostComments, generateHostComments, DEFAULT_GEMINI_MODEL,
+  generateAiHostComments, generateHostComments, DEFAULT_GEMINI_MODEL, pagePersonaStyle, hasTeencode, commentStructureKey, commentAspect, isNearDuplicateStructure, isNearDuplicateText,
   listGeminiModels, geminiFlashCandidates, testGemini,
   coordinationContext, coordinationStatus, coordinationLimits, activeLease,
   reserveCoordinationPage, releaseCoordinationLease, releaseCoordinationForAccount, pruneCoordination,
   parseTikTokLiveKey, tiktokUsername, streamCoordinationKey, pageCoordKey, claimTikTokJob,
-  registerCoordinationTranscript, isNearDuplicateText, coordOwnerId, coordOwnerLabel,
+  registerCoordinationTranscript, coordOwnerId, coordOwnerLabel,
   setStore(store) { storeOverride = store; },
   setFetch(fn) { fetchOverride = fn; },
 };

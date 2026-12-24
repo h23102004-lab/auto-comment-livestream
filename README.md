@@ -33,7 +33,12 @@ Thiếu AUTH_SECRET/TOKEN_KEY server trả 503; đặt mật khẩu lần đầu
 - Test: `npm test` (backend), `npm run test:py` (worker), `npm run test:all`
 - Mỗi transcript có nội dung sinh 1–2 comment: ngắn/ít ý sinh 1, dài/nhiều ý
   sinh 2; transcript rỗng/thưa/`[SKIP]` sinh 0. Trần cấu hình
-  `autoCommentsPerChunk`/`commentsPerTranscript` chỉ 1 hoặc 2.
+  `autoCommentsPerChunk`/`commentsPerTranscript` chỉ 1 hoặc 2. Transcript chỉ
+  là CTA vận hành live (inbox/comment/thả tim/chia sẻ/còn thắc mắc/cần hỗ trợ
+  thêm/nhanh tay đăng ký) mà không có dịch vụ/sản phẩm/giá/ưu đãi/ý cụ thể
+  trong transcript hoặc ngữ cảnh gần đây thì SKIP, kể cả khi tỉ lệ kho cao;
+  nếu ngữ cảnh gần đây có dịch vụ cụ thể thì sinh 1 comment hỏi đúng dịch vụ
+  đó, không lặp lại CTA.
 - Gemini AI là bộ sinh comment theo host chính khi có key: dán key vào
   **Chạy tool → ⚙ Cấu hình chung → Gemini AI sinh comment theo host → Gemini API key**
   (ô mật khẩu, lưu mã hoá phía server, UI chỉ hiện trạng thái + đuôi che)
@@ -41,7 +46,16 @@ Thiếu AUTH_SECRET/TOKEN_KEY server trả 503; đặt mật khẩu lần đầu
   sửa được trong cùng màn Cấu hình. Model cũ `gemini-2.5-flash` đã bị Google đóng với project/key mới (404) nên tự chuyển sang Flash Lite; nếu model cấu hình vẫn 404, server gọi ListModels, chọn Flash generateContent khả dụng và lưu lại. Nút **Test Gemini thật (không gửi live)** kiểm chứng key/model bằng transcript mẫu, không đưa comment vào hàng chờ. Prompt gồm transcript mới nhất, ngữ cảnh
   gần đây, comment gần đây chống trùng và persona Page; output JSON được
   validate 1–2 câu, bám thực thể/ý, persona sai/thiếu dấu viết thường toàn bộ kể cả tên dịch vụ/thương hiệu, không generic/thuật ngữ hoá học/bịa giá
-  hay cam kết, lỗi output sửa tối đa 1 lần. Chưa có key/Gemini lỗi/timeout/
+  hay cam kết, lỗi output sửa tối đa 1 lần. Persona hiểu biết thấp về
+  dịch vụ/sản phẩm/quy trình/giá/điều kiện áp dụng, không hỏi tào lao thao tác
+  ai cũng biết như “inbox hỗ trợ là sao”. Phong cách ngắn tự nhiên như khách
+  thật gõ nhanh, teencode mọi comment nhưng không đều tay, mỗi Page một giọng
+  xưng hô/kiểu gõ cố định (`personaVoice`/`personaTypingStyle`, tự gán ổn định
+  theo Page nếu chưa cấu hình), không lặp cấu trúc/mẫu câu, mở bằng tình trạng
+  cá nhân + một nỗi lo/mong muốn khi phù hợp, hỏi đúng một ý vòng đời dịch vụ,
+  chen comment trải nghiệm xen kẽ câu hỏi, không mỉa mai/khen rỗng. Validator
+  chặn CTA vô nghĩa, khen rỗng/mỉa mai, cam kết chắc chắn, trùng/gần trùng ý
+  và trùng cấu trúc gần đây. Chưa có key/Gemini lỗi/timeout/
   hết quota thì fallback trích ý cụ thể (`fallback-host`), không bám được ý
   thì SKIP; phần kho theo tỉ lệ vẫn lấy kho đã nạp (`bank`), phần AI log
   `ai-host`.

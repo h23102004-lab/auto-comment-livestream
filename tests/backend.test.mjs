@@ -65,14 +65,19 @@ test('normalize: không phá từ chứa chữ con (kem/nhanh/chịu), vẫn đ�
   assert.match(out, /chịu/); assert.doesNotMatch(out, /cju/);
   assert.ok(out.endsWith('.'));
 });
-test('normalize: 1 comment 1 kiểu teencode nhất quán + dấu chấm cuối', () => {
+test('normalize: mỗi Page một kiểu gõ cố định, teencode mọi comment + dấu chấm cuối', () => {
   const st = mkStream();
-  for (let i = 0; i < 30; i++) {
-    const out = T.normalize('Chị ơi em không biết chị giúp em được không?', st);
-    const pair = [out.includes('cj') ? 'cj' : 'c', out.includes('ko') ? 'ko' : out.includes('kh') ? 'kh' : 'k'];
-    assert.ok([['cj', 'ko'], ['c', 'k'], ['c', 'kh']].some(p => p[0] === pair[0] && p[1] === pair[1]), out);
-    assert.ok(out.endsWith('.') && !out.endsWith('..'));
-  }
+  const page = mkPage({ id: 'page-fixed', graphId: '123456789' });
+  const out1 = T.normalize('Chị ơi em không biết chị giúp em được không?', st, page);
+  const out2 = T.normalize('Chị ơi em không biết chị giúp em được không?', st, page);
+  assert.equal(out1, out2, 'cùng Page + cùng nội dung phải giữ kiểu gõ cố định');
+  assert.ok(T.hasTeencode(out1), out1);
+  assert.doesNotMatch(out1, /\p{Lu}/u, out1);
+  assert.ok(out1.endsWith('.') && !out1.endsWith('..'));
+  const voices = Array.from({ length: 16 }, (_, i) =>
+    T.pagePersonaStyle(mkPage({ id: 'page-' + i, graphId: String(100000000 + i) })));
+  assert.ok(new Set(voices.map(v => `${v.self}/${v.host}`)).size >= 4, 'xưng hô đa dạng giữa các Page');
+  assert.ok(voices.some(v => v.self === 'chị' && v.host === 'em'), 'có Page xưng chị gọi host em');
 });
 test('normalize: persona spelling correct giữ đúng chính tả, gỡ teencode có sẵn', () => {
   const st = mkStream();
@@ -124,9 +129,9 @@ test('hostComments: đa dạng theo chủ đề, né câu gần đây', () => {
   const ship = T.hostComments('ship về tỉnh mấy ngày', page);
   assert.ok(price.some(c => /giá|ưu đãi|giảm|mã/.test(c)));
   assert.ok(ship.some(c => /ship|giao|freeship/.test(c)));
-  const recent = new Set(price.slice(0, 3).map(c => T.textKey(T.normalize(c, null, page))));
+  const recent = new Set(price.slice(0, 3).map(c => T.textKey(c)));
   const again = T.hostComments('giá giảm còn bao nhiêu', page, recent);
-  assert.ok(!recent.has(T.textKey(T.normalize(again[0], null, page))), 'ưu tiên câu chưa dùng gần đây');
+  assert.ok(!recent.has(T.textKey(again[0])), 'ưu tiên câu chưa dùng gần đây');
 });
 
 /* ----- 5. parse FB ID ----- */
@@ -1304,4 +1309,113 @@ test('tiktok coordination handler: saveSession cùng khóa live, đổi live nh�
   assert.ok(r.json.tiktok.queue.every(q => q.status !== 'pending'));
   assert.ok(!Object.values(store.state.coordination.leases)
     .some(x => x.liveKey === 'tiktok:host:@shop.live' && x.ownerLabel === 'Tài khoản A'));
+});
+
+/* ----- regression 24/12: CTA-only + phong cách comment ----- */
+test('24/12: transcript CTA-only SKIP, kem dưỡng có nội dung vẫn sinh', async () => {
+  const kem = 'Nếu mình muốn tối ưu hiệu quả hơn thì mình sẽ kẹp thêm một bước kem dưỡng ở cuối cùng, nó sẽ làm cái lớp để hỗ trợ.';
+  const cta1 = 'Còn chị nào cần inbox tư vấn, cần inbox hỗ trợ gì thêm không các chị ơi, comment liền cho phiên live giùm em nha để em tư vấn hỗ trợ thêm cho mình luôn nha.';
+  const cta2 = 'Mình còn lăn tăn thắc mắc gì nữa không nè, có cần inbox tư vấn hay hỗ trợ gì thêm không?';
+  assert.equal(T.analyzeHostTranscript(kem).shouldSkip, false);
+  assert.equal(T.analyzeHostTranscript(cta1).shouldSkip, true);
+  assert.equal(T.analyzeHostTranscript(cta2).shouldSkip, true);
+  assert.equal(T.transcriptCommentCount(cta1, 2), 0);
+  assert.equal(T.validateAiComments({ comments: ['kẹp thêm kem dưỡng ở cuối là sao cj.'] },
+    { text: kem, count: 1, page: mkPage() }).ok, true);
+  for (const bad of ['can inbox ho tro la sao cj.', 'co can inbox ho tro la sao cj.']) {
+    assert.equal(T.isCtaNonsenseComment(bad), true, bad);
+    assert.equal(T.validateAiComments({ comments: [bad] },
+      { text: cta1, count: 1, page: mkPage() }).ok, false, bad);
+  }
+  assert.equal(T.isNearDuplicateText('can inbox ho tro la sao cj.',
+    'co can inbox ho tro la sao cj.'), true, 'gần trùng ý chỉ khác co/can');
+  const st = mkStream({ pages: [mkPage()], bankRatio: 100,
+    bank: [{ id: 'b-cta', text: 'rejuran lam may buoi vay c.', enabled: true, used: false }] });
+  assert.equal((await T.genQueue(st, cta1, 'paste', { count: 2 })).length, 0,
+    'CTA-only SKIP cả khi kho 100%');
+  assert.equal((await T.genQueue(st, cta2, 'paste', { count: 2 })).length, 0);
+  st.bankRatio = 0;
+  const made = await T.genQueue(st, kem, 'paste', { count: 1 });
+  assert.equal(made.length, 1);
+  assert.match(made[0].text, /kem duong|kem dưỡng/);
+  assert.ok(T.hasTeencode(made[0].text), made[0].text);
+});
+test('24/12: CTA + ngữ cảnh dịch vụ hỏi đúng dịch vụ, AI lặp CTA thì repair 1 lần', async () => {
+  const context = 'Rejuran healer hôm nay combo 3 buổi cho da yếu sau peel, giá ưu đãi trong live.';
+  const cta = 'Còn ai cần inbox tư vấn hay hỗ trợ thêm không các chị ơi?';
+  const analysis = T.analyzeHostTranscript(cta, [context]);
+  assert.equal(analysis.ctaOnly, true);
+  assert.equal(analysis.shouldSkip, false);
+  assert.equal(analysis.contextText, context);
+  const st = mkStream({ pages: [mkPage()], bank: [], bankRatio: 0,
+    geminiApiKey: T.encryptToken('AIzaSyDUMMYDUMMYDUMMYDUMMYDUMMY1234'),
+    geminiModel: 'gemini-3.5-flash-lite' });
+  let calls = 0; const prompts = [];
+  T.setFetch(async (url, opts) => {
+    calls++;
+    prompts.push(JSON.parse(opts.body).contents[0].parts[0].text);
+    return geminiResponse(calls === 1
+      ? ['can inbox ho tro la sao cj.']
+      : ['da e yeu sau peel, rejuran lam may buoi thi on vay cj.']);
+  });
+  const made = await T.genQueue(st, cta, 'auto-stt', { count: 2, recentTranscripts: [context] });
+  T.setFetch(null);
+  assert.equal(calls, 2, 'output CTA bị validator chặn rồi repair đúng 1 lần');
+  assert.equal(made.length, 1, 'CTA + ngữ cảnh chỉ sinh 1');
+  assert.equal(made[0].generationSource, 'ai-host');
+  assert.match(made[0].text, /rejuran/);
+  assert.doesNotMatch(made[0].text, /inbox|ho tro|hỗ trợ/);
+  assert.match(prompts[0], /hiểu biết thấp VỀ DỊCH VỤ/);
+  assert.match(prompts[0], /không hỏi tào lao thao tác ai cũng biết/);
+  assert.match(prompts[1], /Output trước bị loại/);
+});
+test('24/12: Gemini lặp CTA cả repair thì fallback dịch vụ, không generic', async () => {
+  const context = 'Phun xăm mày hôm nay combo ưu đãi, dặm lại và bảo hành trong liệu trình.';
+  const cta = 'Nhanh tay comment hoặc inbox để được hỗ trợ thêm nha mọi người.';
+  const st = mkStream({ pages: [mkPage()], bank: [], bankRatio: 0,
+    geminiApiKey: T.encryptToken('AIzaSyDUMMYDUMMYDUMMYDUMMYDUMMY1234'),
+    geminiModel: 'gemini-3.5-flash-lite' });
+  let calls = 0;
+  T.setFetch(async () => { calls++; return geminiResponse(['co can inbox ho tro la sao cj.']); });
+  const made = await T.genQueue(st, cta, 'auto-stt', { count: 2, recentTranscripts: [context] });
+  T.setFetch(null);
+  assert.equal(calls, 2);
+  assert.equal(made.length, 1);
+  assert.equal(made[0].generationSource, 'fallback-host');
+  assert.match(made[0].text, /phun xam|phun xăm/);
+  assert.equal(T.isCtaNonsenseComment(made[0].text), false);
+});
+test('24/12 phong cách: prompt/validator đa dạng cấu trúc, xưng hô, teencode, trải nghiệm', () => {
+  const prompt = T.buildGeminiPrompt({
+    text: 'Phun xăm mày combo hôm nay ưu đãi, bao lâu bong và dặm lại có mất phí không.',
+    count: 2, pages: [mkPage({ personaVoice: 'chi-35' })],
+    page: mkPage({ personaVoice: 'chi-35' }),
+    recentComments: ['may combo nay nhieu v.'],
+  });
+  for (const phrase of ['mỗi comment khác nhau 100%', 'xưng “chị”, gọi host “em”',
+    'mày em thưa vs bị trổ đỏ', 'môi e bị khô, tróc vảy quanh năm',
+    'trc làm ở chỗ khác bị trổ xanh trổ đỏ', 'khoảng 1 lần/lô',
+    'học sinh sinh viên hỏi giá', 'con trai mụn dậy thì', 'khách nam',
+    'có giá cho học sinh sinh viên k.']) assert.match(prompt, new RegExp(phrase.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')), phrase);
+  const page = mkPage({ personaVoice: 'chi-35' });
+  const good = T.validateAiComments({ comments: [
+    'may em thua vs tro do, combo nay chi lam co sua dc khog em.',
+    'trc chi lam cho khac bi tro xanh, dang ngó phun xam ben em ne.',
+  ] }, { text: 'Phun xăm mày combo hôm nay ưu đãi, sửa mày trổ đỏ và dặm lại.', count: 2, page });
+  assert.equal(good.ok, true, JSON.stringify(good));
+  assert.ok(good.comments.every(c => T.hasTeencode(c) && !/\p{Lu}/u.test(c) && c.endsWith('.')));
+  assert.equal(T.isNearDuplicateText('rejuran la sao cj.', 'peel la sao cj.'), true,
+    'trùng cấu trúc là sao bị chặn');
+  assert.equal(T.isNearDuplicateText('may combo nay nhieu v.',
+    'gia combo moi hom nay bao nhieu v.'), false, 'cùng hỏi giá khác cấu trúc vẫn được');
+  assert.equal(T.isNearDuplicateText('may combo nay nhieu v.',
+    'co gia cho hoc sinh sinh vien k.'), false);
+  const noTeencode = T.validateAiComments({ comments: ['Phun xăm mày bao lâu thì bong vậy chị.'] },
+    { text: 'Phun xăm mày bao lâu bong.', count: 1, page: mkPage() });
+  assert.equal(noTeencode.ok, true, 'normalize tự đưa comment về viết thường + teencode');
+  assert.ok(T.hasTeencode(noTeencode.comments[0]) && !/\p{Lu}/u.test(noTeencode.comments[0]));
+  const praise = T.validateAiComments({ comments: ['host dep qua cj oi.'] },
+    { text: 'Host giới thiệu phun xăm mày combo ưu đãi.', count: 1, page: mkPage() });
+  assert.equal(praise.ok, false);
+  assert.match(praise.error, /khen rỗng/);
 });
