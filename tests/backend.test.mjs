@@ -1394,13 +1394,13 @@ test('24/12 phong cách: prompt/validator đa dạng cấu trúc, xưng hô, tee
   });
   for (const phrase of ['mỗi comment khác nhau 100%', 'xưng “chị”, gọi host “em”',
     'mày em thưa vs bị trổ đỏ', 'môi e bị khô, tróc vảy quanh năm',
-    'trc làm ở chỗ khác bị trổ xanh trổ đỏ', 'khoảng 1 lần/lô',
+    'trước chị làm chỗ khác bị trổ xanh', 'khoảng 1 lần/lô',
     'học sinh sinh viên hỏi giá', 'con trai mụn dậy thì', 'khách nam',
-    'có giá cho học sinh sinh viên k.']) assert.match(prompt, new RegExp(phrase.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')), phrase);
+    'có giá cho hs sv k chị.']) assert.match(prompt, new RegExp(phrase.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')), phrase);
   const page = mkPage({ personaVoice: 'chi-35' });
   const good = T.validateAiComments({ comments: [
-    'may em thua vs tro do, combo nay chi lam co sua dc khog em.',
-    'trc chi lam cho khac bi tro xanh, dang ngó phun xam ben em ne.',
+    'mày chị thưa vs trổ đỏ, combo này em sửa đc k.',
+    'trước chị làm chỗ khác bị trổ xanh, đang ngó phun xăm bên em nè.',
   ] }, { text: 'Phun xăm mày combo hôm nay ưu đãi, sửa mày trổ đỏ và dặm lại.', count: 2, page });
   assert.equal(good.ok, true, JSON.stringify(good));
   assert.ok(good.comments.every(c => T.hasTeencode(c) && !/\p{Lu}/u.test(c) && c.endsWith('.')));
@@ -1418,4 +1418,88 @@ test('24/12 phong cách: prompt/validator đa dạng cấu trúc, xưng hô, tee
     { text: 'Host giới thiệu phun xăm mày combo ưu đãi.', count: 1, page: mkPage() });
   assert.equal(praise.ok, false);
   assert.match(praise.error, /khen rỗng/);
+});
+
+test('24/12 viết tắt: bổ sung từ hay dùng nhưng chỉ 1–3 tắt nhẹ/comment', () => {
+  const prompt = T.buildGeminiPrompt({
+    text: 'Phun xăm mày combo hôm nay khuyến mãi cho học sinh sinh viên, dặm lại có mất phí không.',
+    count: 1, pages: [mkPage({ personaVoice: 'sinh-vien' })],
+    page: mkPage({ personaVoice: 'sinh-vien' }),
+  });
+  for (const phrase of ['không dùng teencode quá nhiều vì nhìn giả',
+    'chỉ khoảng 1–3 viết tắt/teencode nhẹ', 'không bỏ dấu toàn câu theo mặc định',
+    'cj/c = chị', 'mk/m = mình', 'bnhieu/bn = bao nhiêu', 'ib = inbox/nhắn tin',
+    'tv = tư vấn', 'dv = dịch vụ', 'km = khuyến mãi', 'hs = học sinh',
+    'sv = sinh viên', 'trc = trước', 'hnay = hôm nay', 'lun = luôn',
+    'thui = thôi', 'nha/nè/á/ơi']) assert.match(prompt, new RegExp(phrase.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')), phrase);
+
+  const natural = [
+    'mày em thưa vs trổ đỏ, combo này chị sửa đc k.',
+    'da em hay mụn ẩn, dịch vụ này hs sv có khuyến mãi gì k chị.',
+    'môi em khô tróc vảy quanh năm, phun môi hôm nay còn km k chị.',
+    'chị 35t sợ đậm quá, làm xong bao lâu bong v em.',
+  ];
+  for (const comment of natural) {
+    const density = T.teencodeDensity(comment);
+    assert.equal(density.tooDense, false, comment + ' ' + JSON.stringify(density));
+    assert.ok(density.abbreviationCount >= 1 && density.abbreviationCount <= 3, comment);
+  }
+  const good = T.validateAiComments({ comments: [natural[1]] }, {
+    text: 'Dịch vụ trị mụn ẩn hôm nay khuyến mãi cho học sinh sinh viên.',
+    count: 1, page: mkPage({ personaVoice: 'sinh-vien' }),
+  });
+  assert.equal(good.ok, true, JSON.stringify(good));
+
+  const dense = [
+    'lm s het z cj oi e khog biet dv nay nhiu tien.',
+    'mk muon ib tv dv km hs sv hnay lun ak.',
+    'may e thua vs tro do combo nay cj sua dc khog z.',
+  ];
+  for (const comment of dense) {
+    assert.equal(T.teencodeDensity(comment).tooDense, true, comment);
+    const bad = T.validateAiComments({ comments: [comment] }, {
+      text: 'Phun xăm mày combo hôm nay khuyến mãi, sửa mày trổ đỏ và tư vấn dịch vụ.',
+      count: 1, page: mkPage(),
+    });
+    assert.equal(bad.ok, false, comment);
+    assert.match(bad.error, /teencode quá dày/);
+  }
+
+  // Normalize/fallback không tự biến câu gần đúng chính tả thành bỏ dấu toàn câu.
+  const normalized = T.normalize(
+    'Chị ơi mày em thưa với trổ đỏ, combo hôm nay chị sửa được không vậy?',
+    mkStream(), mkPage({ id: 'page-light', graphId: '222222222', personaVoice: 'chi-35' }));
+  assert.equal(T.teencodeDensity(normalized).tooDense, false, normalized);
+  assert.ok(T.teencodeDensity(normalized).abbreviationCount <= 3, normalized);
+  assert.match(normalized, /mày|trổ|đỏ|hôm nay|chị/);
+});
+test('24/12 viết tắt: AI teencode dày thì repair, vẫn dày thì fallback tự nhiên', async () => {
+  const st = mkStream({ pages: [mkPage()], bank: [], bankRatio: 0,
+    geminiApiKey: T.encryptToken('AIzaSyDUMMYDUMMYDUMMYDUMMYDUMMY1234'),
+    geminiModel: 'gemini-3.5-flash-lite' });
+  let calls = 0;
+  T.setFetch(async () => {
+    calls++;
+    return geminiResponse(calls === 1
+      ? ['lm s het z cj oi e khog biet phun xam nay nhiu tien.']
+      : ['mày em thưa vs trổ đỏ, phun xăm combo này chị sửa đc k.']);
+  });
+  const made = await T.genQueue(st,
+    'Phun xăm mày combo hôm nay ưu đãi, sửa mày trổ đỏ và dặm lại.',
+    'paste', { count: 1 });
+  T.setFetch(null);
+  assert.equal(calls, 2, 'teencode dày bị validator chặn rồi repair đúng 1 lần');
+  assert.equal(made[0].generationSource, 'ai-host');
+  assert.equal(T.teencodeDensity(made[0].text).tooDense, false, made[0].text);
+
+  const st2 = mkStream({ pages: [mkPage()], bank: [], bankRatio: 0,
+    geminiApiKey: T.encryptToken('AIzaSyDUMMYDUMMYDUMMYDUMMYDUMMY1234'),
+    geminiModel: 'gemini-3.5-flash-lite' });
+  T.setFetch(async () => geminiResponse(['lm s het z cj oi e khog biet phun xam nay nhiu tien.']));
+  const fallback = await T.genQueue(st2,
+    'Phun xăm mày combo hôm nay ưu đãi, sửa mày trổ đỏ và dặm lại.',
+    'paste', { count: 1 });
+  T.setFetch(null);
+  assert.equal(fallback[0].generationSource, 'fallback-host');
+  assert.equal(T.teencodeDensity(fallback[0].text).tooDense, false, fallback[0].text);
 });

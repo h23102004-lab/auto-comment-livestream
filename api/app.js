@@ -750,18 +750,31 @@ async function resolveFbUrl(raw, fetchImpl) {
 
 /* ---------- normalize teencode: ranh giới từ Unicode, 1 kiểu/comment, dấu chấm cuối ---------- */
 const TEEN = [['chị', ['cj', 'c']], ['anh', ['a']], ['em', ['e']], ['không', ['ko', 'k', 'kh']],
-  ['được', ['đc']], ['với', ['vs']], ['luôn', ['lun']], ['mình', ['mk']],
-  ['bao nhiêu', ['bn']], ['hôm nay', ['hnay']]];
+  ['được', ['đc', 'dc']], ['với', ['vs']], ['luôn', ['lun']], ['mình', ['mk', 'm']],
+  ['bao nhiêu', ['bnhieu', 'bn']], ['hôm nay', ['hnay']], ['trước', ['trc']],
+  ['rồi', ['r']], ['nhiều', ['nhiu']], ['thôi', ['thui']]];
+// Viết tắt đời thường hay gặp khi comment livestream làm đẹp. Danh sách để
+// AI chọn đúng ngữ cảnh, không phải để nhồi vào mọi câu: mỗi comment chỉ
+// khoảng 1–3 viết tắt/teencode nhẹ, phần còn lại gần đúng chính tả.
+const COMMON_ABBREVIATIONS = [
+  'cj/c = chị', 'e = em', 'a = anh', 'mk/m = mình', 'k/ko/kh = không',
+  'vs = với', 'đc/dc = được', 'r = rồi', 'z/v = vậy', 'nhiu = nhiều',
+  'bnhieu/bn = bao nhiêu', 'ib = inbox/nhắn tin', 'tv = tư vấn',
+  'dv = dịch vụ', 'km = khuyến mãi', 'hs = học sinh', 'sv = sinh viên',
+  'trc = trước', 'h = giờ/hôm nay tùy ngữ cảnh', 'hnay = hôm nay',
+  'lun = luôn', 'thui = thôi', 'ak = ạ (chỉ thỉnh thoảng)',
+  'nha/nè/á/ơi = hạt cuối câu tự nhiên',
+];
 const escRe = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 // (?<![\p{L}\p{M}]) ... (?![\p{L}\p{M}]): "kem" không thành "ke", "nhanh" không thành "nha", "chịu" không thành "cju"
 const wordRe = phrase => new RegExp(`(?<![\\p{L}\\p{M}])${escRe(phrase)}(?![\\p{L}\\p{M}])`, 'giu');
 // Khớp từ khóa theo ranh giới từ: 'da' không khớp 'dang', 'tem' không khớp 'system', 'mã' không khớp 'mạnh'
 const hasPhrase = (text, phrases) => phrases.some(ph => wordRe(ph).test(String(text || '')));
 const stripDiacritics = s => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/g, 'd').replace(/Đ/g, 'D');
-const KEY_MAP = { cj: 'chi', c: 'chi', ko: 'khong', k: 'khong', kh: 'khong', khog: 'khong', dc: 'duoc', vs: 'voi', lun: 'luon', mk: 'minh', hnay: 'hom nay', bn: 'bao nhieu', e: 'em', a: 'anh', lm: 'lam', trc: 'truoc', v: 'vay', z: 'vay' };
+const KEY_MAP = { cj: 'chi', c: 'chi', ko: 'khong', k: 'khong', kh: 'khong', khog: 'khong', dc: 'duoc', vs: 'voi', lun: 'luon', mk: 'minh', m: 'minh', hnay: 'hom nay', bn: 'bao nhieu', bnhieu: 'bao nhieu', nhiu: 'nhieu', e: 'em', a: 'anh', lm: 'lam', trc: 'truoc', v: 'vay', z: 'vay', r: 'roi', ib: 'inbox', tv: 'tu van', dv: 'dich vu', km: 'khuyen mai', hs: 'hoc sinh', sv: 'sinh vien', thui: 'thoi', ak: 'a' };
 const textKey = s => stripDiacritics(String(s || '').toLowerCase()).replace(/[^\p{L}\p{N} ]/gu, '')
   .split(/\s+/).filter(Boolean).map(w => KEY_MAP[w] || w).join(' ').trim();
-const UNTEEN = [['cj', 'chị'], ['ko', 'không'], ['đc', 'được'], ['vs', 'với'], ['lun', 'luôn'], ['mk', 'mình'], ['hnay', 'hôm nay'], ['bn', 'bao nhiêu']];
+const UNTEEN = [['cj', 'chị'], ['ko', 'không'], ['đc', 'được'], ['dc', 'được'], ['vs', 'với'], ['lun', 'luôn'], ['mk', 'mình'], ['hnay', 'hôm nay'], ['bn', 'bao nhiêu'], ['bnhieu', 'bao nhiêu'], ['nhiu', 'nhiều'], ['trc', 'trước'], ['thui', 'thôi'], ['dv', 'dịch vụ'], ['km', 'khuyến mãi'], ['tv', 'tư vấn'], ['hs', 'học sinh'], ['sv', 'sinh viên']];
 
 const PAGE_VOICES = [
   { id: 'sinh-vien', label: 'sinh viên hỏi giá/điều kiện', self: 'e', host: 'cj', typing: 'medium' },
@@ -786,11 +799,58 @@ function pagePersonaStyle(page) {
     ? page.personaTypingStyle : voice.typing;
   return { ...voice, typing, hash };
 }
-const TEENCODE_MARKER_RE = /(?<![\p{L}\p{M}])(?:e|c|cj|a|mk|ko|k|kh|khog|đc|dc|vs|v|z|lm|trc|gòi|goi|hnay|bn|lun|nhiu|nhiêu v)(?![\p{L}\p{M}])/iu;
+const TEENCODE_MARKER_RE = /(?<![\p{L}\p{M}])(?:e|c|cj|a|mk|m|ko|k|kh|khog|đc|dc|vs|v|z|lm|trc|gòi|goi|hnay|bn|bnhieu|lun|nhiu|ib|tv|dv|km|hs|sv|r|h|thui|ak)(?![\p{L}\p{M}])/iu;
 const hasTeencode = text => TEENCODE_MARKER_RE.test(String(text || ''));
-function applyPageVoice(s, page) {
+const ABBREVIATION_TOKENS = new Set([
+  'e', 'c', 'cj', 'a', 'mk', 'm', 'ko', 'k', 'kh', 'khog', 'đc', 'dc', 'vs',
+  'v', 'z', 'lm', 's', 'trc', 'gòi', 'goi', 'hnay', 'bn', 'bnhieu', 'lun',
+  'nhiu', 'ib', 'tv', 'dv', 'km', 'hs', 'sv', 'r', 'h', 'thui', 'ak',
+]);
+const HARD_TEENCODE_TOKENS = new Set(['lm', 's', 'khog', 'gòi', 'goi']);
+// Từ tiếng Việt bỏ dấu thường gặp: dùng để nhận diện câu bỏ dấu dày đặc,
+// không tính tên dịch vụ/tiếng Anh/số. Hạt nha/nè/á/ơi là tự nhiên, không phạt.
+const UNDIACRITIC_WORDS = new Set([
+  'may', 'moi', 'da', 'em', 'chi', 'anh', 'minh', 'nay', 'hom', 'bao', 'nhieu',
+  'lam', 'sao', 'het', 'khong', 'duoc', 'voi', 'roi', 'luon', 'truoc', 'sau',
+  'gia', 'combo', 'dich', 'vu', 'khuyen', 'mai', 'tu', 'van', 'hoc', 'sinh',
+  'vien', 'can', 'muon', 'so', 'dau', 'sung', 'kieng', 'dep', 'nhin', 'thay',
+  'form', 'ben', 'cho', 'khac', 'qua', 'day', 'sua', 'luon', 'dang', 'bong',
+  'nhe', 'nha', 'ne', 'a', 'oi', 'vay', 'the', 'nao', 'khi', 'thi', 'la', 'co',
+  'bi', 'tro', 'do', 'xanh', 'thua', 'kho', 'mun', 'an', 'yeu', 'phun', 'xam',
+  'goi', 'trong', 'phut', 'kem', 'duong', 'cuoi', 'bet', 'dinh', 'mien', 'phi',
+]);
+function commentTokens(text) {
+  return String(text || '').toLowerCase()
+    .replace(/[^\p{L}\p{N}\s]/gu, ' ').split(/\s+/).filter(Boolean);
+}
+function teencodeDensity(text) {
+  const tokens = commentTokens(text);
+  const abbreviationCount = tokens.filter(w => ABBREVIATION_TOKENS.has(w)).length;
+  const hardCount = tokens.filter(w => HARD_TEENCODE_TOKENS.has(w)).length;
+  let maxConsecutive = 0, consecutive = 0;
+  for (const w of tokens) {
+    const denseToken = ABBREVIATION_TOKENS.has(w)
+      || (UNDIACRITIC_WORDS.has(w) && stripDiacritics(w) === w && !['nha', 'ne', 'a', 'oi'].includes(w));
+    consecutive = denseToken ? consecutive + 1 : 0;
+    maxConsecutive = Math.max(maxConsecutive, consecutive);
+  }
+  const undiacriticCount = tokens.filter(w =>
+    UNDIACRITIC_WORDS.has(w) && stripDiacritics(w) === w).length;
+  const ratio = tokens.length ? abbreviationCount / tokens.length : 0;
+  const tooDense = abbreviationCount > 3
+    || hardCount > 1
+    || maxConsecutive >= 5
+    || (tokens.length >= 9 && ratio > 0.34)
+    || (tokens.length >= 9 && undiacriticCount / tokens.length > 0.72);
+  return { tokens: tokens.length, abbreviationCount, hardCount, maxConsecutive,
+    undiacriticCount, ratio, tooDense };
+}
+function applyPageVoice(s, page, { full = false } = {}) {
   if (!page) return s;
   const style = pagePersonaStyle(page);
+  const fullForm = { e: 'em', c: 'chị', cj: 'chị', a: 'anh', mk: 'mình', m: 'mình', b: 'bạn' };
+  const self = full ? (fullForm[style.self] || style.self) : style.self;
+  const host = full ? (fullForm[style.host] || style.host) : style.host;
   // Fallback/template thường viết em -> chị. Đổi theo giọng cố định của Page
   // bằng placeholder để không swap ngược hai lần.
   let out = s
@@ -799,7 +859,7 @@ function applyPageVoice(s, page) {
     .replace(wordRe('e'), '\uE000')
     .replace(wordRe('cj'), '\uE001')
     .replace(wordRe('c'), '\uE001');
-  out = out.replaceAll('\uE000', style.self).replaceAll('\uE001', style.host);
+  out = out.replaceAll('\uE000', self).replaceAll('\uE001', host);
   return out;
 }
 function normalize(t, st, page) {
@@ -813,16 +873,21 @@ function normalize(t, st, page) {
     for (const [from, to] of UNTEEN) s = s.replace(wordRe(from), to);
   } else {
     const style = pagePersonaStyle(page);
-    s = applyPageVoice(s, page);
+    // Comment AI đã có từ 2 viết tắt thì giữ xưng hô dạng đầy đủ, tránh
+    // normalize tự cộng thêm e/c/cj làm câu thành teencode dày.
+    s = applyPageVoice(s, page, { full: teencodeDensity(s).abbreviationCount >= 2 });
     const contentHash = stableHash(`${style.hash}|${textKey(s)}`);
-    // Kiểu gõ cố định theo Page, nhưng mức teencode không đều tay theo câu:
-    // light gần đúng chính tả/có ạ, medium bỏ dấu một phần, heavy tắt nặng.
+    // Kiểu gõ cố định theo Page nhưng tiết chế để không nhìn giả:
+    // light gần đúng chính tả/có ạ, medium tắt nhẹ, heavy chỉ thỉnh thoảng
+    // tắt vừa. Không Page nào bỏ dấu/teencode dày ở mọi comment.
     const jitter = contentHash % 100;
     const intensity = style.typing === 'heavy'
-      ? (jitter < 18 ? 'medium' : 'heavy')
+      ? (jitter < 20 ? 'heavy' : 'medium')
       : style.typing === 'medium'
-        ? (jitter < 22 ? 'light' : jitter < 82 ? 'medium' : 'heavy')
-        : (jitter < 72 ? 'light' : 'medium');
+        ? (jitter < 35 ? 'light' : 'medium')
+        : (jitter < 82 ? 'light' : 'medium');
+    const abbreviationBudget = intensity === 'light' ? 2 : 3;
+    const initialAbbreviations = teencodeDensity(s).abbreviationCount;
     const customRules = st?.rules?.length
       ? st.rules.filter(r => r.enabled && r.fromText && ruleVariants(r).length)
           .sort((a, b) => b.fromText.length - a.fromText.length)
@@ -830,37 +895,48 @@ function normalize(t, st, page) {
       : null;
     if (customRules) {
       for (const [from, vars] of customRules) {
+        if (teencodeDensity(s).abbreviationCount >= abbreviationBudget) break;
+        // Đã có đủ viết tắt thì giữ xưng hô đầy đủ, không để rule mặc định
+        // cộng thêm cj/e/a/mk làm câu nhìn giả.
+        if (initialAbbreviations >= 2 && ['chị', 'em', 'anh', 'mình'].includes(from.toLowerCase())) continue;
         const fixed = vars[style.hash % vars.length];
-        s = s.replace(wordRe(from), () => fixed);
+        // Chỉ thay lần đầu để một rule không vượt ngân sách viết tắt.
+        s = s.replace(new RegExp(wordRe(from).source, 'iu'), () => fixed);
       }
     }
-    const fixedNo = intensity === 'heavy' ? 'khog' : style.hash % 3 === 0 ? 'ko' : style.hash % 3 === 1 ? 'k' : 'kh';
+    const fixedNo = style.hash % 3 === 0 ? 'ko' : style.hash % 3 === 1 ? 'k' : 'kh';
     const replacements = [
-      ['bao nhiêu', intensity === 'light' ? 'bao nhiêu' : 'bn'],
+      ['bao nhiêu', intensity === 'light' ? 'bao nhiêu' : 'bnhieu'],
       ['hôm nay', intensity === 'light' ? 'hôm nay' : 'hnay'],
       ['không', fixedNo],
-      ['được', intensity === 'heavy' ? 'dc' : 'đc'],
+      ['được', 'đc'],
       ['với', 'vs'],
       ['luôn', intensity === 'light' ? 'luôn' : 'lun'],
       ['mình', style.self === 'mk' ? 'mk' : 'mình'],
       ['vậy', intensity === 'heavy' ? 'z' : 'v'],
+      ['dịch vụ', intensity === 'heavy' ? 'dv' : 'dịch vụ'],
+      ['khuyến mãi', intensity === 'heavy' ? 'km' : 'khuyến mãi'],
+      ['tư vấn', intensity === 'heavy' ? 'tv' : 'tư vấn'],
+      ['học sinh', intensity === 'light' ? 'học sinh' : 'hs'],
+      ['sinh viên', intensity === 'light' ? 'sinh viên' : 'sv'],
+      ['nhiều', intensity === 'light' ? 'nhiều' : 'nhiu'],
+      ['thôi', intensity === 'light' ? 'thôi' : 'thui'],
     ];
     if (intensity !== 'light') {
       replacements.push(
-        ['làm', intensity === 'heavy' ? 'lm' : 'làm'],
         ['trước', intensity === 'heavy' ? 'trc' : 'trước'],
-        ['rồi', intensity === 'heavy' ? 'gòi' : 'rồi'],
-        ['sao', intensity === 'heavy' && jitter % 3 === 0 ? 's' : 'sao'],
+        ['rồi', intensity === 'heavy' ? 'r' : 'rồi'],
       );
     }
-    for (const [from, to] of replacements) s = s.replace(wordRe(from), to);
-    if (page?.personaSpelling === 'natural') {
-      const stripChance = intensity === 'heavy' ? 78 : intensity === 'medium' ? 38 : 8;
-      if (jitter < stripChance) s = stripDiacritics(s);
+    // Ngân sách viết tắt: light tối đa 2, medium/heavy tối đa 3. Đếm cả
+    // xưng hô tắt đã có sẵn; chỉ thay một lần mỗi quy tắc và dừng khi đủ.
+    for (const [from, to] of replacements) {
+      if (from === to) continue;
+      if (teencodeDensity(s).abbreviationCount >= abbreviationBudget) break;
+      s = s.replace(new RegExp(wordRe(from).source, 'iu'), to);
     }
     if (s && !hasTeencode(s)) {
-      // Chuẩn mới: mọi comment đều có teencode. Thêm hạt cuối câu theo giọng
-      // Page thay vì biến cả câu thành một mẫu cứng.
+      // Mọi comment có một hạt viết tắt nhẹ, không biến cả câu thành teencode.
       const particle = intensity === 'heavy' ? 'z' : 'v';
       s = s.replace(/[!?…]+$/u, '').replace(/\.+$/u, '') + ' ' + particle;
     }
@@ -1319,7 +1395,9 @@ function validateAiComments(raw, { text, count, recentKeys = new Set(), recentCo
     if (normalized.split(/\s+/).filter(Boolean).length > 28)
       return { ok: false, error: 'comment quá dài, phải ngắn như khách gõ nhanh' };
     if (page?.personaSpelling !== 'correct' && !hasTeencode(normalized))
-      return { ok: false, error: 'comment thiếu teencode' };
+      return { ok: false, error: 'comment thiếu viết tắt/teencode nhẹ' };
+    if (page?.personaSpelling !== 'correct' && teencodeDensity(normalized).tooDense)
+      return { ok: false, error: 'comment teencode quá dày/khó đọc, chỉ giữ khoảng 1–3 viết tắt nhẹ và viết phần còn lại gần đúng chính tả' };
     const key = textKey(normalized);
     if (!key || seen.has(key) || recentKeys.has(key)
       || comments.some(old => isNearDuplicateText(normalized, old))
@@ -1346,7 +1424,7 @@ function buildGeminiPrompt({ text, count, recentTranscripts = [], recentComments
     && selectedPages.every(p => p.personaSpelling === 'correct');
   const personas = selectedPages.map(p => {
     const style = pagePersonaStyle(p);
-    return `- giọng cố định của Page: ${style.label}; xưng “${style.self}”, gọi host “${style.host}”; kiểu gõ cố định ${style.typing} (${style.typing === 'light' ? 'gần đúng chính tả, có ạ, teencode ít' : style.typing === 'heavy' ? 'gõ tắt nặng kiểu lm/s/khog/z/trc/gòi nhưng vẫn đọc hiểu' : 'teencode vừa, bỏ dấu một phần'}); hiểu biết ${p.personaKnowledge === 'medium' ? 'trung' : 'thấp'} về dịch vụ${p.personaProfile ? ', hồ sơ: ' + String(p.personaProfile).slice(0, 120) : ''}${p.personaNotes ? ', lưu ý: ' + String(p.personaNotes).slice(0, 120) : ''}`;
+    return `- giọng cố định của Page: ${style.label}; xưng “${style.self}”, gọi host “${style.host}”; kiểu gõ cố định ${style.typing} (${style.typing === 'light' ? 'gần đúng chính tả, có ạ, khoảng 1 viết tắt nhẹ' : style.typing === 'heavy' ? 'tắt vừa khoảng 2–3 viết tắt, chỉ thỉnh thoảng mới tắt hơn, vẫn dễ đọc' : 'tắt nhẹ khoảng 1–2 viết tắt, phần còn lại gần đúng chính tả'}); hiểu biết ${p.personaKnowledge === 'medium' ? 'trung' : 'thấp'} về dịch vụ${p.personaProfile ? ', hồ sơ: ' + String(p.personaProfile).slice(0, 120) : ''}${p.personaNotes ? ', lưu ý: ' + String(p.personaNotes).slice(0, 120) : ''}`;
   }).join('\n');
   return [
     'Bạn viết comment livestream tiếng Việt dưới vai người xem thường.',
@@ -1354,12 +1432,13 @@ function buildGeminiPrompt({ text, count, recentTranscripts = [], recentComments
     'Mỗi comment chỉ hỏi đúng một ý/thực thể host vừa nói trong transcript mới nhất. Nếu transcript mới nhất chỉ là CTA nhưng ngữ cảnh gần đây có dịch vụ/sản phẩm/giá/ưu đãi cụ thể, hỏi đúng thực thể/ý trong ngữ cảnh đó.',
     'Persona hiểu biết thấp VỀ DỊCH VỤ/SẢN PHẨM/QUY TRÌNH/GIÁ/ĐIỀU KIỆN ÁP DỤNG: hỏi ngây ngô nhưng có ích, ví dụ dịch vụ hợp da/trường hợp nào, làm mấy buổi, có đau hay kiêng gì không, giá áp dụng điều kiện nào, khác dòng kia chỗ nào, bao lâu thấy kết quả. Không bịa thông tin ngoài transcript/ngữ cảnh.',
     'CTA vận hành live không phải chủ đề: inbox, comment, thả tim, chia sẻ, còn thắc mắc gì không, cần tư vấn/hỗ trợ thêm, nhanh tay đăng ký. Nếu transcript chỉ có CTA và ngữ cảnh gần đây không có dịch vụ/sản phẩm/giá/ưu đãi/ý cụ thể thì trả {"comments":[]} để SKIP. Tuyệt đối không hỏi tào lao thao tác ai cũng biết như “inbox hỗ trợ là sao”, “có cần inbox không”, “comment là sao”, “hỗ trợ là sao”.',
-    'Phong cách: ngắn, tự nhiên như khách thật gõ nhanh, thân thiện chân thành, không mỉa mai, không khen rỗng. Teencode có trong MỌI comment nhưng không đều tay giữa các comment; giữ kiểu gõ cố định của Page, kết thúc bằng dấu chấm.',
-    'Không lặp cấu trúc câu hay mẫu câu với comment gần đây; mỗi comment khác nhau 100% về cách mở/cách hỏi. Không biến mọi câu thành “… là sao cj.” Cùng hỏi giá cũng phải đổi kiểu, ví dụ “mày combo nay nhiêu v.”, “giá combo môi hôm nay bao nhiêu v.”, “có giá cho học sinh sinh viên k.”',
+    'Phong cách: ngắn, tự nhiên như khách thật gõ nhanh, thân thiện chân thành, không mỉa mai, không khen rỗng. Thường không dùng teencode quá nhiều vì nhìn giả: mỗi comment chỉ khoảng 1–3 viết tắt/teencode nhẹ tùy độ dài và kiểu gõ Page, phần còn lại viết gần đúng chính tả, dễ đọc; không viết tắt mọi từ, không bỏ dấu toàn câu theo mặc định, không dùng chuỗi khó đọc kiểu “lm s hêts”. Page tắt vừa cũng chỉ thỉnh thoảng tắt hơn, không phải mọi comment. Giữ kiểu gõ cố định của Page, kết thúc bằng dấu chấm.',
+    `Viết tắt đời thường được chọn đúng ngữ cảnh: ${COMMON_ABBREVIATIONS.join('; ')}. Chỉ chọn vài từ hợp câu, không nhồi danh sách này vào một comment.`,
+    'Không lặp cấu trúc câu hay mẫu câu với comment gần đây; mỗi comment khác nhau 100% về cách mở/cách hỏi. Không biến mọi câu thành “… là sao cj.” Cùng hỏi giá cũng phải đổi kiểu, ví dụ “mày combo nay nhiu v.”, “giá combo môi hôm nay bao nhiêu vậy chị.”, “có giá cho hs sv k chị.”',
     'Xưng hô theo giọng cố định của Page, đa dạng giữa các Page: có Page xưng “chị” gọi host “em”, không phải comment nào cũng “e” nói với “chị”.',
     'Khi phù hợp, mở bằng tình trạng cá nhân cụ thể của người hỏi và gắn 1 nỗi lo/mong muốn thật, không hỏi chung chung: “mày em thưa vs bị trổ đỏ”, “môi e bị khô, tróc vảy quanh năm”, “da em hay lên mụn ẩn”; sợ đậm quá/sưng/đau, muốn tự nhiên không cần kẻ, muốn màu đỏ cam đất nhẹ. Chỉ dùng tình trạng khớp dịch vụ/ngữ cảnh host, không bịa bệnh/trạng thái ngoài ngữ cảnh.',
     'Hỏi đúng 1 ý theo vòng đời dịch vụ: làm được không, bao lâu bong/lên màu/làm lại, sau làm kiêng gì, cảm giác sau làm, chuẩn bị gì trước, deal giữ bao lâu, chăm sóc sau thế nào, dặm lại có mất phí không, bảo hành không, giá/combo/ưu đãi, đặt lịch sao, xin review người từng làm.',
-    'Chen comment trải nghiệm xen kẽ comment hỏi để không toàn câu hỏi, ví dụ “trc làm ở chỗ khác bị trổ xanh trổ đỏ, ai dè qua đây sửa đc luôn”, “e mới làm mấy hôm, đang bong nhẹ mà nhìn thấy form là mê gòi”. Trải nghiệm phải bám dịch vụ/ngữ cảnh, không bịa cam kết hay kết quả y khoa chắc chắn.',
+    'Chen comment trải nghiệm xen kẽ comment hỏi để không toàn câu hỏi, ví dụ “trước chị làm chỗ khác bị trổ xanh, qua đây sửa đc luôn á.”, “e mới làm mấy hôm, đang bong nhẹ mà nhìn form mê rồi nè.” Trải nghiệm phải bám dịch vụ/ngữ cảnh, không bịa cam kết hay kết quả y khoa chắc chắn.',
     'Đa dạng giọng người hỏi giữa các Page/lô: học sinh sinh viên hỏi giá, chị gái 35t, U40 muốn căng bóng, dắt mẹ đi làm, con trai mụn dậy thì, khách nam; mỗi comment như một người khác nhau nhưng vẫn giữ kiểu gõ cố định của Page đang gửi.',
     'Thỉnh thoảng mới hỏi da đẹp như host sao được, khoảng 1 lần/lô. Một chủ đề đã có 2–3 comment gần đây thì chen góc dịch vụ khác, không hỏi vòng vòng cùng một ý.',
     correctSpelling
@@ -2781,7 +2860,7 @@ export const _test = {
   analyzeHostTranscript, isCtaOnlyTranscript, isCtaNonsenseComment,
   MIN_COMMENTS_PER_TRANSCRIPT, MAX_COMMENTS_PER_TRANSCRIPT,
   geminiKeyInfo, validGeminiModel, buildGeminiPrompt, validateAiComments,
-  generateAiHostComments, generateHostComments, DEFAULT_GEMINI_MODEL, pagePersonaStyle, hasTeencode, commentStructureKey, commentAspect, isNearDuplicateStructure, isNearDuplicateText,
+  generateAiHostComments, generateHostComments, DEFAULT_GEMINI_MODEL, pagePersonaStyle, hasTeencode, teencodeDensity, COMMON_ABBREVIATIONS, commentStructureKey, commentAspect, isNearDuplicateStructure, isNearDuplicateText,
   listGeminiModels, geminiFlashCandidates, testGemini,
   coordinationContext, coordinationStatus, coordinationLimits, activeLease,
   reserveCoordinationPage, releaseCoordinationLease, releaseCoordinationForAccount, pruneCoordination,

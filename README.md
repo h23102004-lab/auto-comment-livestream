@@ -49,13 +49,18 @@ Thiếu AUTH_SECRET/TOKEN_KEY server trả 503; đặt mật khẩu lần đầu
   hay cam kết, lỗi output sửa tối đa 1 lần. Persona hiểu biết thấp về
   dịch vụ/sản phẩm/quy trình/giá/điều kiện áp dụng, không hỏi tào lao thao tác
   ai cũng biết như “inbox hỗ trợ là sao”. Phong cách ngắn tự nhiên như khách
-  thật gõ nhanh, teencode mọi comment nhưng không đều tay, mỗi Page một giọng
-  xưng hô/kiểu gõ cố định (`personaVoice`/`personaTypingStyle`, tự gán ổn định
-  theo Page nếu chưa cấu hình), không lặp cấu trúc/mẫu câu, mở bằng tình trạng
-  cá nhân + một nỗi lo/mong muốn khi phù hợp, hỏi đúng một ý vòng đời dịch vụ,
-  chen comment trải nghiệm xen kẽ câu hỏi, không mỉa mai/khen rỗng. Validator
-  chặn CTA vô nghĩa, khen rỗng/mỉa mai, cam kết chắc chắn, trùng/gần trùng ý
-  và trùng cấu trúc gần đây. Chưa có key/Gemini lỗi/timeout/
+  thật gõ nhanh, thường không dùng teencode quá nhiều vì nhìn giả: mỗi comment
+  chỉ khoảng 1–3 viết tắt/teencode nhẹ, phần còn lại gần đúng chính tả, không
+  bỏ dấu toàn câu theo mặc định. Viết tắt đời thường được chọn đúng ngữ cảnh
+  gồm cj/c, e, a, mk/m, k/ko/kh, vs, đc/dc, r, z/v, nhiu, bnhieu/bn, ib, tv,
+  dv, km, hs, sv, trc, h, hnay, lun, thui, ak và hạt nha/nè/á/ơi. Mỗi Page một
+  giọng xưng hô/kiểu gõ cố định (`personaVoice`/`personaTypingStyle`, tự gán ổn
+  định theo Page nếu chưa cấu hình): Page gần đúng chính tả có ạ, Page tắt nhẹ,
+  Page tắt vừa chỉ thỉnh thoảng tắt hơn. Không lặp cấu trúc/mẫu câu, mở bằng
+  tình trạng cá nhân + một nỗi lo/mong muốn khi phù hợp, hỏi đúng một ý vòng
+  đời dịch vụ, chen comment trải nghiệm xen kẽ câu hỏi, không mỉa mai/khen
+  rỗng. Validator chặn CTA vô nghĩa, khen rỗng/mỉa mai, cam kết chắc chắn,
+  teencode quá dày/khó đọc, trùng/gần trùng ý và trùng cấu trúc gần đây. Chưa có key/Gemini lỗi/timeout/
   hết quota thì fallback trích ý cụ thể (`fallback-host`), không bám được ý
   thì SKIP; phần kho theo tỉ lệ vẫn lấy kho đã nạp (`bank`), phần AI log
   `ai-host`.
