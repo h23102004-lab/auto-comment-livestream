@@ -1868,17 +1868,20 @@ test('25/12 xưng hô: khóa cặp cố định từng Page, chặn lộn vai h�
   assert.match(prompt, /KHÓA VAI XƯNG HÔ/);
   assert.match(prompt, /xưng “chị”, gọi host “em”/);
 });
-test('25/12 hàng đợi: tối đa 5 chờ, quá 3 phút tự hủy, đủ chỗ mới sinh', async () => {
+test('25/12 hàng đợi: tối đa 5 chờ, giãn 120s không hủy trước giờ hẹn, quá 5 phút tự hủy', async () => {
   assert.equal(T.MAX_PENDING, 5);
   const nowMs = Date.now();
   const st = mkStream({ queue: Array.from({ length: 7 }, (_, i) => mkItem({
     id: 'q' + i, createdAt: nowMs - i * 1000, scheduledAt: nowMs + 60000 })) });
   T.pruneStream(st, nowMs);
   assert.equal(st.queue.filter(q => q.status === 'pending').length, 5);
-  const old = mkStream({ queue: [mkItem({ createdAt: nowMs - 4 * 60e3, scheduledAt: nowMs + 60000 })] });
+  const old = mkStream({ queue: [mkItem({ createdAt: nowMs - 4 * 60e3, scheduledAt: nowMs })] });
+  T.pruneStream(old, nowMs);
+  assert.equal(old.queue[0].status, 'pending'); // hẹn +4 phút, chưa tới hạn chờ 5 phút
+  old.queue[0].createdAt = nowMs - 6 * 60e3;
   T.pruneStream(old, nowMs);
   assert.equal(old.queue[0].status, 'cancelled');
-  assert.match(old.queue[0].error, /quá 3 phút/);
+  assert.match(old.queue[0].error, /quá 5 phút/);
   const full = mkStream({ runState: 'running', bankRatio: 0,
     pages: [mkPage({ token: 'x' })],
     queue: Array.from({ length: 5 }, (_, i) => mkItem({
@@ -1886,4 +1889,18 @@ test('25/12 hàng đợi: tối đa 5 chờ, quá 3 phút tự hủy, đủ ch�
   const made = await T.genQueue(full, 'Phun xăm mày combo hôm nay ưu đãi, bao lâu bong vậy.', 'host');
   assert.equal(made.length, 0);
   assert.equal(full.queue.filter(q => q.status === 'pending').length, 5);
+});
+test('25/12 tạm dừng: vẫn lưu CC mới nhất, không sinh/gửi; chạy lại hủy pending cũ', async () => {
+  const store = freshStore(); const cookie = await login();
+  await call({ action: 'setRun', stream: 'fb', state: 'paused' }, { cookie });
+  let r = await call({ action: 'workerTranscript', key: 'worker-secret', email: 'admin@test.vn', stream: 'fb', text: 'host đang nói ưu đãi triệt lông hôm nay còn bao lâu' });
+  assert.equal(r.json.paused, true); assert.equal(r.json.transcriptSaved, true); assert.equal(r.json.made.length, 0);
+  let st = store.state.data['admin@test.vn'].fb;
+  assert.match(st.transcripts[0].text, /triệt lông/);
+  assert.equal(st.queue.filter(q => q.status === 'pending').length, 0);
+  st.queue.push(mkItem({ id: 'old-pending', createdAt: Date.now() - 60000, scheduledAt: Date.now() + 60000 }));
+  r = await call({ action: 'setRun', stream: 'fb', state: 'running' }, { cookie });
+  st = store.state.data['admin@test.vn'].fb;
+  assert.equal(st.queue.find(q => q.id === 'old-pending').status, 'cancelled');
+  assert.ok(st.resetAt > 0);
 });

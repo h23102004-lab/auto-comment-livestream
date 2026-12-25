@@ -37,12 +37,13 @@ const CLAIM_LEASE_MS = 5 * 60e3;      // dispatching quá hạn này coi như cr
 const WORKER_LEASE_MS = 2 * 60e3;     // lease cho worker TikTok pull
 const RATIO_WINDOW = 20;
 const OVERDUE_MS = 60e3; // tới giờ gửi quá 60s chưa gửi được -> hủy, tránh comment cũ lệch ngữ cảnh
-const QUEUE_TTL_MS = 3 * 60e3; // comment chờ tối đa 3 phút từ lúc sinh
+const QUEUE_TTL_MS = 5 * 60e3; // comment chờ thực tế tối đa 5 phút từ lúc sinh
+const QUEUE_SCHEDULE_HORIZON_MS = 4.5 * 60e3; // chỉ sinh khi comment cuối hẹn trong 4,5 phút
 const GRAPH_TIMEOUT_MS = 10000;
 const MAX_PAGES = 200;              // quy mô dự kiến ~80 Page, chừa trần an toàn
 const MAX_BANK = 5000;
 const MAX_PENDING = 5;              // chị chốt: hàng đợi giữ tối đa 5 comment chờ
-const BACKLOG_HORIZON_MS = 3 * 60e3;
+const BACKLOG_HORIZON_MS = QUEUE_SCHEDULE_HORIZON_MS;
 const COORD_PAGE_LEASE_MS = 10 * 60e3; // giữ Page đích cho 1 tài khoản trên 1 live; hết hạn tự nhả
 const COORD_TRANSCRIPT_WINDOW_MS = 90e3; // cùng transcript/worker lặp trong cửa sổ này chỉ sinh 1 lần/tài khoản
 const COORD_CONTENT_WINDOW_MS = 30 * 60e3; // chống trùng nội dung giữa các tài khoản cùng live // không hẹn comment xa hơn 12 phút (host đã đổi chủ đề)              // tỉ lệ kho/host tính trên cửa sổ gần nhất, không cộng dồn vĩnh viễn
@@ -261,7 +262,7 @@ function pruneStream(st, at = now()) {
       log(st, 'warn', `Comment kẹt dispatching chuyển failed (không tự gửi lại): “${q.text}”`);
     }
     if (q.status === 'pending' && q.createdAt && q.createdAt < at - QUEUE_TTL_MS) {
-      q.status = 'cancelled'; q.failedAt = at; q.error = 'Comment chờ quá 3 phút, tự hủy để không lệch ngữ cảnh host';
+      q.status = 'cancelled'; q.failedAt = at; q.error = 'Comment chờ quá 5 phút, tự hủy để không lệch ngữ cảnh host';
     }
     if (q.status === 'pending' && Math.max(q.scheduledAt || 0, q.retryAt || 0)
         && Math.max(q.scheduledAt || 0, q.retryAt || 0) < at - OVERDUE_MS) {
@@ -1806,14 +1807,17 @@ async function genQueue(st, text, source, opts = {}) {
   pruneStream(st);
   const pendingNow = st.queue.filter(q => q.status === 'pending' || q.status === 'dispatching');
   const horizon = Math.max(0, ...pendingNow.map(q => q.scheduledAt || 0));
-  // Chỉ sinh khi hàng đợi sắp trống: còn chỗ cho trọn lô mới trong trần 5
-  // và comment cuối không hẹn xa quá 3 phút (transcript còn mới).
-  if (pendingNow.length + count > MAX_PENDING || horizon > now() + BACKLOG_HORIZON_MS) {
+  const spacingMaxSec = Math.max(st.spacingMin || 45, st.spacingMax || 90);
+  const projectedLastAt = Math.max(now(), horizon) + count * spacingMaxSec * 1000;
+  // Chỉ sinh khi sắp tới lượt gửi: còn chỗ cho trọn lô mới trong trần 5
+  // và comment cuối hẹn trong 4,5 phút. Với giãn 120s, lô 2 comment hẹn
+  // +2/+4 phút nên không bị hạn chờ 5 phút hủy trước giờ gửi.
+  if (pendingNow.length + count > MAX_PENDING || projectedLastAt > now() + BACKLOG_HORIZON_MS) {
     // Sinh (1 chunk/15-30s) nhanh hơn gửi (giãn 45-90s) thì backlog phình vô hạn,
     // comment hẹn 1 tiếng sau mới gửi sẽ lạc chủ đề host. Dừng sinh tới khi hàng chờ rút.
     if (!st.lastBacklogLogAt || now() - st.lastBacklogLogAt > 60e3) {
       st.lastBacklogLogAt = now();
-      log(st, 'warn', `Hàng chờ ${pendingNow.length}/${MAX_PENDING}, hẹn tới ${horizon ? new Date(horizon).toLocaleTimeString('vi-VN') : '—'} — chưa sinh comment mới để tránh comment cũ`);
+      log(st, 'warn', `Hàng chờ ${pendingNow.length}/${MAX_PENDING}, lô mới hẹn tới ${new Date(projectedLastAt).toLocaleTimeString('vi-VN')} — chưa sinh comment mới để tránh comment cũ`);
     }
     return [];
   }
@@ -1958,7 +1962,7 @@ async function dispatch(st, item, opts = {}) {
   }
   if (item.createdAt && item.createdAt < now() - QUEUE_TTL_MS) {
     item.status = 'cancelled'; item.failedAt = now();
-    item.error = 'Comment chờ quá 3 phút, tự hủy để không lệch ngữ cảnh host';
+    item.error = 'Comment chờ quá 5 phút, tự hủy để không lệch ngữ cảnh host';
     return { cancelled: true, error: item.error };
   }
   if (assignedPage && pronounRoleError(item.text, assignedPage)) {
@@ -2952,7 +2956,20 @@ async function runHandler(req, res, parsedBody) {
         return send(200, { ok: true, config, runState: st.runState, mode: st.mode, liveUrl: st.liveUrl, liveObjectId: st.liveObjectId, resetAt: st.resetAt || 0, dispatched });
       }
       if (b.action === 'workerTranscript') {
-        if (st.runState !== 'running') return send(200, { ok: true, skipped: true, reason: 'stopped', made: [], config });
+        if (st.runState !== 'running') {
+          // Tạm dừng: không sinh/gửi comment, nhưng vẫn lưu CC mới nhất để
+          // dashboard hiện worker đang lấy CC và host đang nói gì.
+          st.workerLastSeenAt = now(); st.workerStatus = 'paused-cc';
+          if (Number(b.resetAt || 0) >= (st.resetAt || 0) && !isSkippableTranscript(b.text)) {
+            st.recentChunkIds = Array.isArray(st.recentChunkIds) ? st.recentChunkIds : [];
+            if (!b.chunkId || !st.recentChunkIds.includes(String(b.chunkId))) {
+              st.transcripts.unshift({ id: id(), text: String(b.text || '').slice(0, 2000), at: now(), source: 'auto-stt-paused' });
+              if (b.chunkId) { st.recentChunkIds.push(String(b.chunkId)); st.recentChunkIds = st.recentChunkIds.slice(-200); }
+            }
+          }
+          pruneAll(s); await save(s);
+          return send(200, { ok: true, skipped: true, reason: st.runState, paused: st.runState === 'paused', transcriptSaved: true, made: [], config: { ...config, runState: st.runState } });
+        }
         // Transcript sinh trước lần Đặt lại gần nhất là dữ liệu cũ: bỏ,
         // worker sẽ lấy CC từ đoạn live mới nhất sau mốc resetAt.
         if (Number(b.resetAt || 0) < (st.resetAt || 0))
@@ -3466,9 +3483,20 @@ async function runHandler(req, res, parsedBody) {
       extra = { dispatched: due.results || [] };
     } else if (b.action === 'setRun') {
       if (!['running', 'paused', 'stopped'].includes(b.state)) return send(400, { error: 'state chạy không hợp lệ' });
+      const wasRunning = st.runState === 'running'; const wasPaused = st.runState === 'paused';
       st.runState = b.state;
       if (b.state !== 'running') releaseCoordinationForAccount(s, email, streamCoordinationKey(st), st.platform);
-      if (b.state === 'running') st.sessionStartedAt = now(); // cửa sổ tỉ lệ tính từ phiên này
+      if (b.state === 'running' && wasPaused) {
+        // Chạy lại sau tạm dừng: hủy comment chờ cũ, đặt mốc reset để worker
+        // bỏ đệm CC cũ và lấy đoạn live mới nhất, không kẹt ngữ cảnh cũ.
+        let cleared = 0;
+        for (const q of st.queue) if (q.status === 'pending') {
+          q.status = 'cancelled'; q.failedAt = now(); q.error = 'Hủy comment chờ cũ khi chạy lại sau tạm dừng'; cleared++;
+        }
+        st.resetAt = now(); st.sessionStartedAt = st.resetAt; st.lastScheduledAt = 0;
+        log(st, 'warn', `Chạy lại: đã hủy ${cleared} comment chờ cũ, lấy CC đoạn live mới nhất`);
+      }
+      if (b.state === 'running' && !wasRunning && !wasPaused) st.sessionStartedAt = now();
       log(st, 'warn', 'Trạng thái chạy: ' + b.state);
       const due = await dispatchDue(st, { save: saveState, ...coordOpts(s, email) });
       extra = { dispatched: due.results || [] };
