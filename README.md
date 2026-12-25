@@ -15,7 +15,7 @@ comment cố định, gửi bằng token EAA từng Page (Facebook) / worker tr�
 
 ## Biến môi trường (Vercel)
 Xem `.env.example`: ADMIN_EMAIL, USER2_EMAIL, AUTH_SECRET, TOKEN_KEY,
-SETUP_CODE, WORKER_KEY, CRON_SECRET, DATABASE_URL, BLOB_READ_WRITE_TOKEN, GEMINI_API_KEY
+SETUP_CODE, WORKER_KEY, CRON_SECRET, DATABASE_URL, BLOB_READ_WRITE_TOKEN, GEMINI_API_KEY, RESEND_API_KEY, ADMIN_OTP_FROM
 (tuỳ chọn), GEMINI_MODEL (mặc định gemini-3.5-flash-lite).
 Thiếu AUTH_SECRET/TOKEN_KEY server trả 503; đặt mật khẩu lần đầu cần SETUP_CODE.
 
@@ -178,3 +178,13 @@ Thiếu AUTH_SECRET/TOKEN_KEY server trả 503; đặt mật khẩu lần đầu
   A/B giữ; không hiện email/mật khẩu/session. Bản ghi điều phối dùng chung
   `app_meta.key='coordination'` như Facebook nên hai instance đồng thời chỉ
   một ghi thắng transaction, lượt thua chạy lại trên state mới.
+
+
+## Quản trị, OTP và lịch sử phiên bản
+
+- Route quản trị: `/#admin`. Chỉ tài khoản `admin` đã xác thực OTP email mới gọi được API `admin*`; user thường nhận 403.
+- Đăng nhập admin: email + mật khẩu, sau đó OTP 6 số gửi qua Resend, hết hạn 5 phút, tối đa 5 lần thử, dùng một lần. Server chỉ lưu HMAC của OTP, không log OTP.
+- Cấu hình bắt buộc trên Vercel: `RESEND_API_KEY` và `ADMIN_OTP_FROM` (địa chỉ gửi thuộc domain đã xác thực trong Resend). Chưa cấu hình thì đăng nhập admin bị chặn an toàn với thông báo cấu hình, không giả lập OTP.
+- Đổi mật khẩu: nhập mật khẩu hiện tại + mật khẩu mới trong ô password; server hash scrypt, thu hồi session cũ và phát session mới. Admin reset mật khẩu tài khoản khác phải nhập lại mật khẩu admin.
+- Admin CRUD tài khoản (tạo, phân quyền admin/user, khóa/mở, xóa tài khoản không thuộc cấu hình hệ thống), Page/token dạng che, kho comment, prompt/persona/rules, Gemini/model/key dạng che, hàng chờ/log, tỉ lệ kho/host và dừng khẩn cấp toàn bộ.
+- Mọi thao tác admin ghi audit log. Trước mỗi chỉnh sửa admin, hệ thống lưu snapshot phiên bản đã loại bỏ mật khẩu/token/API key rõ; khôi phục tạo phiên bản mới và giữ nguyên secret hiện tại, không xóa lịch sử.

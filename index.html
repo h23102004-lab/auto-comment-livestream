@@ -55,8 +55,9 @@ aside .sub{margin:0 8px 12px;color:#ffffff99;font-size:11px;font-weight:600;over
 .folderbody{padding:2px 0 2px 12px;border-left:1px solid #ffffff26;margin-left:14px}
 .folderbody[hidden]{display:none}
 .folderbody .navbtn{padding:9px 12px}
-#logoutBtn{width:100%;margin-top:14px;background:#ffffff14;color:#fff;border:1px solid #ffffff38;box-shadow:none}
-#logoutBtn:hover{background:#ffffff26}
+#logoutBtn,#changePassBtn,#navAdmin{width:100%;margin-top:10px;background:#ffffff14;color:#fff;border:1px solid #ffffff38;box-shadow:none}
+#logoutBtn:hover,#changePassBtn:hover,#navAdmin:hover{background:#ffffff26}
+.adminbox{background:#fff;border:1px solid #dbe4f2;border-radius:16px;padding:16px;margin:14px 0}.adminbox h3{margin:0 0 10px;color:#0b2e5f}.adminbox label{display:block;font-size:13px;font-weight:700;margin:10px 0 5px}.adminbox input,.adminbox select,.adminbox textarea{width:100%;box-sizing:border-box;padding:10px;border:1px solid #c7d3e6;border-radius:10px}.admingrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:14px}.adminactions{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
 #menuBtn{display:none;position:fixed;top:12px;left:12px;z-index:30}
 /* Hero + tổng quan */
 .hero{position:relative;overflow:hidden;background:#071f42;border-radius:16px;padding:18px 20px;color:#fff;box-shadow:0 10px 30px #071f4259;margin-bottom:14px}
@@ -228,6 +229,8 @@ button.showpass:hover{color:#0b2e5f;background:#eef2f7}
 <div class="folderbody" id="folderFb" hidden></div></div>
 <div class="folder"><button class="folderhead" id="headTt" onclick="goScreen('tiktok')">♪ Auto cmt tiktok <span class="pill" id="sidePillTt"></span><span class="badge" id="badgeTt" hidden></span><span class="chev" id="chevTt">▸</span></button>
 <div class="folderbody" id="folderTt" hidden></div></div>
+<button id="navAdmin" hidden onclick="goScreen('admin')">Quản trị</button>
+<button id="changePassBtn" hidden onclick="openChangePassword()">Đổi mật khẩu</button>
 <button id="logoutBtn" hidden onclick="logout()">Đăng xuất</button>
 </aside>
 <main>
@@ -253,7 +256,25 @@ button.showpass:hover{color:#0b2e5f;background:#eef2f7}
 <button type="button" class="showpass" id="showPass" aria-label="Hiện mật khẩu" aria-pressed="false" aria-controls="pass">Hiện</button></div>
 <label for="setupCode">Mã kích hoạt (chỉ lần đầu đặt mật khẩu, nếu được cấp)</label>
 <div class="field"><input id="setupCode" type="password" placeholder="Để trống nếu đã có mật khẩu" autocomplete="one-time-code"></div>
-<button id="loginBtn" onclick="login()">Đăng nhập</button>
+<button id="loginBtn" onclick="login()">Đăng nhập bằng mật khẩu + OTP</button>
+<button type="button" class="alt" id="passwordlessBtn" onclick="passwordlessLogin()">Đăng nhập chỉ bằng OTP email</button>
+<button type="button" class="ghost" onclick="toggleForgot(true)">Quên mật khẩu?</button>
+<div id="forgotBox" hidden>
+<p class="formsub">Nhập email tài khoản ở ô trên, nhận OTP rồi đặt mật khẩu mới.</p>
+<button type="button" class="alt" id="forgotRequestBtn" onclick="requestForgotPassword()">Gửi OTP đặt lại mật khẩu</button>
+<label for="forgotOtp">Mã OTP đặt lại mật khẩu</label>
+<div class="field"><input id="forgotOtp" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="Nhập mã 6 số"></div>
+<label for="forgotNewPass">Mật khẩu mới (từ 8 ký tự)</label>
+<div class="field"><input id="forgotNewPass" type="password" autocomplete="new-password" placeholder="Nhập mật khẩu mới"></div>
+<label for="forgotConfirmPass">Nhập lại mật khẩu mới</label>
+<div class="field"><input id="forgotConfirmPass" type="password" autocomplete="new-password" placeholder="Nhập lại mật khẩu mới"></div>
+<button type="button" id="forgotResetBtn" onclick="resetForgotPassword()">Đặt lại mật khẩu</button>
+</div>
+<div id="otpBox" hidden>
+<label for="otp">Mã OTP gửi về email</label>
+<div class="field"><input id="otp" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="Nhập mã 6 số"></div>
+<button id="otpBtn" onclick="verifyOtp()">Xác thực OTP</button>
+</div>
 <p id="lerr" role="alert"></p>
 <div class="loginfoot">Auto Comment Livestream</div>
 </div>
@@ -302,6 +323,12 @@ button.showpass:hover{color:#0b2e5f;background:#eef2f7}
 <div id="steps" data-step="1"></div>
 <div class="stepnav"><button class="ghost" id="prevStep" onclick="go(curStep-1)">← Bước trước</button><span class="pos" id="stepPos"></span><button id="nextStep" onclick="go(curStep+1)">Bước sau →</button></div>
 </div>
+<div id="screen-admin" class="screen" hidden>
+<div class="hero"><span class="livebadge"><span class="livedot"></span>QUẢN TRỊ</span>
+<h2>Giao diện quản trị riêng</h2>
+<p>Chỉ tài khoản quản trị đã xác thực OTP email mới truy cập. Mật khẩu, token và API key chỉ hiện dạng che.</p></div>
+<div id="adminBody"><div class="card">Đang tải dữ liệu quản trị…</div></div>
+</div>
 </section>
 </main></div>
 
@@ -335,7 +362,8 @@ button.showpass:hover{color:#0b2e5f;background:#eef2f7}
 <div id="toast" role="status"></div>
 <script>
 let cur='fb',DATA=null,curStep=1,screen='overview';const $=id=>document.getElementById(id);
-const SCREENS=['overview','run','fb','tiktok'];
+const SCREENS=['overview','run','fb','tiktok','admin'];
+let otpChallenge=null,forgotChallenge=null,adminData=null,adminAccount='',adminStream='fb';
 const STEP_LABELS=['','1 · Setup auto','2 · Tự nghe host (auto)','3 · Sinh comment kho/host','4 · Hàng đợi luân phiên','5 · Gửi + log'];
 const STEP_DESCS=['','Link live · Page/token · kho & tỉ lệ','Thu audio · STT · feed transcript','Persona · teencode · dấu chấm cuối','Giãn cách · giới hạn','Gửi / dừng khẩn cấp · nhật ký'];
 let selPages=new Set(),selBank=new Set(),consoleTab='queue',consoleFilter='all',cfgSaveFn=null,editSaveFn=null;
@@ -348,11 +376,12 @@ function pushHash(){const h=hashFor();if(location.hash!==h)history.pushState(nul
 function closeAside(){document.querySelector('aside').classList.remove('open')}
 function goScreen(name,step){if(!SCREENS.includes(name))name='overview';screen=name;
  if(name==='fb'||name==='tiktok'){cur=name;if(step)curStep=Math.min(5,Math.max(1,step))}
+ if(name==='admin')loadAdmin();
  if(DATA)render({scrollTop:true});closeAside();pushHash()}
 function setStream(s,step){goScreen(s,step||1)}
 function setRunStream(s){cur=s;if(DATA)render()}
 function go(n){curStep=Math.min(5,Math.max(1,n));screen=cur;if(DATA)render({scrollTop:true});closeAside();pushHash()}
-function applyHash(){const m=location.hash.replace('#','').split('/');if(!SCREENS.includes(m[0]))return;
+function applyHash(){if(location.hash==='#forgot-password'||location.hash==='#admin-otp'){toggleForgot(location.hash==='#forgot-password');return}const m=location.hash.replace('#','').split('/');if(!SCREENS.includes(m[0]))return;
  screen=m[0];if(m[0]==='fb'||m[0]==='tiktok'){cur=m[0];const n=parseInt(m[1],10);if(n>=1&&n<=5)curStep=n}
  if(DATA)render()}
 window.addEventListener('popstate',applyHash);
@@ -379,13 +408,131 @@ async function act(b){try{const j=await api(b);if(j.fb){DATA=j;render()}return j
 function togglePass(e){if(e){e.preventDefault();e.stopPropagation()}const i=$('pass'),b=$('showPass');if(!i||!b)return;const show=i.getAttribute('type')!=='text';i.setAttribute('type',show?'text':'password');b.textContent=show?'Ẩn':'Hiện';b.setAttribute('aria-label',show?'Ẩn mật khẩu':'Hiện mật khẩu');b.setAttribute('aria-pressed',String(show));try{i.focus({preventScroll:true});const n=i.value.length;i.setSelectionRange(n,n)}catch(_){}}
 $('showPass').addEventListener('click',togglePass);
 async function login(){const btn=$('loginBtn'),err=$('lerr');err.textContent='';err.className='';btn.disabled=true;btn.textContent='Đang đăng nhập…';
- try{await api({action:'login',email:$('email').value.trim(),password:$('pass').value,setupCode:$('setupCode')?$('setupCode').value.trim():''});await load()}
+ try{const j=await api({action:'login',email:$('email').value.trim(),password:$('pass').value,setupCode:$('setupCode')?$('setupCode').value.trim():''});
+ if(j.otpRequired){otpChallenge={email:j.email,challengeId:j.challengeId};$('otpBox').hidden=false;$('otp').focus();err.textContent='Đã gửi mã OTP về email. Mã hết hạn sau 5 phút.';err.className='show';return}
+ await load()}
  catch(e){err.textContent=e.message;err.className='show'}
- finally{btn.disabled=false;btn.textContent='Đăng nhập'}}
+ finally{btn.disabled=false;btn.textContent='Đăng nhập bằng mật khẩu + OTP'}}
 document.addEventListener('keydown',e=>{if(e.key==='Enter'&&!$('login').hidden&&(document.activeElement===$('email')||document.activeElement===$('pass')||document.activeElement===$('setupCode')))login()});
 async function logout(){try{await api({action:'logout'})}catch(_){}location.reload()}
+async function verifyOtp(){const err=$('lerr');try{await api({action:'adminOtpVerify',email:otpChallenge?.email||$('email').value.trim(),challengeId:otpChallenge?.challengeId,otp:$('otp').value.trim()});$('otp').value='';await load()}catch(e){err.textContent=e.message;err.className='show'}}
+function toggleForgot(show){const box=$('forgotBox');if(box)box.hidden=!show;if(show)$('email').focus()}
+async function passwordlessLogin(){const btn=$('passwordlessBtn'),err=$('lerr');err.textContent='';err.className='';btn.disabled=true;btn.textContent='Đang gửi OTP…';
+ try{const email=$('email').value.trim();const j=await api({action:'emailOtpLoginRequest',email});
+ otpChallenge={email,challengeId:j.challengeId};$('otpBox').hidden=false;$('otp').focus();
+ err.textContent=j.mailSetupRequired?'Dịch vụ gửi email OTP chưa được cấu hình. Cần cấu hình gửi mail trước khi đăng nhập admin.':j.message;err.className='show'}
+ catch(e){err.textContent=e.message;err.className='show'}
+ finally{btn.disabled=false;btn.textContent='Đăng nhập chỉ bằng OTP email'}}
+async function requestForgotPassword(){const btn=$('forgotRequestBtn'),err=$('lerr');err.textContent='';err.className='';btn.disabled=true;btn.textContent='Đang gửi OTP…';
+ try{const email=$('email').value.trim();const j=await api({action:'forgotPasswordRequest',email});
+ forgotChallenge={email,challengeId:j.challengeId};$('forgotOtp').focus();
+ err.textContent=j.mailSetupRequired?'Dịch vụ gửi email OTP chưa được cấu hình. Cần cấu hình gửi mail trước khi đặt lại mật khẩu.':j.message;err.className='show'}
+ catch(e){err.textContent=e.message;err.className='show'}
+ finally{btn.disabled=false;btn.textContent='Gửi OTP đặt lại mật khẩu'}}
+async function resetForgotPassword(){const btn=$('forgotResetBtn'),err=$('lerr');err.textContent='';err.className='';btn.disabled=true;btn.textContent='Đang đặt lại…';
+ try{const j=await api({action:'forgotPasswordReset',email:forgotChallenge?.email||$('email').value.trim(),challengeId:forgotChallenge?.challengeId,otp:$('forgotOtp').value.trim(),newPassword:$('forgotNewPass').value,confirmPassword:$('forgotConfirmPass').value});
+ $('forgotOtp').value='';$('forgotNewPass').value='';$('forgotConfirmPass').value='';forgotChallenge=null;toggleForgot(false);
+ err.textContent=j.message;err.className='show';$('pass').focus()}
+ catch(e){err.textContent=e.message;err.className='show'}
+ finally{btn.disabled=false;btn.textContent='Đặt lại mật khẩu'}}
+function openChangePassword(){
+ $('cfgTitle').textContent='Đổi mật khẩu';$('cfgSub').textContent='Nhập mật khẩu hiện tại và mật khẩu mới. Các phiên đăng nhập cũ sẽ bị thu hồi.';
+ $('cfgBody').innerHTML=`<div class="cfggrid"><div class="cfgbox full">
+ <label>Mật khẩu hiện tại</label><input id="cpCurrent" type="password" autocomplete="current-password">
+ <label>Mật khẩu mới (từ 8 ký tự)</label><input id="cpNew" type="password" autocomplete="new-password">
+ <label>Nhập lại mật khẩu mới</label><input id="cpConfirm" type="password" autocomplete="new-password">
+ </div></div>`;
+ $('cfgSave').textContent='Đổi mật khẩu';
+ cfgSaveFn=async()=>{await api({action:'changePassword',currentPassword:$('cpCurrent').value,newPassword:$('cpNew').value,confirmPassword:$('cpConfirm').value});toast('Đã đổi mật khẩu. Các phiên cũ đã bị thu hồi.')};
+ $('cfgModal').hidden=false;$('cpCurrent').focus();
+}
+async function loadAdmin(){
+ const body=$('adminBody');if(!body)return;
+ if(!DATA||DATA.role!=='admin'||!DATA.otpVerified){body.innerHTML='<div class="card"><h3>Không có quyền truy cập</h3><p>Khu vực này chỉ dành cho tài khoản quản trị đã xác thực OTP email.</p></div>';return}
+ try{const j=await api({action:'adminOverview'});adminData=j.admin;
+  if(!adminAccount||!adminData.accounts.some(a=>a.email===adminAccount))adminAccount=adminData.accounts[0]?.email||'';
+  renderAdmin();
+ }catch(e){body.innerHTML='<div class="card"><h3>Không tải được quản trị</h3><p>'+esc(e.message)+'</p></div>'}
+}
+function adminAcct(){return adminData?.accounts.find(a=>a.email===adminAccount)}
+function adminSt(){const a=adminAcct();return a?a[adminStream]:null}
+async function adminAct(body,msg){try{const j=await api(body);if(j.admin){adminData=j.admin;renderAdmin()}toast(msg||'Đã lưu thay đổi quản trị');return j}catch(e){infoModal('Có lỗi xảy ra',e.message);return null}}
+function renderAdmin(){
+ const a=adminAcct(),st=adminSt();if(!a||!st)return;
+ const accounts=adminData.accounts.map(x=>`<tr><td>${esc(x.maskedEmail)}</td><td>${esc(x.role)}</td><td>${x.disabled?'Đã khóa':'Đang mở'}</td><td>${x.hasPassword?'Đã đặt':'Chưa đặt'}</td><td><button class="alt sm" onclick="adminAccount='${esc(x.email)}';renderAdmin()">Chọn</button></td></tr>`).join('');
+ const pages=st.pages.map(pg=>`<tr><td><input id="ap-name-${pg.id}" value="${esc(pg.name)}"></td><td>${esc(pg.graphId||pg.username||'')}</td><td>${pg.hasToken?'••••'+esc(pg.tokenLast4||''):'Chưa có'}</td><td>${esc(pg.verificationStatus||'')}</td><td><input id="ap-persona-${pg.id}" value="${esc(pg.personaProfile||'')}" placeholder="Persona"></td><td><input id="ap-token-${pg.id}" type="password" placeholder="Token mới nếu thay"></td><td><button class="alt sm" onclick="adminSavePage('${pg.id}')">Lưu</button> <button class="alt sm" onclick="adminAct({action:'adminPageAction',targetEmail:adminAccount,stream:adminStream,op:'update',id:'${pg.id}',enabled:${pg.enabled?'false':'true'}},'Đã đổi trạng thái Page')">${pg.enabled?'Tắt':'Mở'}</button> <button class="red sm" onclick="adminAct({action:'adminPageAction',targetEmail:adminAccount,stream:adminStream,op:'delete',id:'${pg.id}'},'Đã xóa Page')">Xóa</button></td></tr>`).join('');
+ const bank=st.bank.items.map(x=>`<tr><td><input id="ab-text-${x.id}" value="${esc(x.text)}"></td><td>${x.enabled?'Bật':'Tắt'}</td><td>${x.used?'Đã dùng':'Chưa dùng'}</td><td><button class="alt sm" onclick="adminAct({action:'adminBankAction',targetEmail:adminAccount,stream:adminStream,op:'update',id:'${x.id}',text:document.getElementById('ab-text-${x.id}').value,enabled:${x.enabled?'false':'true'}},'Đã lưu câu kho')">Lưu/đảo bật</button> <button class="red sm" onclick="adminAct({action:'adminBankAction',targetEmail:adminAccount,stream:adminStream,op:'delete',id:'${x.id}'},'Đã xóa câu kho')">Xóa</button></td></tr>`).join('');
+ const queue=st.queue.map(q=>`<tr><td>${esc(q.pageName)}</td><td>${esc(q.text)}</td><td>${esc(q.status)}</td><td><button class="alt sm" onclick="adminAct({action:'adminQueueAction',targetEmail:adminAccount,stream:adminStream,op:'cancel',id:'${q.id}'},'Đã hủy comment chờ')">Hủy</button> <button class="red sm" onclick="adminAct({action:'adminQueueAction',targetEmail:adminAccount,stream:adminStream,op:'delete',id:'${q.id}'},'Đã xóa comment')">Xóa</button></td></tr>`).join('');
+ const logs=st.logs.map(x=>`<tr><td>${new Date(x.at).toLocaleString('vi-VN')}</td><td>${esc(x.level)}</td><td>${esc(x.message)}</td></tr>`).join('');
+ const audit=(adminData.audit||[]).map(x=>`<tr><td>${new Date(x.at).toLocaleString('vi-VN')}</td><td>${esc(x.actor)}</td><td>${esc(x.action)}</td><td>${esc(x.target)}</td><td>${esc(x.detail)}</td></tr>`).join('');
+ const versions=(adminData.versions||[]).map(v=>`<tr><td>${new Date(v.at).toLocaleString('vi-VN')}</td><td>${esc(v.actor)}</td><td>${esc(v.action)}</td><td>${esc(v.target)}</td><td>${esc(v.summary)}</td><td><button class="alt sm" onclick="adminVersionDetail('${v.id}')">Xem/so sánh</button> <button class="alt sm" onclick="adminRestoreVersion('${v.id}')">Khôi phục</button></td></tr>`).join('');
+ $('adminBody').innerHTML=`
+ <div class="adminbox"><h3>Tài khoản</h3><p>Dịch vụ email OTP: <b>${adminData.mailConfigured?'Đã cấu hình':'Chưa cấu hình'}</b></p>
+ ${tbl([['Email'],['Quyền'],['Trạng thái'],['Mật khẩu'],['']],accounts,'Chưa có tài khoản')}
+ <div class="admingrid"><div><label>Email tài khoản mới</label><input id="naEmail" type="email"></div>
+ <div><label>Mật khẩu tạm</label><input id="naPass" type="password" autocomplete="new-password"></div>
+ <div><label>Quyền</label><select id="naRole"><option value="user">user</option><option value="admin">admin</option></select></div></div>
+ <div class="adminactions"><button onclick="adminAct({action:'adminCreateAccount',targetEmail:$('naEmail').value.trim(),password:$('naPass').value,role:$('naRole').value},'Đã tạo tài khoản')">Tạo tài khoản</button></div>
+ <hr><p>Đang quản lý: <b>${esc(a.maskedEmail)}</b> · ${esc(a.role)} · ${a.disabled?'đã khóa':'đang mở'}</p>
+ <div class="admingrid"><div><label>Quyền</label><select id="uaRole"><option value="user" ${a.role==='user'?'selected':''}>user</option><option value="admin" ${a.role==='admin'?'selected':''}>admin</option></select></div>
+ <div><label>Khóa tài khoản</label><select id="uaDisabled"><option value="false" ${!a.disabled?'selected':''}>Không</option><option value="true" ${a.disabled?'selected':''}>Có</option></select></div></div>
+ <div class="adminactions"><button onclick="adminAct({action:'adminUpdateAccount',targetEmail:adminAccount,role:$('uaRole').value,disabled:$('uaDisabled').value==='true'},'Đã cập nhật tài khoản')">Lưu quyền/trạng thái</button>
+ <button class="red" onclick="adminAct({action:'adminDeleteAccount',targetEmail:adminAccount},'Đã xóa tài khoản')">Xóa tài khoản</button></div>
+ <div class="admingrid"><div><label>Mật khẩu quản trị hiện tại</label><input id="rpCurrent" type="password" autocomplete="current-password"></div>
+ <div><label>Mật khẩu mới cho tài khoản đang chọn</label><input id="rpNew" type="password" autocomplete="new-password"></div>
+ <div><label>Nhập lại mật khẩu mới</label><input id="rpConfirm" type="password" autocomplete="new-password"></div></div>
+ <div class="adminactions"><button onclick="adminAct({action:'adminResetPassword',targetEmail:adminAccount,currentPassword:$('rpCurrent').value,newPassword:$('rpNew').value,confirmPassword:$('rpConfirm').value},'Đã đặt lại mật khẩu')">Đặt lại mật khẩu</button>
+ <button onclick="openChangePassword()">Đổi mật khẩu của tôi</button>
+ <button class="red" onclick="adminAct({action:'adminEmergencyStop'},'Đã dừng khẩn cấp toàn bộ')">DỪNG KHẨN CẤP TOÀN BỘ</button></div></div>
+ <div class="adminbox"><h3>Nội dung và cấu hình luồng</h3>
+ <div class="admingrid"><div><label>Tài khoản</label><select onchange="adminAccount=this.value;renderAdmin()">${adminData.accounts.map(x=>`<option value="${esc(x.email)}" ${x.email===adminAccount?'selected':''}>${esc(x.maskedEmail)} (${esc(x.role)})</option>`).join('')}</select></div>
+ <div><label>Luồng</label><select onchange="adminStream=this.value;renderAdmin()"><option value="fb" ${adminStream==='fb'?'selected':''}>Facebook</option><option value="tiktok" ${adminStream==='tiktok'?'selected':''}>TikTok</option></select></div></div>
+ <p>Trạng thái: <b>${esc(st.runState)}</b> · Chế độ: ${esc(st.mode)} · Gemini: ${st.gemini.configured?'đã cấu hình ••••'+esc(st.gemini.last4):'chưa cấu hình'} · Model: ${esc(st.gemini.model)}</p>
+ <div class="admingrid">
+ <div><label>Tỉ lệ kho (%)</label><input id="asBankRatio" type="number" min="0" max="100" value="${st.settings.bankRatio}"></div>
+ <div><label>Giãn tối thiểu (giây)</label><input id="asSpacingMin" type="number" value="${st.settings.spacingMin}"></div>
+ <div><label>Giãn tối đa (giây)</label><input id="asSpacingMax" type="number" value="${st.settings.spacingMax}"></div>
+ <div><label>Giới hạn/giờ</label><input id="asHourly" type="number" value="${st.settings.hourlyLimit}"></div>
+ <div><label>Chế độ</label><select id="asMode"><option value="dry_run" ${st.mode==='dry_run'?'selected':''}>dry-run</option><option value="eaa_live" ${st.mode==='eaa_live'?'selected':''}>gửi thật</option></select></div>
+ <div><label>Link live</label><input id="asLiveUrl" value="${esc(st.liveUrl)}"></div>
+ <div><label>Model Gemini</label><input id="asModel" value="${esc(st.gemini.model)}"></div>
+ <div><label>Gemini API key mới (để trống giữ nguyên)</label><input id="asGeminiKey" type="password" autocomplete="off"></div>
+ </div>
+ <label>Prompt/persona/rules (JSON, không chứa secret)</label>
+ <textarea id="asRules" rows="8">${esc(JSON.stringify(st.rules,null,2))}</textarea>
+ <div class="adminactions"><button onclick="adminSaveStream()">Lưu cấu hình/rules</button></div></div>
+ <div class="adminbox"><h3>Page/token (dạng che) và persona</h3>${tbl([['Tên'],['ID/username'],['Token'],['Kiểm chứng'],['Persona'],['Token mới'],['Thao tác']],pages,'Chưa có Page')}</div>
+ <div class="adminbox"><h3>Kho comment (${st.bank.total} câu)</h3>
+ <label>Thêm câu kho, mỗi dòng một câu</label><textarea id="bankAdd" rows="4"></textarea>
+ <div class="adminactions"><button onclick="adminAct({action:'adminBankAction',targetEmail:adminAccount,stream:adminStream,op:'add',text:$('bankAdd').value},'Đã thêm câu kho')">Thêm kho</button>
+ <button class="alt" onclick="adminAct({action:'adminBankAction',targetEmail:adminAccount,stream:adminStream,op:'resetUsed'},'Đã đặt lại kho chưa dùng')">Đặt lại đã dùng</button></div>
+ ${tbl([['Nội dung'],['Bật'],['Đã dùng'],['Thao tác']],bank,'Kho trống')}</div>
+ <div class="adminbox"><h3>Hàng chờ</h3><div class="adminactions"><button class="alt" onclick="adminAct({action:'adminQueueAction',targetEmail:adminAccount,stream:adminStream,op:'clearDone'},'Đã dọn hàng chờ')">Dọn đã xử lý</button></div>
+ ${tbl([['Page'],['Comment'],['Trạng thái'],['Thao tác']],queue,'Không có comment chờ')}</div>
+ <div class="adminbox"><h3>Log vận hành</h3><div class="adminactions"><button class="red" onclick="adminAct({action:'adminClearLogs',targetEmail:adminAccount,stream:adminStream},'Đã xóa log')">Xóa log</button></div>
+ ${tbl([['Thời gian'],['Mức'],['Nội dung']],logs,'Chưa có log')}</div>
+ <div class="adminbox"><h3>Lịch sử phiên bản</h3><p>Khôi phục tạo thêm một phiên bản mới, không xóa lịch sử. Secret không lưu trong snapshot.</p>
+ ${tbl([['Thời gian'],['Người sửa'],['Thao tác'],['Đích'],['Tóm tắt'],['']],versions,'Chưa có phiên bản')}</div>
+ <div class="adminbox"><h3>Audit log quản trị</h3>${tbl([['Thời gian'],['Người thao tác'],['Thao tác'],['Đích'],['Chi tiết']],audit,'Chưa có audit log')}</div>`;
+}
+function adminSaveStream(){
+ let rules;try{rules=JSON.parse($('asRules').value)}catch(e){infoModal('Rules chưa hợp lệ','JSON rules chưa đúng định dạng.');return}
+ adminAct({action:'adminSaveStream',targetEmail:adminAccount,stream:adminStream,settings:{bankRatio:+$('asBankRatio').value,spacingMin:+$('asSpacingMin').value,spacingMax:+$('asSpacingMax').value,hourlyLimit:+$('asHourly').value,mode:$('asMode').value,liveUrl:$('asLiveUrl').value,geminiModel:$('asModel').value,geminiApiKey:$('asGeminiKey').value,rules}},'Đã lưu cấu hình luồng');
+}
+function adminSavePage(id){
+ adminAct({action:'adminPageAction',targetEmail:adminAccount,stream:adminStream,op:'update',id,name:document.getElementById('ap-name-'+id).value,personaProfile:document.getElementById('ap-persona-'+id).value,token:document.getElementById('ap-token-'+id).value},'Đã lưu Page/persona');
+}
+async function adminVersionDetail(id){
+ const j=await adminAct({action:'adminVersionDetail',id},'Đã tải phiên bản');if(!j)return;
+ infoModal('So sánh phiên bản','So với hiện tại: '+j.compare+'\n\nSnapshot đã loại bỏ mật khẩu, token và API key rõ.');
+}
+async function adminRestoreVersion(id){
+ if(await confirmModal('Khôi phục phiên bản','Khôi phục nội dung/cấu hình của phiên bản này? Lịch sử vẫn được giữ và bản hiện tại sẽ được lưu thành phiên bản mới.','Khôi phục'))
+  adminAct({action:'adminRestoreVersion',id},'Đã khôi phục phiên bản');
+}
 async function load(soft){const j=await api();if(!j.authed)return;DATA=j;$('login').hidden=true;$('app').hidden=false;
- $('whoSide').textContent='Đã đăng nhập';$('logoutBtn').hidden=false;render(soft?{soft:true}:{})}
+ if(j.role==='admin'&&!j.otpVerified){await api({action:'logout'}).catch(()=>{});DATA=null;$('lerr').textContent='Tài khoản quản trị cần đăng nhập lại và xác thực OTP email.';$('lerr').className='show';return}
+ $('whoSide').textContent='Đã đăng nhập';$('logoutBtn').hidden=false;$('changePassBtn').hidden=false;$('navAdmin').hidden=j.role!=='admin';render(soft?{soft:true}:{})}
 /* Giữ chữ đang gõ + vị trí cuộn khi render lại */
 document.addEventListener('input',e=>{if(e.target.id)e.target.dataset.dirty='1'});
 document.addEventListener('change',e=>{if(e.target.id&&e.target.tagName==='SELECT')e.target.dataset.dirty='1'});
@@ -413,7 +560,7 @@ function modalOpen(){return !$('editModal').hidden||!$('cfgModal').hidden||!$('m
 function typingNow(){const ae=document.activeElement;return ae&&/^(INPUT|TEXTAREA|SELECT)$/.test(ae.tagName)&&ae.closest('#app')}
 function pill(el,st){el.textContent=st.runState==='running'?'đang chạy':st.mode==='eaa_live'?'gửi thật':'dry-run';el.className='pill '+(st.runState==='running'?'run':st.runState==='stopped'?'stop':'wait')}
 function renderNav(){$('navOverview').className='navbtn'+(screen==='overview'?' on':'');
- $('navRun').className='navbtn'+(screen==='run'?' on':'');
+ $('navRun').className='navbtn'+(screen==='run'?' on':'');$('navAdmin').className='navbtn'+(screen==='admin'?' on':'');
  $('headFb').className='folderhead'+(screen==='fb'?' on':'');
  $('headTt').className='folderhead'+(screen==='tiktok'?' on':'');
  for(const s of['fb','tiktok']){const body=$(s==='fb'?'folderFb':'folderTt');
@@ -452,8 +599,8 @@ function render(opts){opts=opts||{};if(!DATA)return;
  const snap=snapshotUi();const st=DATA[cur],isFb=cur==='fb';
  $('screen-overview').hidden=screen!=='overview';
  $('screen-run').hidden=screen!=='run';
- $('screen-stream').hidden=!(screen==='fb'||screen==='tiktok');
- document.title=(screen==='overview'?'Tổng quan':screen==='run'?'Chạy tool':isFb?'Auto cmt fb':'Auto cmt tiktok')+' · Auto Comment Livestream';
+ $('screen-stream').hidden=!(screen==='fb'||screen==='tiktok');$('screen-admin').hidden=screen!=='admin';
+ document.title=(screen==='overview'?'Tổng quan':screen==='run'?'Chạy tool':screen==='admin'?'Quản trị':isFb?'Auto cmt fb':'Auto cmt tiktok')+' · Auto Comment Livestream';
  $('streamBadge').textContent=isFb?'AUTO CMT FB':'AUTO CMT TIKTOK';
  $('streamTitle').textContent=isFb?'Auto cmt fb — workflow 5 bước':'Auto cmt tiktok — workflow 5 bước';
  $('streamDesc').textContent=(isFb?'Luồng Facebook gửi bằng token EAA từng Page, không VIA. ':'Luồng TikTok gửi thật qua worker trình duyệt (profile đăng nhập sẵn từng tài khoản). ')+'Mỗi bước hiện riêng một màn — chuyển bước ở thanh bên trái, hoặc nút Bước trước / Bước sau.';

@@ -40,9 +40,16 @@ async function call(body, { cookie = '', headers = {}, method = 'POST', url = '/
   await handler(req, res);
   return { code, json: out ? JSON.parse(out) : {}, headers: respHeaders };
 }
-async function login(password = 'matkhau1') {
-  const r = await call({ action: 'login', email: 'admin@test.vn', password });
+let lastOtp = '';
+T.setMailSender(async (_email, otp) => { lastOtp = otp; });
+async function login(password = 'matkhau1', email = 'admin@test.vn') {
+  const r = await call({ action: 'login', email, password });
   assert.equal(r.code, 200, JSON.stringify(r.json));
+  if (r.json.otpRequired) {
+    const v = await call({ action: 'adminOtpVerify', email, challengeId: r.json.challengeId, otp: lastOtp });
+    assert.equal(v.code, 200, JSON.stringify(v.json));
+    return v.headers['Set-Cookie'].split(';')[0];
+  }
   return r.headers['Set-Cookie'].split(';')[0];
 }
 const mkStream = (over = {}) => Object.assign(T.streamDef('facebook'), over);
@@ -660,11 +667,11 @@ test('gemini: Dừng khẩn cấp tự ghi lại khi xung đột state, huỷ pe
     save: async s => {
       saveCalls++;
       // Lần ghi đầu của lượt dừng giả lập instance khác vừa ghi trước (xung đột ETag)
-      if (saveCalls === 2) { const e = Error('etag mismatch'); e.code = 'STATE_CONFLICT'; throw e; }
+      if (saveCalls === 3) { const e = Error('etag mismatch'); e.code = 'STATE_CONFLICT'; throw e; }
       state = structuredClone(s);
     },
   });
-  const cookie = await login(); // saveCalls=1
+  const cookie = await login(); // OTP challenge + verify = saveCalls 1-2
   const r = await call({ action: 'setRun', stream: 'fb', state: 'stopped' }, { cookie });
   assert.equal(r.code, 200, JSON.stringify(r.json));
   assert.equal(r.json.emergencyStop, true);
@@ -1502,4 +1509,154 @@ test('24/12 viết tắt: AI teencode dày thì repair, vẫn dày thì fallback
   T.setFetch(null);
   assert.equal(fallback[0].generationSource, 'fallback-host');
   assert.equal(T.teencodeDensity(fallback[0].text).tooDense, false, fallback[0].text);
+});
+
+
+/* ----- đổi mật khẩu + admin OTP/CRUD/version ----- */
+test('admin OTP: sai, dùng lại và hết hạn đều bị chặn; đúng mới có session admin', async () => {
+  const store = freshStore();
+  let r = await call({ action: 'login', email: 'admin@test.vn', password: 'matkhau1' });
+  assert.equal(r.json.otpRequired, true);
+  assert.equal(r.headers['Set-Cookie'], undefined);
+  const challengeId = r.json.challengeId;
+  const otp = lastOtp;
+  assert.match(otp, /^\d{6}$/);
+  assert.doesNotMatch(JSON.stringify(store.state), new RegExp(otp));
+  r = await call({ action: 'adminOtpVerify', email: 'admin@test.vn', challengeId, otp: otp === '000000' ? '000001' : '000000' });
+  assert.equal(r.code, 403);
+  r = await call({ action: 'adminOtpVerify', email: 'admin@test.vn', challengeId, otp });
+  assert.equal(r.code, 200);
+  const cookie = r.headers['Set-Cookie'].split(';')[0];
+  r = await call({ action: 'adminOtpVerify', email: 'admin@test.vn', challengeId, otp });
+  assert.equal(r.code, 403, 'OTP dùng lại phải bị chặn');
+  r = await call({ action: 'adminOverview' }, { cookie });
+  assert.equal(r.code, 200);
+  assert.doesNotMatch(JSON.stringify(r.json), /scrypt\$|EAAtoken|geminiApiKey/);
+  // Hết hạn
+  r = await call({ action: 'login', email: 'admin@test.vn', password: 'matkhau1' });
+  const expiredChallenge = r.json.challengeId;
+  store.state.adminOtp['admin@test.vn'].exp = Date.now() - 1;
+  // freshStore load clone nên sửa trực tiếp không vào state server; tạo state hết hạn qua store mới
+  const expiredState = structuredClone(store.state);
+  expiredState.adminOtp['admin@test.vn'].exp = Date.now() - 1;
+  freshStore(expiredState);
+  r = await call({ action: 'adminOtpVerify', email: 'admin@test.vn', challengeId: expiredChallenge, otp: lastOtp });
+  assert.equal(r.code, 403);
+});
+
+test('user thường không vào API admin; đổi mật khẩu revoke session cũ', async () => {
+  freshStore();
+  const userCookie = await login('userpass1', 'user2@test.vn');
+  let r = await call({ action: 'adminOverview' }, { cookie: userCookie });
+  assert.equal(r.code, 403);
+  r = await call({ action: 'changePassword', currentPassword: 'sai', newPassword: 'newpass123', confirmPassword: 'newpass123' }, { cookie: userCookie });
+  assert.equal(r.code, 403);
+  r = await call({ action: 'changePassword', currentPassword: 'userpass1', newPassword: 'newpass123', confirmPassword: 'newpass123' }, { cookie: userCookie });
+  assert.equal(r.code, 200, JSON.stringify(r.json));
+  const newCookie = r.headers['Set-Cookie'].split(';')[0];
+  r = await call(undefined, { cookie: userCookie, method: 'GET' });
+  assert.equal(r.json.authed, false, 'session cũ phải bị revoke');
+  r = await call(undefined, { cookie: newCookie, method: 'GET' });
+  assert.equal(r.json.authed, true);
+  r = await call({ action: 'login', email: 'user2@test.vn', password: 'userpass1' });
+  assert.equal(r.code, 403);
+  r = await call({ action: 'login', email: 'user2@test.vn', password: 'newpass123' });
+  assert.equal(r.code, 200);
+});
+
+test('admin CRUD tài khoản/nội dung, audit và khôi phục version không lộ secret', async () => {
+  const store = freshStore();
+  const adminCookie = await login();
+  let r = await call({ action: 'adminCreateAccount', targetEmail: 'new@test.vn', password: 'temppass123', role: 'user' }, { cookie: adminCookie });
+  assert.equal(r.code, 200, JSON.stringify(r.json));
+  assert.ok(r.json.admin.accounts.some(a => a.email === 'new@test.vn'));
+  r = await call({ action: 'adminSaveStream', targetEmail: 'new@test.vn', stream: 'fb', settings: { bankRatio: 25, geminiModel: 'gemini-3.5-flash-lite', geminiApiKey: 'secret-key-1234', rules: [{ id: 'r1', fromText: 'không', toVariants: ['ko'] }] } }, { cookie: adminCookie });
+  assert.equal(r.code, 200);
+  assert.doesNotMatch(JSON.stringify(r.json), /secret-key-1234/);
+  r = await call({ action: 'adminBankAction', targetEmail: 'new@test.vn', stream: 'fb', op: 'add', text: 'câu kho admin.' }, { cookie: adminCookie });
+  assert.equal(r.code, 200);
+  const versionId = r.json.admin.versions[0].id;
+  r = await call({ action: 'adminVersionDetail', id: versionId }, { cookie: adminCookie });
+  assert.equal(r.code, 200);
+  assert.doesNotMatch(JSON.stringify(r.json), /secret-key-1234|scrypt\$/);
+  r = await call({ action: 'adminRestoreVersion', id: versionId }, { cookie: adminCookie });
+  assert.equal(r.code, 200);
+  assert.ok(r.json.admin.versions.length >= 2, 'khôi phục phải tạo version mới, không xóa lịch sử');
+  assert.ok(r.json.admin.audit.some(x => x.action === 'create_account'));
+  assert.ok(r.json.admin.audit.some(x => x.action === 'restore_version'));
+  r = await call({ action: 'adminUpdateAccount', targetEmail: 'new@test.vn', role: 'user', disabled: true }, { cookie: adminCookie });
+  assert.equal(r.code, 200);
+  r = await call({ action: 'login', email: 'new@test.vn', password: 'temppass123' });
+  assert.equal(r.code, 403, 'tài khoản khóa không đăng nhập được');
+  assert.doesNotMatch(JSON.stringify(store.state.adminVersions), /secret-key-1234|temppass123/);
+});
+
+test('admin passwordless OTP + quên mật khẩu; user thường không OTP; không lộ email tồn tại', async () => {
+  const store = freshStore();
+  const adminCookie = await login(); // tạo hash admin bằng mật khẩu + OTP
+  // Email không tồn tại và email admin nhận cùng dạng phản hồi generic
+  let unknown = await call({ action: 'adminPasswordlessRequest', email: 'khongco@test.vn' });
+  assert.equal(unknown.code, 200);
+  assert.equal(unknown.json.ok, true);
+  assert.ok(unknown.json.challengeId);
+  let r = await call({ action: 'adminPasswordlessRequest', email: 'admin@test.vn' });
+  assert.equal(r.code, 200);
+  assert.deepEqual(Object.keys(r.json).sort(), Object.keys(unknown.json).sort());
+  const otp = lastOtp;
+  assert.match(otp, /^\d{6}$/);
+  assert.doesNotMatch(JSON.stringify(store.state), new RegExp(otp));
+  const challengeId = r.json.challengeId;
+  r = await call({ action: 'adminOtpVerify', email: 'admin@test.vn', challengeId, otp: otp === '000000' ? '000001' : '000000' });
+  assert.equal(r.code, 403);
+  r = await call({ action: 'adminOtpVerify', email: 'admin@test.vn', challengeId, otp });
+  assert.equal(r.code, 200, JSON.stringify(r.json));
+  const passwordlessCookie = r.headers['Set-Cookie'].split(';')[0];
+  r = await call({ action: 'adminOverview' }, { cookie: passwordlessCookie });
+  assert.equal(r.code, 200);
+  r = await call({ action: 'adminOtpVerify', email: 'admin@test.vn', challengeId, otp });
+  assert.equal(r.code, 403, 'OTP passwordless dùng lại phải bị chặn');
+  assert.ok(store.state.adminAudit.some(x => x.action === 'email_otp_login' && x.detail.includes('passwordless')));
+
+  // Quên mật khẩu: generic cho email lạ, OTP đúng đặt pass mới + revoke session cũ
+  unknown = await call({ action: 'forgotPasswordRequest', email: 'khongco@test.vn' });
+  r = await call({ action: 'forgotPasswordRequest', email: 'admin@test.vn' });
+  assert.equal(r.code, 200);
+  assert.deepEqual(Object.keys(r.json).sort(), Object.keys(unknown.json).sort());
+  const resetOtp = lastOtp;
+  const resetChallenge = r.json.challengeId;
+  assert.doesNotMatch(JSON.stringify(store.state), new RegExp(resetOtp));
+  r = await call({ action: 'forgotPasswordReset', email: 'admin@test.vn', challengeId: resetChallenge, otp: resetOtp === '000000' ? '000001' : '000000', newPassword: 'resetpass123', confirmPassword: 'resetpass123' });
+  assert.equal(r.code, 403);
+  r = await call({ action: 'forgotPasswordReset', email: 'admin@test.vn', challengeId: resetChallenge, otp: resetOtp, newPassword: 'resetpass123', confirmPassword: 'resetpass123' });
+  assert.equal(r.code, 200, JSON.stringify(r.json));
+  r = await call({ action: 'forgotPasswordReset', email: 'admin@test.vn', challengeId: resetChallenge, otp: resetOtp, newPassword: 'resetpass456', confirmPassword: 'resetpass456' });
+  assert.equal(r.code, 403, 'OTP reset dùng lại phải bị chặn');
+  r = await call(undefined, { cookie: adminCookie, method: 'GET' });
+  assert.equal(r.json.authed, false, 'reset phải revoke session cũ');
+  r = await call(undefined, { cookie: passwordlessCookie, method: 'GET' });
+  assert.equal(r.json.authed, false);
+  assert.ok(store.state.adminAudit.some(x => x.action === 'password_reset_email_otp'));
+  // Mật khẩu cũ sai, mật khẩu mới vào bước OTP admin
+  r = await call({ action: 'login', email: 'admin@test.vn', password: 'matkhau1' });
+  assert.equal(r.code, 403);
+  r = await call({ action: 'login', email: 'admin@test.vn', password: 'resetpass123' });
+  assert.equal(r.code, 200);
+  assert.equal(r.json.otpRequired, true);
+  // User thường lựa chọn 1: email + mật khẩu, không OTP
+  r = await call({ action: 'login', email: 'user2@test.vn', password: 'userpass1' });
+  assert.equal(r.code, 200);
+  assert.equal(r.json.otpRequired, undefined);
+  assert.ok(r.headers['Set-Cookie']);
+  // User thường lựa chọn 2: email + OTP, khỏi mật khẩu; vẫn không vào admin
+  r = await call({ action: 'emailOtpLoginRequest', email: 'user2@test.vn' });
+  assert.equal(r.code, 200);
+  const userOtp = lastOtp;
+  r = await call({ action: 'adminOtpVerify', email: 'user2@test.vn', challengeId: r.json.challengeId, otp: userOtp });
+  assert.equal(r.code, 200, JSON.stringify(r.json));
+  const userOtpCookie = r.headers['Set-Cookie'].split(';')[0];
+  r = await call(undefined, { cookie: userOtpCookie, method: 'GET' });
+  assert.equal(r.json.authed, true);
+  assert.equal(r.json.role, 'user');
+  r = await call({ action: 'adminOverview' }, { cookie: userOtpCookie });
+  assert.equal(r.code, 403);
 });

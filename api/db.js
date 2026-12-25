@@ -263,6 +263,18 @@ export function flattenState(state) {
   if (state?.coordination && typeof state.coordination === 'object') {
     add('app_meta', 'coordination', { key: 'coordination', value: state.coordination });
   }
+  if (state?.adminOtp && typeof state.adminOtp === 'object') {
+    add('app_meta', 'admin_otp', { key: 'admin_otp', value: state.adminOtp });
+  }
+  if (state?.passwordResetOtp && typeof state.passwordResetOtp === 'object') {
+    add('app_meta', 'password_reset_otp', { key: 'password_reset_otp', value: state.passwordResetOtp });
+  }
+  if (Array.isArray(state?.adminAudit)) {
+    add('app_meta', 'admin_audit', { key: 'admin_audit', value: state.adminAudit });
+  }
+  if (Array.isArray(state?.adminVersions)) {
+    add('app_meta', 'admin_versions', { key: 'admin_versions', value: state.adminVersions });
+  }
   for (const [key, value] of Object.entries(state?.loginAttempts || {})) {
     add('login_attempts', key, {
       attempt_key: key, count: Number(value?.count || 0),
@@ -442,7 +454,7 @@ export function buildDiffOperations(baseline, current) {
 }
 
 function rowsToState(rows) {
-  const state = { users: {}, data: {}, revokedSessions: {}, loginAttempts: {}, coordination: { leases: {}, transcripts: {}, revision: 0 } };
+  const state = { users: {}, data: {}, revokedSessions: {}, loginAttempts: {}, adminOtp: {}, passwordResetOtp: {}, adminAudit: [], adminVersions: [], coordination: { leases: {}, transcripts: {}, revision: 0 } };
   const versions = new Map();
   const remember = (table, id, row, version) => {
     versions.set(entityKey(table, id), { table, id: String(id), row: clone(row), version: Number(version) });
@@ -451,6 +463,22 @@ function rowsToState(rows) {
     if (row.key === 'coordination' && row.value && typeof row.value === 'object') {
       state.coordination = clone(row.value);
       remember('app_meta', row.key, { key: row.key, value: row.value || {} }, row.version);
+    }
+    if (row.key === 'admin_otp' && row.value && typeof row.value === 'object') {
+      state.adminOtp = clone(row.value);
+      remember('app_meta', row.key, { key: row.key, value: row.value || {} }, row.version);
+    }
+    if (row.key === 'password_reset_otp' && row.value && typeof row.value === 'object') {
+      state.passwordResetOtp = clone(row.value);
+      remember('app_meta', row.key, { key: row.key, value: row.value || {} }, row.version);
+    }
+    if (row.key === 'admin_audit' && Array.isArray(row.value)) {
+      state.adminAudit = clone(row.value);
+      remember('app_meta', row.key, { key: row.key, value: row.value || [] }, row.version);
+    }
+    if (row.key === 'admin_versions' && Array.isArray(row.value)) {
+      state.adminVersions = clone(row.value);
+      remember('app_meta', row.key, { key: row.key, value: row.value || [] }, row.version);
     } // app_meta khác (blob_migration) không đưa vào baseline để saveDiff không xoá
   }
   for (const row of rows.accounts) {

@@ -6,6 +6,20 @@ const ACCOUNTS = {};
 if (process.env.ADMIN_EMAIL) ACCOUNTS[process.env.ADMIN_EMAIL.toLowerCase()] = 'admin';
 if (process.env.USER2_EMAIL) ACCOUNTS[process.env.USER2_EMAIL.toLowerCase()] = 'user';
 const id = () => crypto.randomUUID();
+function maskEmail(email) { const [name, domain] = String(email || '').split('@'); return domain ? `${(name || '').slice(0, 1)}***@${domain}` : '***'; }
+function effectiveAccounts(s) {
+  const out = { ...ACCOUNTS };
+  for (const [email, user] of Object.entries(s?.users || {})) {
+    if (user?.role === 'admin' || user?.role === 'user') out[email.toLowerCase()] = user.role;
+  }
+  return out;
+}
+function accountRole(s, email) { return effectiveAccounts(s)[String(email || '').toLowerCase()] || null; }
+function auditAdmin(s, actor, action, target = '', detail = '') {
+  s.adminAudit ||= []; s.adminVersions ||= [];
+  s.adminAudit.unshift({ id: id(), at: now(), actor: maskEmail(actor), action, target: String(target || '').slice(0, 200), detail: String(detail || '').slice(0, 300) });
+  s.adminAudit = s.adminAudit.slice(0, 500);
+}
 const now = () => Date.now();
 const SESSION_MS = 12 * 3600e3; // phiên 12 giờ (patch Claude P0)
 const MAX_ATTEMPTS = 3;
@@ -23,7 +37,7 @@ const COORD_TRANSCRIPT_WINDOW_MS = 90e3; // cùng transcript/worker lặp trong 
 const COORD_CONTENT_WINDOW_MS = 30 * 60e3; // chống trùng nội dung giữa các tài khoản cùng live // không hẹn comment xa hơn 12 phút (host đã đổi chủ đề)              // tỉ lệ kho/host tính trên cửa sổ gần nhất, không cộng dồn vĩnh viễn
 
 /* ---------- store (Postgres; Blob là nguồn migration/rollback, test inject qua _test.setStore) ---------- */
-let storeOverride = null, fetchOverride = null;
+let storeOverride = null, fetchOverride = null, mailSenderOverride = null;
 const stateEtags = new WeakMap(); // state object -> ETag Blob lúc load (optimistic concurrency)
 const doFetch = (...a) => (fetchOverride || fetch)(...a);
 const graphFetch = (url, opts = {}) => doFetch(url, { ...opts, signal: opts.signal || AbortSignal.timeout(GRAPH_TIMEOUT_MS) });
@@ -143,22 +157,24 @@ function verifyPassword(p, stored) {
   return { ok: a.length === b.length && crypto.timingSafeEqual(a, b), legacy: true };
 }
 const sign = payload => crypto.createHmac('sha256', authSecret()).update(payload).digest('hex');
-function makeSession(email, at = now()) {
-  const payload = `${email}|${at}|${at + SESSION_MS}|${id()}`;
+function makeSession(email, at = now(), authLevel = 'password') {
+  const payload = `${email}|${at}|${at + SESSION_MS}|${id()}|${authLevel}`;
   return `${payload}|${sign(payload)}`;
 }
 function parseSession(token, s, at = now()) {
   const parts = String(token || '').split('|');
-  if (parts.length !== 5) return null; // session cũ email|sig không có exp/jti -> bắt đăng nhập lại
-  const [email, iat, exp, jti, sig] = parts;
-  if (!email || !ACCOUNTS[email]) return null;
-  const expect = sign(parts.slice(0, 4).join('|'));
+  if (parts.length !== 5 && parts.length !== 6) return null;
+  const [email, iat, exp, jti] = parts;
+  const authLevel = parts.length === 6 ? parts[4] : 'password';
+  const sig = parts[parts.length - 1];
+  if (!email || !accountRole(s, email) || s?.users?.[email]?.disabled) return null;
+  const expect = sign(parts.slice(0, -1).join('|'));
   const a = Buffer.from(sig || ''), b = Buffer.from(expect);
   if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
   if (!(+exp > at)) return null;
   if (s?.revokedSessions?.[jti]) return null;
   if (s?.users?.[email]?.sessionsRevokedBefore && +iat < s.users[email].sessionsRevokedBefore) return null;
-  return { email, iat: +iat, exp: +exp, jti };
+  return { email, iat: +iat, exp: +exp, jti, authLevel };
 }
 function auth(req, s) {
   const m = (req.headers.cookie || '').match(/session=([^;]+)/);
@@ -281,7 +297,7 @@ function ws(s, email) {
 }
 // Migrate token plaintext + prune revoked/attempts cho mọi tài khoản; trả true nếu có thay đổi cần lưu
 function normalizeState(s) {
-  s.users ||= {}; s.data ||= {}; s.revokedSessions ||= {}; s.loginAttempts ||= {};
+  s.users ||= {}; s.data ||= {}; s.revokedSessions ||= {}; s.loginAttempts ||= {}; s.adminOtp ||= {}; s.passwordResetOtp ||= {}; s.adminAudit ||= []; s.adminVersions ||= [];
   if (!s.coordination || typeof s.coordination !== 'object') { s.coordination = { leases: {}, transcripts: {}, revision: 0 }; }
   s.coordination.leases ||= {}; s.coordination.transcripts ||= {}; s.coordination.revision ||= 0;
   let changed = pruneCoordination(s);
@@ -312,6 +328,8 @@ function normalizeState(s) {
       }
     }
   }
+  for (const [email, ch] of Object.entries(s.adminOtp)) if (!ch?.exp || ch.exp < now()) delete s.adminOtp[email];
+  for (const [email, ch] of Object.entries(s.passwordResetOtp)) if (!ch?.exp || ch.exp < now()) delete s.passwordResetOtp[email];
   for (const [jti, exp] of Object.entries(s.revokedSessions)) if (exp < now()) { delete s.revokedSessions[jti]; changed = true; }
   for (const [k, v] of Object.entries(s.loginAttempts)) if ((v.lockedUntil || 0) < now() && (v.windowStart || 0) < now() - 3600e3) { delete s.loginAttempts[k]; changed = true; }
   const attKeys = Object.keys(s.loginAttempts);
@@ -2203,6 +2221,167 @@ function addBankLines(st, text) {
 const dupGraphId = (st, graphId, exceptId) => graphId
   ? st.pages.find(p => p.id !== exceptId && String(p.graphId || '') === String(graphId)) : null;
 
+
+/* ---------- đổi mật khẩu + admin OTP email ---------- */
+const ADMIN_OTP_MS = 5 * 60e3;
+const ADMIN_OTP_MAX_ATTEMPTS = 5;
+const otpHash = (email, challengeId, otp, exp, purpose = 'admin-login') =>
+  crypto.createHmac('sha256', authSecret()).update(`${purpose}|${email}|${challengeId}|${otp}|${exp}`).digest('hex');
+function mailConfigured() {
+  return !!(mailSenderOverride || (process.env.RESEND_API_KEY && process.env.ADMIN_OTP_FROM));
+}
+async function sendAdminOtpEmail(email, otp, purpose = 'admin-login') {
+  if (mailSenderOverride) return mailSenderOverride(email, otp, purpose);
+  const r = await doFetch('https://api.resend.com/emails', {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${process.env.RESEND_API_KEY}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      from: process.env.ADMIN_OTP_FROM,
+      to: [email],
+      subject: purpose === 'password-reset' ? 'Mã đặt lại mật khẩu' : 'Mã xác thực đăng nhập',
+      text: purpose === 'password-reset' ? `Mã đặt lại mật khẩu của bạn là ${otp}. Mã hết hạn sau 5 phút và chỉ dùng một lần. Nếu bạn không yêu cầu, hãy bỏ qua email này.` : `Mã xác thực của bạn là ${otp}. Mã hết hạn sau 5 phút. Nếu bạn không đăng nhập, hãy đổi mật khẩu ngay.`,
+    }),
+    signal: AbortSignal.timeout(10000),
+  });
+  if (!r.ok) throw Error('Không gửi được email OTP');
+}
+function passwordAttemptState(s, key) {
+  const att = s.loginAttempts[key];
+  return att?.lockedUntil > now() ? att : null;
+}
+function recordPasswordFailure(s, key) {
+  const a = s.loginAttempts[key] ||= { count: 0, windowStart: now(), lockedUntil: 0 };
+  if (a.windowStart < now() - 15 * 60e3) { a.count = 0; a.windowStart = now(); }
+  a.count++;
+  if (a.count >= 5) { a.lockedUntil = now() + 15 * 60e3; a.count = 0; a.windowStart = now(); }
+  return a;
+}
+
+function sanitizedSnapshot(s) {
+  const users = {};
+  for (const [email, user] of Object.entries(s.users || {})) {
+    const { hash, ...safe } = user || {};
+    users[email] = { ...safe, hasPassword: !!hash };
+  }
+  const data = {};
+  for (const [email, workspace] of Object.entries(s.data || {})) {
+    data[email] = {};
+    for (const key of ['fb', 'tiktok']) {
+      const st = workspace?.[key]; if (!st) continue;
+      const { geminiApiKey, queue, logs, transcripts, recentChunkIds, ...safe } = st;
+      data[email][key] = {
+        ...structuredClone(safe),
+        geminiConfigured: !!geminiApiKey,
+        geminiKeyLast4: st.geminiKeyLast4 || '',
+        pages: (st.pages || []).map(pg => {
+          const { token, ...safePage } = pg;
+          return { ...structuredClone(safePage), hasToken: !!token, tokenLast4: pg.tokenLast4 || '' };
+        }),
+      };
+    }
+  }
+  return { users, data };
+}
+function snapshotSummary(before, after) {
+  const count = snap => ({
+    accounts: Object.keys(snap.users || {}).length,
+    pages: Object.values(snap.data || {}).flatMap(w => ['fb','tiktok'].flatMap(k => w?.[k]?.pages || [])).length,
+    bank: Object.values(snap.data || {}).flatMap(w => ['fb','tiktok'].flatMap(k => w?.[k]?.bank || [])).length,
+    rules: Object.values(snap.data || {}).flatMap(w => ['fb','tiktok'].flatMap(k => w?.[k]?.rules || [])).length,
+  });
+  const a = count(before), b = count(after);
+  return Object.keys(a).map(k => `${k}: ${a[k]} -> ${b[k]}`).join('; ');
+}
+function saveAdminVersion(s, actor, action, target = '', summary = '') {
+  s.adminVersions ||= [];
+  const snapshot = sanitizedSnapshot(s);
+  const version = {
+    id: id(), at: now(), actor: maskEmail(actor), action,
+    target: String(target || '').slice(0, 200),
+    summary: String(summary || 'Bản trước khi chỉnh sửa').slice(0, 500),
+    snapshot,
+  };
+  s.adminVersions.unshift(version);
+  s.adminVersions = s.adminVersions.slice(0, 200);
+  return version;
+}
+function restoreSnapshot(s, snapshot) {
+  const currentUsers = s.users || {};
+  const currentData = s.data || {};
+  const nextUsers = {};
+  for (const [email, user] of Object.entries(snapshot.users || {})) {
+    const { hasPassword, ...safe } = user || {};
+    nextUsers[email] = { ...safe, ...(currentUsers[email]?.hash ? { hash: currentUsers[email].hash } : {}) };
+  }
+  for (const [email, user] of Object.entries(currentUsers)) {
+    if (!nextUsers[email] && ACCOUNTS[email]) nextUsers[email] = user;
+  }
+  const nextData = {};
+  for (const [email, workspace] of Object.entries(snapshot.data || {})) {
+    nextData[email] = {};
+    for (const key of ['fb', 'tiktok']) {
+      const snapStream = workspace?.[key]; if (!snapStream) continue;
+      const currentStream = currentData[email]?.[key] || {};
+      const currentPages = new Map((currentStream.pages || []).map(pg => [pg.id, pg]));
+      const { geminiConfigured, ...safeStream } = structuredClone(snapStream);
+      nextData[email][key] = {
+        ...safeStream,
+        geminiApiKey: currentStream.geminiApiKey || '',
+        geminiKeyLast4: currentStream.geminiKeyLast4 || snapStream.geminiKeyLast4 || '',
+        queue: currentStream.queue || [], logs: currentStream.logs || [],
+        transcripts: currentStream.transcripts || [], recentChunkIds: currentStream.recentChunkIds || [],
+        pages: (snapStream.pages || []).map(pg => {
+          const { hasToken, ...safePage } = pg;
+          const currentPage = currentPages.get(pg.id);
+          return { ...safePage, token: currentPage?.token || '', tokenLast4: currentPage?.tokenLast4 || pg.tokenLast4 || '' };
+        }),
+      };
+    }
+  }
+  s.users = nextUsers;
+  s.data = nextData;
+  for (const email of Object.keys(effectiveAccounts(s))) ws(s, email);
+}
+
+function adminStreamSummary(st) {
+  const ai = geminiKeyInfo(st);
+  return {
+    platform: st.platform, runState: st.runState, mode: st.mode,
+    liveUrl: st.liveUrl || '', liveTitle: st.liveTitle || '',
+    pages: (st.pages || []).map(pg => ({
+      id: pg.id, name: pg.name, graphId: pg.graphId || '', username: pg.username || '',
+      enabled: !!pg.enabled, verificationStatus: pg.verificationStatus || '', personaKnowledge: pg.personaKnowledge || '', personaSpelling: pg.personaSpelling || '', personaProfile: pg.personaProfile || '', personaNotes: pg.personaNotes || '', personaVoice: pg.personaVoice || '', personaTypingStyle: pg.personaTypingStyle || '',
+      hasToken: !!pg.token, tokenLast4: pg.tokenLast4 || '', sentCount: pg.sentCount || 0,
+    })),
+    bank: {
+      total: (st.bank || []).length,
+      enabled: (st.bank || []).filter(x => x.enabled !== false).length,
+      used: (st.bank || []).filter(x => x.used).length,
+      items: (st.bank || []).slice(0, 200).map(x => ({ id: x.id, text: x.text, enabled: x.enabled !== false, used: !!x.used })),
+    },
+    queue: (st.queue || []).filter(q => ['pending', 'dispatching'].includes(q.status)).slice(0, 100)
+      .map(q => ({ id: q.id, text: q.text, status: q.status, pageName: q.pageName || '', scheduledAt: q.scheduledAt || 0, source: q.source || '' })),
+    logs: (st.logs || []).slice(0, 100).map(x => ({ id: x.id, at: x.at, level: x.level, message: x.message })),
+    settings: { bankRatio: st.bankRatio, spacingMin: st.spacingMin, spacingMax: st.spacingMax, hourlyLimit: st.hourlyLimit, autoChunkSec: st.autoChunkSec, commentsPerTranscript: st.commentsPerTranscript, autoCommentsPerChunk: st.autoCommentsPerChunk },
+    rules: (st.rules || []).map(r => ({ id: r.id, fromText: r.fromText, toText: r.toText, toVariants: r.toVariants || [], enabled: r.enabled !== false })),
+    gemini: { configured: ai.configured, source: ai.source, last4: ai.last4, model: ai.model },
+  };
+}
+function adminOverview(s) {
+  return {
+    accounts: Object.keys(effectiveAccounts(s)).sort().map(email => {
+      const w = ws(s, email);
+      return {
+        email, maskedEmail: maskEmail(email), role: accountRole(s, email), disabled: !!s.users[email]?.disabled,
+        hasPassword: !!s.users[email]?.hash, createdAt: s.users[email]?.createdAt || 0,
+        sessionsRevokedBefore: s.users[email]?.sessionsRevokedBefore || 0,
+        fb: adminStreamSummary(w.fb), tiktok: adminStreamSummary(w.tiktok),
+      };
+    }),
+    mailConfigured: mailConfigured(), audit: (s.adminAudit || []).slice(0, 200), versions: (s.adminVersions || []).map(v => ({ id: v.id, at: v.at, actor: v.actor, action: v.action, target: v.target, summary: v.summary })),
+  };
+}
+
 /* ---------- handler ---------- */
 // Dừng khẩn cấp đi đường ưu tiên ngoài mutex: tự load -> ghi có điều kiện ETag,
 // xung đột thì load lại và ghi lại (tối đa 10 lần), không trả lỗi "hãy thử lại"
@@ -2307,7 +2486,7 @@ async function runHandler(req, res, parsedBody) {
       if (!cronSecret) return send(503, { error: 'Chưa cấu hình CRON_SECRET' });
       if (!safeEq(bearer, cronSecret)) return send(403, { error: 'cron secret sai' });
       const summary = {};
-      for (const email of new Set([...Object.keys(ACCOUNTS), ...Object.keys(s.data)])) {
+      for (const email of new Set([...Object.keys(effectiveAccounts(s)), ...Object.keys(s.data)])) {
         const w = ws(s, email);
         summary[email] = {
           fb: (await dispatchDue(w.fb, { save: saveState, ...coordOpts(s, email) })).dispatched || 0,
@@ -2323,7 +2502,7 @@ async function runHandler(req, res, parsedBody) {
       if (!sess) { if (migrated) await save(s); return send(200, { authed: false }); }
       const w = ws(s, sess.email);
       if (migrated) await save(s);
-      return send(200, { authed: true, email: sess.email, role: ACCOUNTS[sess.email], fb: pubStream(w.fb, coordOpts(s, sess.email)), tiktok: pubStream(w.tiktok, coordOpts(s, sess.email)) });
+      return send(200, { authed: true, email: sess.email, role: accountRole(s, sess.email), otpVerified: sess.authLevel === 'otp', fb: pubStream(w.fb, coordOpts(s, sess.email)), tiktok: pubStream(w.tiktok, coordOpts(s, sess.email)) });
     }
 
     const b = parsedBody ?? {};
@@ -2332,7 +2511,7 @@ async function runHandler(req, res, parsedBody) {
       if (!cronSecret) return send(503, { error: 'Chưa cấu hình CRON_SECRET' });
       if (!safeEq(bearer, cronSecret) && !safeEq(b.secret, cronSecret)) return send(403, { error: 'cron secret sai' });
       const summary = {};
-      for (const email of new Set([...Object.keys(ACCOUNTS), ...Object.keys(s.data)])) {
+      for (const email of new Set([...Object.keys(effectiveAccounts(s)), ...Object.keys(s.data)])) {
         const w = ws(s, email);
         summary[email] = { fb: (await dispatchDue(w.fb, { save: saveState, ...coordOpts(s, email) })).dispatched || 0 };
       }
@@ -2356,7 +2535,8 @@ async function runHandler(req, res, parsedBody) {
         await save(s);
         return send(a.lockedUntil > now() ? 429 : code, { error });
       };
-      if (!ACCOUNTS[email]) return failLogin(403, 'Email chưa được cấp tài khoản');
+      if (!accountRole(s, email)) return failLogin(403, 'Email chưa được cấp tài khoản');
+      if (s.users[email]?.disabled) return failLogin(403, 'Tài khoản đã bị khóa');
       let dirty = migrated;
       if (!s.users[email]?.hash) {
         // Mã kích hoạt đặt mật khẩu lần đầu (patch Claude P0): chỉ bắt buộc khi SETUP_CODE đã cấu hình
@@ -2370,9 +2550,157 @@ async function runHandler(req, res, parsedBody) {
         if (v.legacy) { s.users[email].hash = hashPassword(b.password); dirty = true; } // migrate hash cũ
       }
       if (s.loginAttempts[key]) { delete s.loginAttempts[key]; dirty = true; }
+      if (accountRole(s, email) === 'admin') {
+        if (!mailConfigured()) {
+          if (dirty) await save(s);
+          return send(503, { error: 'Chưa cấu hình dịch vụ gửi email OTP cho tài khoản quản trị', otpSetupRequired: true });
+        }
+        const otp = String(crypto.randomInt(0, 1000000)).padStart(6, '0');
+        const challengeId = id();
+        const exp = now() + ADMIN_OTP_MS;
+        s.adminOtp[email] = { challengeId, hash: otpHash(email, challengeId, otp, exp), exp, attempts: 0, createdAt: now() };
+        await save(s);
+        try { await sendAdminOtpEmail(email, otp); }
+        catch {
+          delete s.adminOtp[email]; await save(s);
+          return send(503, { error: 'Không gửi được email OTP, kiểm tra cấu hình dịch vụ gửi mail' });
+        }
+        return send(200, { ok: true, email, otpRequired: true, challengeId, expiresInSec: ADMIN_OTP_MS / 1000 });
+      }
       if (dirty) await save(s);
       return send(200, { ok: true, email }, {
         'Set-Cookie': `session=${encodeURIComponent(makeSession(email))}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=43200`,
+      });
+    }
+
+
+    if (b.action === 'adminPasswordlessRequest' || b.action === 'emailOtpLoginRequest') {
+      const email = String(b.email || '').toLowerCase().trim();
+      const ip = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim() || 'unknown';
+      const challengeId = id();
+      const generic = { ok: true, challengeId, expiresInSec: ADMIN_OTP_MS / 1000,
+        message: 'Nếu email thuộc tài khoản, mã OTP đăng nhập đã được gửi. Mã hết hạn sau 5 phút.',
+        ...(mailConfigured() ? {} : { mailSetupRequired: true }) };
+      const emailKey = `admin-passwordless|${email}|${ip}`;
+      const ipKey = `admin-passwordless-ip|${ip}`;
+      if (passwordAttemptState(s, emailKey) || passwordAttemptState(s, ipKey)) return send(200, generic);
+      recordPasswordFailure(s, emailKey);
+      recordPasswordFailure(s, ipKey);
+      const eligible = !!accountRole(s, email) && !s.users[email]?.disabled;
+      if (!eligible || !mailConfigured()) { await save(s); return send(200, generic); }
+      const otp = String(crypto.randomInt(0, 1000000)).padStart(6, '0');
+      const exp = now() + ADMIN_OTP_MS;
+      s.adminOtp[email] = { challengeId, hash: otpHash(email, challengeId, otp, exp), exp, attempts: 0, createdAt: now(), method: 'passwordless' };
+      auditAdmin(s, email, 'email_otp_login_requested', maskEmail(email), `role=${accountRole(s, email)}`);
+      await save(s);
+      try { await sendAdminOtpEmail(email, otp); }
+      catch {
+        delete s.adminOtp[email];
+        auditAdmin(s, email, 'email_otp_login_send_failed', maskEmail(email), 'Mail delivery failed');
+        await save(s);
+      }
+      return send(200, generic);
+    }
+
+    if (b.action === 'forgotPasswordRequest') {
+      const email = String(b.email || '').toLowerCase().trim();
+      const ip = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim() || 'unknown';
+      const challengeId = id();
+      const generic = { ok: true, challengeId, expiresInSec: ADMIN_OTP_MS / 1000,
+        message: 'Nếu email thuộc tài khoản, mã OTP đã được gửi. Mã hết hạn sau 5 phút.',
+        ...(mailConfigured() ? {} : { mailSetupRequired: true }) };
+      const emailKey = `forgot-password|${email}|${ip}`;
+      const ipKey = `forgot-password-ip|${ip}`;
+      if (passwordAttemptState(s, emailKey) || passwordAttemptState(s, ipKey)) return send(200, generic);
+      recordPasswordFailure(s, emailKey);
+      recordPasswordFailure(s, ipKey);
+      const eligible = !!accountRole(s, email) && !s.users[email]?.disabled && !!s.users[email]?.hash;
+      if (!eligible || !mailConfigured()) { await save(s); return send(200, generic); }
+      const otp = String(crypto.randomInt(0, 1000000)).padStart(6, '0');
+      const exp = now() + ADMIN_OTP_MS;
+      s.passwordResetOtp[email] = { challengeId, hash: otpHash(email, challengeId, otp, exp, 'password-reset'), exp, attempts: 0, createdAt: now() };
+      auditAdmin(s, email, 'password_reset_otp_requested', maskEmail(email), 'OTP email requested');
+      await save(s);
+      try { await sendAdminOtpEmail(email, otp, 'password-reset'); }
+      catch {
+        delete s.passwordResetOtp[email];
+        auditAdmin(s, email, 'password_reset_otp_send_failed', maskEmail(email), 'Mail delivery failed');
+        await save(s);
+      }
+      return send(200, generic);
+    }
+
+    if (b.action === 'forgotPasswordReset') {
+      const email = String(b.email || '').toLowerCase().trim();
+      const ip = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim() || 'unknown';
+      const key = `forgot-password-reset|${email}|${ip}`;
+      const genericError = 'Mã OTP không hợp lệ hoặc đã hết hạn. Hãy yêu cầu mã mới.';
+      if (passwordAttemptState(s, key)) return send(429, { error: 'Thử đặt lại mật khẩu quá nhiều lần, thử lại sau ít phút' });
+      const newPassword = String(b.newPassword || '');
+      const confirmPassword = String(b.confirmPassword || '');
+      if (newPassword.length < 8) return send(400, { error: 'Mật khẩu mới cần từ 8 ký tự' });
+      if (newPassword !== confirmPassword) return send(400, { error: 'Mật khẩu mới nhập lại chưa khớp' });
+      const ch = s.passwordResetOtp[email];
+      const failReset = async (code = 403) => {
+        const a = recordPasswordFailure(s, key);
+        await save(s);
+        return send(a.lockedUntil > now() ? 429 : code, { error: genericError });
+      };
+      if (!accountRole(s, email) || s.users[email]?.disabled || !ch || ch.challengeId !== String(b.challengeId || ''))
+        return failReset();
+      if (ch.exp <= now()) { delete s.passwordResetOtp[email]; return failReset(); }
+      if ((ch.attempts || 0) >= ADMIN_OTP_MAX_ATTEMPTS) { delete s.passwordResetOtp[email]; return failReset(429); }
+      const got = Buffer.from(otpHash(email, ch.challengeId, String(b.otp || '').trim(), ch.exp, 'password-reset'));
+      const expHash = Buffer.from(ch.hash || '');
+      if (got.length !== expHash.length || !crypto.timingSafeEqual(got, expHash)) {
+        ch.attempts = (ch.attempts || 0) + 1;
+        if (ch.attempts >= ADMIN_OTP_MAX_ATTEMPTS) delete s.passwordResetOtp[email];
+        return failReset();
+      }
+      const changedAt = now();
+      s.users[email] = { ...(s.users[email] || {}), hash: hashPassword(newPassword), passwordChangedAt: changedAt, sessionsRevokedBefore: changedAt + 1 };
+      delete s.passwordResetOtp[email];
+      delete s.adminOtp[email];
+      for (const attemptKey of Object.keys(s.loginAttempts)) {
+        if (attemptKey.startsWith(`${email}|`) || attemptKey.startsWith(`change-password|${email}|`) || attemptKey.startsWith(`forgot-password|${email}|`) || attemptKey.startsWith(`forgot-password-reset|${email}|`))
+          delete s.loginAttempts[attemptKey];
+      }
+      auditAdmin(s, email, 'password_reset_email_otp', maskEmail(email), 'Password reset completed; old sessions revoked');
+      await save(s);
+      return send(200, { ok: true, passwordReset: true, message: 'Đã đặt lại mật khẩu. Hãy đăng nhập bằng mật khẩu mới.' },
+        { 'Set-Cookie': 'session=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0' });
+    }
+
+    if (b.action === 'adminOtpVerify') {
+      const email = String(b.email || '').toLowerCase().trim();
+      const ch = s.adminOtp[email];
+      if (!accountRole(s, email) || s.users[email]?.disabled || !ch || ch.challengeId !== String(b.challengeId || ''))
+        return send(403, { error: 'Mã xác thực không hợp lệ' });
+      if (ch.exp <= now()) {
+        delete s.adminOtp[email]; await save(s);
+        return send(403, { error: 'Mã xác thực đã hết hạn, đăng nhập lại để nhận mã mới' });
+      }
+      if ((ch.attempts || 0) >= ADMIN_OTP_MAX_ATTEMPTS) {
+        delete s.adminOtp[email]; await save(s);
+        return send(429, { error: 'Nhập sai mã quá nhiều lần, đăng nhập lại để nhận mã mới' });
+      }
+      const got = Buffer.from(otpHash(email, ch.challengeId, String(b.otp || '').trim(), ch.exp));
+      const expHash = Buffer.from(ch.hash || '');
+      if (got.length !== expHash.length || !crypto.timingSafeEqual(got, expHash)) {
+        ch.attempts = (ch.attempts || 0) + 1;
+        if (ch.attempts >= ADMIN_OTP_MAX_ATTEMPTS) delete s.adminOtp[email];
+        await save(s);
+        return send(403, { error: 'Mã xác thực chưa đúng' });
+      }
+      const method = ch.method || 'password';
+      delete s.adminOtp[email];
+      for (const attemptKey of Object.keys(s.loginAttempts)) {
+        if (attemptKey.startsWith(`admin-passwordless|${email}|`)) delete s.loginAttempts[attemptKey];
+      }
+      auditAdmin(s, email, 'email_otp_login', maskEmail(email), `role=${accountRole(s, email)};method=${method}`);
+      await save(s);
+      return send(200, { ok: true, email }, {
+        'Set-Cookie': `session=${encodeURIComponent(makeSession(email, now(), 'otp'))}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=43200`,
       });
     }
 
@@ -2380,7 +2708,7 @@ async function runHandler(req, res, parsedBody) {
     if (['workerTranscript', 'workerPoll', 'workerAck', 'workerConfig', 'workerHeartbeat', 'workerGeminiTest'].includes(b.action)) {
       if (!safeEq(b.key, process.env.WORKER_KEY)) return send(403, { error: 'worker key sai' });
       const email = String(b.email || '').toLowerCase();
-      if (!ACCOUNTS[email]) return send(403, { error: 'email sai' });
+      if (!accountRole(s, email) || s.users[email]?.disabled) return send(403, { error: 'email sai' });
       const st = ws(s, email)[b.stream === 'tiktok' ? 'tiktok' : 'fb'];
       const config = {
         autoChunkSec: st.autoChunkSec, autoSttEngine: st.autoSttEngine,
@@ -2535,6 +2863,208 @@ async function runHandler(req, res, parsedBody) {
       if (b.action === 'logoutAll') { s.users[email] ||= {}; s.users[email].sessionsRevokedBefore = now(); }
       await save(s);
       return send(200, { ok: true }, { 'Set-Cookie': 'session=; Path=/; HttpOnly; Secure; Max-Age=0' });
+    }
+
+    if (b.action === 'changePassword') {
+      if (accountRole(s, email) === 'admin' && sess.authLevel !== 'otp')
+        return send(403, { error: 'Tài khoản quản trị cần xác thực OTP email trước khi đổi mật khẩu' });
+      const ip = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim() || 'unknown';
+      const key = `change-password|${email}|${ip}`;
+      const locked = passwordAttemptState(s, key);
+      if (locked) return send(429, { error: 'Thử đổi mật khẩu sai quá nhiều lần, thử lại sau ít phút', retryAfterSec: Math.ceil((locked.lockedUntil - now()) / 1000) });
+      const currentPassword = String(b.currentPassword || '');
+      const newPassword = String(b.newPassword || '');
+      const confirmPassword = String(b.confirmPassword || '');
+      if (newPassword.length < 8) return send(400, { error: 'Mật khẩu mới cần từ 8 ký tự' });
+      if (newPassword !== confirmPassword) return send(400, { error: 'Mật khẩu mới nhập lại chưa khớp' });
+      if (newPassword === currentPassword) return send(400, { error: 'Mật khẩu mới phải khác mật khẩu hiện tại' });
+      const v = verifyPassword(currentPassword, s.users[email]?.hash);
+      if (!v.ok) {
+        const a = recordPasswordFailure(s, key); await save(s);
+        return send(a.lockedUntil > now() ? 429 : 403, { error: 'Mật khẩu hiện tại chưa đúng' });
+      }
+      const changedAt = now();
+      s.users[email] = { ...(s.users[email] || {}), hash: hashPassword(newPassword), passwordChangedAt: changedAt, sessionsRevokedBefore: changedAt + 1 };
+      s.revokedSessions[sess.jti] = sess.exp;
+      delete s.loginAttempts[key];
+      delete s.adminOtp[email];
+      await save(s);
+      return send(200, { ok: true, passwordChanged: true }, {
+        'Set-Cookie': `session=${encodeURIComponent(makeSession(email, changedAt + 1, sess.authLevel))}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=43200`,
+      });
+    }
+    if (b.action?.startsWith('admin')) {
+      if (accountRole(s, email) !== 'admin') return send(403, { error: 'Chỉ tài khoản quản trị mới vào được khu vực này' });
+      if (sess.authLevel !== 'otp') return send(403, { error: 'Tài khoản quản trị cần xác thực OTP email' });
+      if (b.action === 'adminOverview') return send(200, { ok: true, admin: adminOverview(s) });
+      if (b.action === 'adminVersionDetail') {
+        const version = (s.adminVersions || []).find(v => v.id === b.id);
+        if (!version) return send(404, { error: 'Không thấy phiên bản' });
+        return send(200, { ok: true, version: { id: version.id, at: version.at, actor: version.actor, action: version.action, target: version.target, summary: version.summary, snapshot: version.snapshot }, compare: snapshotSummary(version.snapshot, sanitizedSnapshot(s)) });
+      }
+      if (b.action === 'adminRestoreVersion') {
+        const version = (s.adminVersions || []).find(v => v.id === b.id);
+        if (!version) return send(404, { error: 'Không thấy phiên bản' });
+        saveAdminVersion(s, email, 'before_restore', version.id, `Bản trước khi khôi phục ${new Date(version.at).toISOString()}`);
+        restoreSnapshot(s, structuredClone(version.snapshot));
+        auditAdmin(s, email, 'restore_version', version.id, version.action);
+        pruneAll(s); await save(s);
+        return send(200, { ok: true, restoredVersionId: version.id, admin: adminOverview(s) });
+      }
+      saveAdminVersion(s, email, b.action, String(b.targetEmail || b.target || 'all'), 'Bản trước khi chỉnh sửa');
+      if (b.action === 'adminEmergencyStop') {
+        let cancelled = 0, streams = 0;
+        for (const accountEmail of Object.keys(effectiveAccounts(s))) {
+          const account = ws(s, accountEmail);
+          for (const st of [account.fb, account.tiktok]) {
+            streams++; st.runState = 'stopped';
+            releaseCoordinationForAccount(s, accountEmail, streamCoordinationKey(st), st.platform);
+            for (const q of st.queue) if (q.status === 'pending') {
+              q.status = 'cancelled'; q.failedAt = now(); q.error = 'Dừng khẩn cấp từ quản trị'; cancelled++;
+            }
+            log(st, 'warn', `DỪNG KHẨN CẤP TỪ QUẢN TRỊ: đã huỷ comment chờ gửi`);
+          }
+        }
+        auditAdmin(s, email, 'emergency_stop', 'all', `cancelled=${cancelled}`); pruneAll(s); await save(s);
+        return send(200, { ok: true, cancelled, streams, admin: adminOverview(s) });
+      }
+
+      if (b.action === 'adminCreateAccount') {
+        const targetEmail = String(b.targetEmail || '').toLowerCase().trim();
+        const role = b.role === 'admin' ? 'admin' : 'user';
+        const password = String(b.password || '');
+        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(targetEmail)) return send(400, { error: 'Email tài khoản chưa hợp lệ' });
+        if (accountRole(s, targetEmail)) return send(409, { error: 'Tài khoản đã tồn tại' });
+        if (password.length < 8) return send(400, { error: 'Mật khẩu tạm cần từ 8 ký tự' });
+        s.users[targetEmail] = { hash: hashPassword(password), role, disabled: false, createdAt: now(), createdBy: maskEmail(email) };
+        ws(s, targetEmail);
+        auditAdmin(s, email, 'create_account', maskEmail(targetEmail), `role=${role}`);
+        await save(s);
+        return send(200, { ok: true, admin: adminOverview(s) });
+      }
+      if (b.action === 'adminUpdateAccount') {
+        const targetEmail = String(b.targetEmail || '').toLowerCase().trim();
+        if (!accountRole(s, targetEmail)) return send(404, { error: 'Tài khoản đích không tồn tại' });
+        const role = b.role === 'admin' ? 'admin' : 'user';
+        const disabled = !!b.disabled;
+        const admins = Object.keys(effectiveAccounts(s)).filter(x => accountRole(s, x) === 'admin' && !s.users[x]?.disabled);
+        if (targetEmail === email && (role !== 'admin' || disabled)) return send(400, { error: 'Không thể tự hạ quyền hoặc khóa tài khoản quản trị đang dùng' });
+        if (accountRole(s, targetEmail) === 'admin' && (role !== 'admin' || disabled) && admins.length <= 1)
+          return send(400, { error: 'Không thể hạ quyền/khóa quản trị viên cuối cùng' });
+        s.users[targetEmail] = { ...(s.users[targetEmail] || {}), role, disabled, sessionsRevokedBefore: now() + 1 };
+        delete s.adminOtp[targetEmail];
+        auditAdmin(s, email, 'update_account', maskEmail(targetEmail), `role=${role};disabled=${disabled}`);
+        await save(s);
+        return send(200, { ok: true, admin: adminOverview(s) });
+      }
+      if (b.action === 'adminDeleteAccount') {
+        const targetEmail = String(b.targetEmail || '').toLowerCase().trim();
+        if (!accountRole(s, targetEmail)) return send(404, { error: 'Tài khoản đích không tồn tại' });
+        if (targetEmail === email) return send(400, { error: 'Không thể xóa tài khoản quản trị đang dùng' });
+        if (ACCOUNTS[targetEmail]) return send(400, { error: 'Tài khoản cấu hình hệ thống chỉ có thể khóa, không xóa' });
+        delete s.users[targetEmail]; delete s.data[targetEmail]; delete s.adminOtp[targetEmail];
+        auditAdmin(s, email, 'delete_account', maskEmail(targetEmail));
+        await save(s);
+        return send(200, { ok: true, admin: adminOverview(s) });
+      }
+      if (['adminSaveStream','adminBankAction','adminPageAction','adminQueueAction','adminClearLogs'].includes(b.action)) {
+        const targetEmail = String(b.targetEmail || '').toLowerCase().trim();
+        if (!accountRole(s, targetEmail)) return send(404, { error: 'Tài khoản đích không tồn tại' });
+        const streamKey = b.stream === 'tiktok' ? 'tiktok' : 'fb';
+        const targetStream = ws(s, targetEmail)[streamKey];
+        if (b.action === 'adminSaveStream') {
+          const x = b.settings || {};
+          if (x.bankRatio !== undefined) targetStream.bankRatio = Math.max(0, Math.min(100, +x.bankRatio || 0));
+          if (x.spacingMin !== undefined) targetStream.spacingMin = Math.max(5, Math.min(3600, +x.spacingMin || targetStream.spacingMin));
+          if (x.spacingMax !== undefined) targetStream.spacingMax = Math.max(targetStream.spacingMin, Math.min(3600, +x.spacingMax || targetStream.spacingMax));
+          if (x.hourlyLimit !== undefined) targetStream.hourlyLimit = Math.max(1, Math.min(1000, +x.hourlyLimit || targetStream.hourlyLimit));
+          if (x.mode) targetStream.mode = x.mode === 'eaa_live' ? 'eaa_live' : 'dry_run';
+          if (x.liveUrl !== undefined) targetStream.liveUrl = String(x.liveUrl || '').slice(0, 1000);
+          if (x.liveTitle !== undefined) targetStream.liveTitle = String(x.liveTitle || '').slice(0, 300);
+          if (x.geminiModel !== undefined) targetStream.geminiModel = validGeminiModel(x.geminiModel);
+          if (x.geminiApiKey) {
+            targetStream.geminiApiKey = encryptToken(String(x.geminiApiKey));
+            targetStream.geminiKeyLast4 = String(x.geminiApiKey).slice(-4);
+          }
+          if (x.clearGeminiKey) { targetStream.geminiApiKey = ''; targetStream.geminiKeyLast4 = ''; }
+          if (Array.isArray(x.rules)) targetStream.rules = x.rules.slice(0, 200).map((r, i) => ({
+            id: String(r.id || ('r' + i)), fromText: String(r.fromText || '').slice(0, 100),
+            toVariants: parseVariants(r.toVariants?.length ? r.toVariants : r.toText),
+            toText: parseVariants(r.toVariants?.length ? r.toVariants : r.toText)[0] || '',
+            enabled: r.enabled !== false,
+          })).filter(r => r.fromText && r.toVariants.length);
+          targetStream.liveCoordKey = streamCoordinationKey(targetStream);
+        } else if (b.action === 'adminBankAction') {
+          if (b.op === 'add') addBankLines(targetStream, b.text);
+          else if (b.op === 'resetUsed') targetStream.bank.forEach(x => { x.used = false; x.usedAt = 0; });
+          else {
+            const item = targetStream.bank.find(x => x.id === b.id);
+            if (!item && b.op !== 'delete') return send(404, { error: 'Không thấy câu kho' });
+            if (b.op === 'delete') targetStream.bank = targetStream.bank.filter(x => x.id !== b.id);
+            else if (b.op === 'update') {
+              if (b.text !== undefined) item.text = String(b.text).slice(0, 500);
+              if (b.enabled !== undefined) item.enabled = !!b.enabled;
+              if (b.used !== undefined) { item.used = !!b.used; item.usedAt = item.used ? now() : 0; }
+              item.updatedAt = now();
+            }
+          }
+          targetStream.bankUpdatedAt = now();
+        } else if (b.action === 'adminPageAction') {
+          const page = targetStream.pages.find(x => x.id === b.id);
+          if (!page) return send(404, { error: 'Không thấy Page/tài khoản' });
+          if (b.op === 'delete') targetStream.pages = targetStream.pages.filter(x => x.id !== b.id);
+          else {
+            for (const field of ['name','url','graphId','username','personaKnowledge','personaSpelling','personaProfile','personaNotes','personaVoice','personaTypingStyle','note'])
+              if (b[field] !== undefined) page[field] = String(b[field] || '').slice(0, 1000);
+            if (b.enabled !== undefined) page.enabled = !!b.enabled;
+            if (b.token) {
+              let plainToken = String(b.token);
+              if (targetStream.platform === 'facebook') {
+                const v = await verifyFbToken(plainToken, page.graphId || page.name || '');
+                if (v.error) return send(400, { error: v.error });
+                page.graphId = v.id; page.name = v.name; plainToken = v.token;
+                page.verificationStatus = 'verified'; page.verifiedAt = now(); page.tokenError = '';
+              } else page.verificationStatus = 'awaiting_token';
+              page.token = encryptToken(plainToken); page.tokenLast4 = plainToken.slice(-4);
+            }
+            if (b.clearToken) { page.token = ''; page.tokenLast4 = ''; page.verificationStatus = 'awaiting_token'; }
+          }
+        } else if (b.action === 'adminQueueAction') {
+          if (b.op === 'clearDone') targetStream.queue = targetStream.queue.filter(q => ['pending','dispatching'].includes(q.status));
+          else {
+            const item = targetStream.queue.find(x => x.id === b.id);
+            if (!item) return send(404, { error: 'Không thấy comment hàng chờ' });
+            if (b.op === 'delete') targetStream.queue = targetStream.queue.filter(x => x.id !== b.id);
+            else if (b.op === 'cancel' && item.status === 'pending') { item.status = 'cancelled'; item.failedAt = now(); item.error = 'Hủy từ quản trị'; }
+            else if (b.op === 'update' && item.status === 'pending') item.text = String(b.text || item.text).slice(0, 500);
+          }
+        } else if (b.action === 'adminClearLogs') targetStream.logs = [];
+        auditAdmin(s, email, b.action, `${maskEmail(targetEmail)}/${streamKey}`, String(b.op || ''));
+        pruneAll(s); await save(s);
+        return send(200, { ok: true, admin: adminOverview(s) });
+      }
+      if (b.action !== 'adminResetPassword') return send(400, { error: 'action quản trị không hợp lệ' });
+      const targetEmail = String(b.targetEmail || '').toLowerCase().trim();
+      const newPassword = String(b.newPassword || '');
+      const confirmPassword = String(b.confirmPassword || '');
+      if (!accountRole(s, targetEmail)) return send(404, { error: 'Tài khoản đích không tồn tại' });
+      if (newPassword.length < 8) return send(400, { error: 'Mật khẩu mới cần từ 8 ký tự' });
+      if (newPassword !== confirmPassword) return send(400, { error: 'Mật khẩu mới nhập lại chưa khớp' });
+      const ip = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim() || 'unknown';
+      const key = `admin-reset-password|${email}|${ip}`;
+      const locked = passwordAttemptState(s, key);
+      if (locked) return send(429, { error: 'Thử lại sau ít phút', retryAfterSec: Math.ceil((locked.lockedUntil - now()) / 1000) });
+      const v = verifyPassword(String(b.currentPassword || ''), s.users[email]?.hash);
+      if (!v.ok) {
+        const a = recordPasswordFailure(s, key); await save(s);
+        return send(a.lockedUntil > now() ? 429 : 403, { error: 'Mật khẩu quản trị hiện tại chưa đúng' });
+      }
+      const changedAt = now();
+      s.users[targetEmail] = { ...(s.users[targetEmail] || {}), hash: hashPassword(newPassword), passwordChangedAt: changedAt, sessionsRevokedBefore: changedAt + 1 };
+      delete s.adminOtp[targetEmail];
+      delete s.loginAttempts[key]; auditAdmin(s, email, 'reset_password', maskEmail(targetEmail));
+      await save(s);
+      return send(200, { ok: true, passwordReset: true, targetEmail: maskEmail(targetEmail), admin: adminOverview(s) });
     }
     if (b.action === 'saveSession') {
       const oldLiveKey = streamCoordinationKey(st);
@@ -2867,5 +3397,7 @@ export const _test = {
   parseTikTokLiveKey, tiktokUsername, streamCoordinationKey, pageCoordKey, claimTikTokJob,
   registerCoordinationTranscript, coordOwnerId, coordOwnerLabel,
   setStore(store) { storeOverride = store; },
+  setMailSender(fn) { mailSenderOverride = fn; },
+  adminOverview, mailConfigured,
   setFetch(fn) { fetchOverride = fn; },
 };
