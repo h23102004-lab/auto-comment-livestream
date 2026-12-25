@@ -217,6 +217,82 @@ button.showpass:hover{color:#0b2e5f;background:#eef2f7}
  .editactions button{flex:1}
 }
 @media(prefers-reduced-motion:reduce){.livedot{animation:none}aside,#toast{transition:none}}
+
+/* ===== 2026 visual refresh: live-stream editorial ===== */
+:root{--ink:#071426;--navy:#0a2a52;--orange:#ff5a1f;--amber:#ffb020;--cyan:#38d6ff;--cream:#fff7ec;--paper:#f4f1ea}
+body{background:var(--paper)}
+button{border-radius:999px;transition:transform .18s,box-shadow .18s,background .18s}
+button:hover:not(:disabled){transform:translateY(-1px)}
+button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible{outline:3px solid #38d6ff88;outline-offset:2px}
+aside{background:linear-gradient(180deg,#071426,#0a2a52 58%,#123d73)}
+.navbtn.on{box-shadow:inset 4px 0 0 var(--orange)}
+.hero{border-radius:8px 34px 8px 34px;background:linear-gradient(115deg,#071426 55%,#0d3b73);padding:24px 28px}
+.hero h2{font-size:clamp(22px,3vw,34px);letter-spacing:-.03em}
+.card,.adminbox{border-radius:8px 24px 8px 24px;border-color:#ddd6c8;box-shadow:0 12px 34px #0714260d}
+.adminbox{position:relative;padding:22px;margin:18px 0;overflow:hidden}
+.adminbox:before{content:"";position:absolute;left:0;top:0;bottom:0;width:6px;background:linear-gradient(var(--orange),var(--amber),var(--cyan))}
+.adminbox h3{font-size:20px;letter-spacing:-.02em;margin-bottom:14px}
+.adminbox input,.adminbox select,.adminbox textarea{border-radius:6px 14px 6px 14px;background:#fffdf8}
+.tblwrap{border-radius:6px 18px 6px 18px;border-color:#ddd6c8}
+table.tbl th{background:#071426;color:#fff}
+#login{padding:0;background:var(--cream);align-items:stretch;justify-content:stretch;overflow:auto}
+.logincard{grid-template-columns:minmax(0,1.18fr) minmax(380px,.82fr);width:100%;min-height:100dvh;background:transparent;border-radius:0;box-shadow:none;overflow:visible}
+.loginbrand{padding:clamp(28px,5vw,72px);background:radial-gradient(560px 380px at 88% 12%,#ff5a1f55,transparent 62%),radial-gradient(620px 520px at 8% 96%,#38d6ff38,transparent 64%),linear-gradient(145deg,#050f1f,#0a2a52 58%,#10457f);clip-path:polygon(0 0,100% 0,94% 100%,0 100%)}
+.loginbrand:before{width:520px;height:520px;right:-210px;top:-230px;border:1px solid #ffffff2b;background:transparent;animation:drift 9s ease-in-out infinite alternate}
+.loginbrand:after{width:380px;height:380px;left:-150px;bottom:-190px;border:1px solid #38d6ff44;background:transparent;animation:drift 11s ease-in-out infinite alternate-reverse}
+@keyframes drift{to{transform:translate(-28px,22px) scale(1.06)}}
+.loginbrand .livebadge{margin-top:clamp(42px,8vh,92px)}
+.loginbrand h2{font-size:clamp(42px,6vw,82px);line-height:.98;letter-spacing:-.055em;max-width:720px;margin:20px 0}
+.loginbrand h2 span{color:var(--amber)}
+.loginbrand p{max-width:520px;font-size:16px;color:#dbeafe}
+.live-visual{position:relative;height:230px;max-width:680px;margin-top:34px}
+.wave{position:absolute;left:0;right:8%;top:104px;height:54px;display:flex;align-items:center;gap:5px;opacity:.9}
+.wave i{flex:1;height:calc(12px + var(--h));background:linear-gradient(#38d6ff,#2563eb);border-radius:99px;animation:wave 1.5s ease-in-out infinite alternate;animation-delay:calc(var(--i)*70ms)}
+@keyframes wave{to{transform:scaleY(.35);opacity:.55}}
+.comment{position:absolute;max-width:300px;padding:12px 16px;color:#10233f;background:#fff;border-radius:18px 18px 18px 4px;box-shadow:0 18px 42px #0006;font-size:14px;font-weight:650;animation:floaty 5s ease-in-out infinite}
+.comment small{display:block;color:#ff5a1f;font-size:11px;letter-spacing:.08em;margin-bottom:3px}
+.comment.c1{left:2%;top:0;transform:rotate(-2deg)}
+.comment.c2{right:4%;top:58px;border-radius:18px 18px 4px 18px;animation-delay:-1.6s}
+.comment.c3{left:18%;bottom:0;background:#ffb020;animation-delay:-3s}
+@keyframes floaty{50%{translate:0 -10px}}
+.loginform{padding:clamp(34px,5vw,72px) clamp(28px,4.5vw,64px);justify-content:center;background:linear-gradient(180deg,#fffaf1,#fff);margin-left:-4%}
+.loginform h2{font-size:clamp(34px,4vw,52px);letter-spacing:-.045em;color:var(--ink)}
+.formsub{font-size:15px}
+.loginform label{margin-top:20px;font-size:13px;letter-spacing:.02em}
+.field input{height:56px;border-radius:6px 16px 6px 16px;border-color:#d8d0bf;background:#fffdf8}
+.field input:focus{border-color:var(--orange);box-shadow:0 0 0 4px #ff5a1f24}
+#loginBtn{padding:16px;border-radius:6px 18px 6px 18px;background:linear-gradient(90deg,#ff5a1f,#ff7a00);font-size:16px}
+#passwordlessBtn,#otpBtn,#forgotRequestBtn,#forgotResetBtn{width:100%;margin-top:10px;padding:14px;border-radius:6px 16px 6px 16px}
+.loginform>button.ghost{align-self:flex-end;margin-top:12px;padding:8px 4px;border:0;background:transparent;color:#0a2a52;text-decoration:underline;text-underline-offset:4px}
+#forgotBox,#otpBox{margin-top:18px;padding:18px;background:#fff7ec;border-left:5px solid var(--amber);border-radius:4px 18px 4px 18px}
+.loginfoot{text-align:left}
+@media(max-width:860px){
+ #login{overflow:auto}
+ .logincard{grid-template-columns:1fr;min-height:100dvh}
+ .loginbrand{clip-path:none;padding:28px 24px 18px}
+ .loginbrand .livebadge{margin-top:28px}
+ .loginbrand h2{font-size:42px}
+ .loginbrand p{display:none}
+ .live-visual{height:150px;margin-top:18px}
+ .comment{font-size:12.5px;padding:9px 12px;max-width:230px}
+ .wave{top:68px}
+ .loginform{margin-left:0;padding:30px 24px 42px;justify-content:flex-start}
+}
+@media(prefers-reduced-motion:reduce){.loginbrand:before,.loginbrand:after,.wave i,.comment{animation:none}button{transition:none}}
+
+.authsteps{display:flex;gap:8px;margin:26px 0 4px}.authsteps i{height:5px;flex:1;border-radius:99px;background:#e7dfd0;transition:background .3s}.authsteps i.on{background:linear-gradient(90deg,#ff5a1f,#ffb020)}
+.authstep{animation:authIn .38s cubic-bezier(.2,.8,.2,1)}@keyframes authIn{from{opacity:0;transform:translateX(26px)}to{opacity:1;transform:none}}
+.authstep[hidden]{display:none!important}.authlinks{display:flex;justify-content:space-between;gap:14px;margin-top:16px;flex-wrap:wrap}
+.authlinks button{padding:6px 0;border:0;background:transparent;box-shadow:none;color:#0a2a52;text-decoration:underline;text-underline-offset:4px;font-size:14px}
+.backbtn{padding:6px 0;border:0;background:transparent;box-shadow:none;color:#0a2a52;font-size:14px}
+.otpgrid{display:grid;grid-template-columns:repeat(6,1fr);gap:9px;margin:22px 0 8px}
+.otpgrid input{height:64px;padding:0;text-align:center;font-size:26px;font-weight:800;border-radius:6px 14px 6px 14px}
+.otpmeta{display:flex;justify-content:space-between;gap:12px;align-items:center;margin-top:14px;color:#64748b;font-size:14px;flex-wrap:wrap}
+.otpmeta button{padding:6px 0;border:0;background:transparent;box-shadow:none;color:#ff5a1f;text-decoration:underline;text-underline-offset:4px}
+#forgotBox,#otpBox{background:transparent;border:0;padding:0}
+@media(max-width:860px){.loginbrand h2,.live-visual{display:none}.loginbrand{padding-bottom:24px}.otpgrid{gap:6px}.otpgrid input{height:54px;font-size:22px}}
+@media(prefers-reduced-motion:reduce){.authstep{animation:none}}
+.otpgrid input{min-width:0;width:100%}.authlinks #passwordlessBtn{width:auto;margin:0;padding:6px 0}
 </style></head><body>
 <button id="menuBtn" onclick="document.querySelector('aside').classList.toggle('open')">☰ Menu</button>
 <div class="layout">
@@ -239,16 +315,17 @@ button.showpass:hover{color:#0b2e5f;background:#eef2f7}
 <div class="logo"><span class="logomark"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M21 11.5a8.5 8.5 0 0 1-12.4 7.5L3 21l2-5.6A8.5 8.5 0 1 1 21 11.5Z"/><circle cx="8.2" cy="11.5" r="1.35"/><circle cx="12" cy="11.5" r="1.35"/><circle cx="15.8" cy="11.5" r="1.35"/></svg></span>Auto Comment Livestream</div>
 <span class="livebadge"><span class="livedot"></span>LIVE COMMENT</span>
 <h2>Comment livestream<br>tự động, <span>đúng nhịp host.</span></h2>
-<p>Hệ thống tự nghe host, sinh comment theo kho và theo nội dung đang nói, rồi gửi luân phiên theo giãn cách đã cài đặt.</p>
-<ul class="loginfeats">
-<li><span class="tick">✓</span><span><b>Hai luồng riêng</b> — Auto cmt fb và Auto cmt tiktok chạy song song, không trộn dữ liệu.</span></li>
-<li><span class="tick">✓</span><span><b>Workflow 5 bước</b> — setup, tự nghe host, sinh comment, hàng đợi, gửi và nhật ký.</span></li>
-<li><span class="tick">✓</span><span><b>Kho comment + tỉ lệ trộn</b> — kết hợp comment có sẵn với comment theo host.</span></li>
-</ul>
+<p>Nghe host. Bắt đúng ý. Comment vào đúng lúc.</p>
+<div class="live-visual" aria-hidden="true">
+<div class="wave"><i style="--i:0;--h:18px"></i><i style="--i:1;--h:42px"></i><i style="--i:2;--h:26px"></i><i style="--i:3;--h:52px"></i><i style="--i:4;--h:34px"></i><i style="--i:5;--h:58px"></i><i style="--i:6;--h:24px"></i><i style="--i:7;--h:46px"></i><i style="--i:8;--h:30px"></i><i style="--i:9;--h:54px"></i><i style="--i:10;--h:20px"></i><i style="--i:11;--h:40px"></i><i style="--i:12;--h:28px"></i><i style="--i:13;--h:50px"></i><i style="--i:14;--h:22px"></i><i style="--i:15;--h:44px"></i><i style="--i:16;--h:32px"></i><i style="--i:17;--h:56px"></i><i style="--i:18;--h:26px"></i><i style="--i:19;--h:38px"></i></div>
+<div class="comment c1"><small>HOST ĐANG NÓI</small>“Ưu đãi hôm nay còn bao lâu vậy shop?”</div>
+<div class="comment c2"><small>COMMENT MỚI</small>“deal này giữ tới mấy giờ cj.”</div>
+<div class="comment c3"><small>HÀNG CHỜ</small>FB → TikTok → Page tiếp theo</div>
+</div>
 </div>
 <div class="loginform">
 <h2>Đăng nhập</h2>
-<p class="formsub">Đăng nhập để tiếp tục vận hành hệ thống.</p>
+<p class="formsub">Nhập tài khoản để tiếp tục.</p><div class="authsteps" aria-hidden="true"><i id="stepDot1" class="on"></i><i id="stepDot2"></i></div><section id="loginStep1" class="authstep">
 <label for="email">Email</label>
 <div class="field"><input id="email" type="email" placeholder="Nhập email" autocomplete="username" autofocus></div>
 <label for="pass">Mật khẩu</label>
@@ -256,11 +333,8 @@ button.showpass:hover{color:#0b2e5f;background:#eef2f7}
 <button type="button" class="showpass" id="showPass" aria-label="Hiện mật khẩu" aria-pressed="false" aria-controls="pass">Hiện</button></div>
 <label for="setupCode">Mã kích hoạt (chỉ lần đầu đặt mật khẩu, nếu được cấp)</label>
 <div class="field"><input id="setupCode" type="password" placeholder="Để trống nếu đã có mật khẩu" autocomplete="one-time-code"></div>
-<button id="loginBtn" onclick="login()">Đăng nhập bằng mật khẩu + OTP</button>
-<button type="button" class="alt" id="passwordlessBtn" onclick="passwordlessLogin()">Đăng nhập chỉ bằng OTP email</button>
-<button type="button" class="ghost" onclick="toggleForgot(true)">Quên mật khẩu?</button>
-<div id="forgotBox" hidden>
-<p class="formsub">Nhập email tài khoản ở ô trên, nhận OTP rồi đặt mật khẩu mới.</p>
+<button id="loginBtn" onclick="login()">Tiếp tục →</button><div class="authlinks"><button type="button" id="passwordlessBtn" onclick="passwordlessLogin()">Đăng nhập bằng OTP email</button><button type="button" onclick="toggleForgot(true)">Quên mật khẩu?</button></div></section>
+<section id="forgotBox" class="authstep" hidden><button type="button" class="backbtn" onclick="toggleForgot(false)">← Quay lại đăng nhập</button><h3>Đặt lại mật khẩu</h3><p class="formsub">Nhập email ở bước trước, nhận OTP rồi đặt mật khẩu mới.</p>
 <button type="button" class="alt" id="forgotRequestBtn" onclick="requestForgotPassword()">Gửi OTP đặt lại mật khẩu</button>
 <label for="forgotOtp">Mã OTP đặt lại mật khẩu</label>
 <div class="field"><input id="forgotOtp" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="Nhập mã 6 số"></div>
@@ -268,13 +342,14 @@ button.showpass:hover{color:#0b2e5f;background:#eef2f7}
 <div class="field"><input id="forgotNewPass" type="password" autocomplete="new-password" placeholder="Nhập mật khẩu mới"></div>
 <label for="forgotConfirmPass">Nhập lại mật khẩu mới</label>
 <div class="field"><input id="forgotConfirmPass" type="password" autocomplete="new-password" placeholder="Nhập lại mật khẩu mới"></div>
-<button type="button" id="forgotResetBtn" onclick="resetForgotPassword()">Đặt lại mật khẩu</button>
-</div>
-<div id="otpBox" hidden>
-<label for="otp">Mã OTP gửi về email</label>
-<div class="field"><input id="otp" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="Nhập mã 6 số"></div>
-<button id="otpBtn" onclick="verifyOtp()">Xác thực OTP</button>
-</div>
+<button type="button" id="forgotResetBtn" onclick="resetForgotPassword()">Đặt lại mật khẩu</button></section>
+<section id="otpBox" class="authstep" hidden>
+<button type="button" class="backbtn" onclick="showAuthStep('login')">← Quay lại</button>
+<h3>Kiểm tra email</h3><p class="formsub">Nhập mã 6 số đã gửi tới <b id="otpEmail"></b>. Mã hết hạn sau 5 phút.</p>
+<input id="otp" type="hidden"><div class="otpgrid"><input class="otpdigit" data-target="otp" inputmode="numeric" autocomplete="one-time-code" maxlength="1" aria-label="Số OTP 1"><input class="otpdigit" data-target="otp" inputmode="numeric" autocomplete="off" maxlength="1" aria-label="Số OTP 2"><input class="otpdigit" data-target="otp" inputmode="numeric" autocomplete="off" maxlength="1" aria-label="Số OTP 3"><input class="otpdigit" data-target="otp" inputmode="numeric" autocomplete="off" maxlength="1" aria-label="Số OTP 4"><input class="otpdigit" data-target="otp" inputmode="numeric" autocomplete="off" maxlength="1" aria-label="Số OTP 5"><input class="otpdigit" data-target="otp" inputmode="numeric" autocomplete="off" maxlength="1" aria-label="Số OTP 6"></div>
+<button id="otpBtn" onclick="verifyOtp()">Xác thực và đăng nhập</button>
+<div class="otpmeta"><span>Chưa nhận được mã?</span><button type="button" id="resendOtpBtn" onclick="resendOtp()">Gửi lại mã</button></div>
+</section>
 <p id="lerr" role="alert"></p>
 <div class="loginfoot">Auto Comment Livestream</div>
 </div>
@@ -363,7 +438,7 @@ button.showpass:hover{color:#0b2e5f;background:#eef2f7}
 <script>
 let cur='fb',DATA=null,curStep=1,screen='overview';const $=id=>document.getElementById(id);
 const SCREENS=['overview','run','fb','tiktok','admin'];
-let otpChallenge=null,forgotChallenge=null,adminData=null,adminAccount='',adminStream='fb';
+let otpChallenge=null,forgotChallenge=null,otpMethod='password',adminData=null,adminAccount='',adminStream='fb';
 const STEP_LABELS=['','1 · Setup auto','2 · Tự nghe host (auto)','3 · Sinh comment kho/host','4 · Hàng đợi luân phiên','5 · Gửi + log'];
 const STEP_DESCS=['','Link live · Page/token · kho & tỉ lệ','Thu audio · STT · feed transcript','Persona · teencode · dấu chấm cuối','Giãn cách · giới hạn','Gửi / dừng khẩn cấp · nhật ký'];
 let selPages=new Set(),selBank=new Set(),consoleTab='queue',consoleFilter='all',cfgSaveFn=null,editSaveFn=null;
@@ -407,22 +482,27 @@ async function act(b){try{const j=await api(b);if(j.fb){DATA=j;render()}return j
  catch(e){infoModal('Có lỗi xảy ra',e.message);return null}}
 function togglePass(e){if(e){e.preventDefault();e.stopPropagation()}const i=$('pass'),b=$('showPass');if(!i||!b)return;const show=i.getAttribute('type')!=='text';i.setAttribute('type',show?'text':'password');b.textContent=show?'Ẩn':'Hiện';b.setAttribute('aria-label',show?'Ẩn mật khẩu':'Hiện mật khẩu');b.setAttribute('aria-pressed',String(show));try{i.focus({preventScroll:true});const n=i.value.length;i.setSelectionRange(n,n)}catch(_){}}
 $('showPass').addEventListener('click',togglePass);
+
+function showAuthStep(name){$('loginStep1').hidden=name!=='login';$('otpBox').hidden=name!=='otp';$('forgotBox').hidden=name!=='forgot';$('stepDot1').className=name==='login'?'on':'';$('stepDot2').className=name==='login'?'':'on';if(name==='otp')document.querySelector('.otpdigit')?.focus();if(name==='login')$('email').focus()}
+function syncOtp(){const v=[...document.querySelectorAll('.otpdigit')].map(x=>x.value).join('');$('otp').value=v;if(v.length===6)verifyOtp()}
+document.querySelectorAll('.otpdigit').forEach((el,i,all)=>{el.addEventListener('input',()=>{el.value=el.value.replace(/\D/g,'').slice(-1);if(el.value&&all[i+1])all[i+1].focus();syncOtp()});el.addEventListener('keydown',e=>{if(e.key==='Backspace'&&!el.value&&all[i-1])all[i-1].focus()});el.addEventListener('paste',e=>{e.preventDefault();const t=(e.clipboardData.getData('text')||'').replace(/\D/g,'').slice(0,6);all.forEach((x,j)=>x.value=t[j]||'');syncOtp()})});
+async function resendOtp(){if(otpMethod==='passwordless')return passwordlessLogin();return login()}
 async function login(){const btn=$('loginBtn'),err=$('lerr');err.textContent='';err.className='';btn.disabled=true;btn.textContent='Đang đăng nhập…';
  try{const j=await api({action:'login',email:$('email').value.trim(),password:$('pass').value,setupCode:$('setupCode')?$('setupCode').value.trim():''});
- if(j.otpRequired){otpChallenge={email:j.email,challengeId:j.challengeId};$('otpBox').hidden=false;$('otp').focus();err.textContent='Đã gửi mã OTP về email. Mã hết hạn sau 5 phút.';err.className='show';return}
+ if(j.otpRequired){otpMethod='password';otpChallenge={email:j.email,challengeId:j.challengeId};$('otpEmail').textContent=j.email;document.querySelectorAll('.otpdigit').forEach(x=>x.value='');$('otp').value='';showAuthStep('otp');return}
  await load()}
  catch(e){err.textContent=e.message;err.className='show'}
- finally{btn.disabled=false;btn.textContent='Đăng nhập bằng mật khẩu + OTP'}}
+ finally{btn.disabled=false;btn.textContent='Tiếp tục →'}}
 document.addEventListener('keydown',e=>{if(e.key==='Enter'&&!$('login').hidden&&(document.activeElement===$('email')||document.activeElement===$('pass')||document.activeElement===$('setupCode')))login()});
 async function logout(){try{await api({action:'logout'})}catch(_){}location.reload()}
 async function verifyOtp(){const err=$('lerr');try{await api({action:'adminOtpVerify',email:otpChallenge?.email||$('email').value.trim(),challengeId:otpChallenge?.challengeId,otp:$('otp').value.trim()});$('otp').value='';await load()}catch(e){err.textContent=e.message;err.className='show'}}
-function toggleForgot(show){const box=$('forgotBox');if(box)box.hidden=!show;if(show)$('email').focus()}
+function toggleForgot(show){showAuthStep(show?'forgot':'login')}
 async function passwordlessLogin(){const btn=$('passwordlessBtn'),err=$('lerr');err.textContent='';err.className='';btn.disabled=true;btn.textContent='Đang gửi OTP…';
  try{const email=$('email').value.trim();const j=await api({action:'emailOtpLoginRequest',email});
- otpChallenge={email,challengeId:j.challengeId};$('otpBox').hidden=false;$('otp').focus();
+ otpMethod='passwordless';otpChallenge={email,challengeId:j.challengeId};$('otpEmail').textContent=email;document.querySelectorAll('.otpdigit').forEach(x=>x.value='');$('otp').value='';showAuthStep('otp');
  err.textContent=j.mailSetupRequired?'Dịch vụ gửi email OTP chưa được cấu hình. Cần cấu hình gửi mail trước khi đăng nhập admin.':j.message;err.className='show'}
  catch(e){err.textContent=e.message;err.className='show'}
- finally{btn.disabled=false;btn.textContent='Đăng nhập chỉ bằng OTP email'}}
+ finally{btn.disabled=false;btn.textContent='Đăng nhập bằng OTP email'}}
 async function requestForgotPassword(){const btn=$('forgotRequestBtn'),err=$('lerr');err.textContent='';err.className='';btn.disabled=true;btn.textContent='Đang gửi OTP…';
  try{const email=$('email').value.trim();const j=await api({action:'forgotPasswordRequest',email});
  forgotChallenge={email,challengeId:j.challengeId};$('forgotOtp').focus();
