@@ -2180,7 +2180,40 @@ function claimTikTokJob(st, opts = {}) {
 
 /* Verify token FB: đổi System User/user token sang Page token qua /me/accounts,
    kiểm tra quyền pages_manage_engagement khi Graph trả danh sách quyền. */
+function fbGraphIdFrom(value) {
+  const raw = String(value || '').trim();
+  if (/^\d+$/.test(raw)) return raw;
+  const queryId = raw.match(/[?&](?:id|page_id)=([0-9]{5,})/i)?.[1];
+  if (queryId) return queryId;
+  const pathId = raw.match(/facebook\.com\/(?:pages\/[^/?#]+\/|profile\.php\?id=)?([0-9]{5,})(?:[/?#]|$)/i)?.[1];
+  return pathId || '';
+}
+function fbUsernameFrom(value) {
+  const raw = String(value || '').trim();
+  const match = raw.match(/facebook\.com\/([A-Za-z0-9.]+)(?:[/?#]|$)/i);
+  const username = match?.[1] || '';
+  return /^(pages|profile\.php|share|watch|groups|events|people)$/i.test(username) ? '' : username;
+}
+function fbPageHint(hint) {
+  if (hint && typeof hint === 'object') {
+    return {
+      graphId: fbGraphIdFrom(hint.graphId) || fbGraphIdFrom(hint.url) || fbGraphIdFrom(hint.name),
+      username: fbUsernameFrom(hint.url),
+      name: String(hint.name || '').trim(),
+    };
+  }
+  const raw = String(hint || '').trim();
+  return { graphId: fbGraphIdFrom(raw), username: fbUsernameFrom(raw), name: raw };
+}
 async function verifyFbToken(plainToken, hint = '') {
+  const pageHint = fbPageHint(hint);
+  if (!pageHint.graphId && pageHint.username) {
+    try {
+      const nodeR = await graphFetch('https://graph.facebook.com/v21.0/' + encodeURIComponent(pageHint.username) + '?fields=id,name&access_token=' + encodeURIComponent(plainToken));
+      const node = await nodeR.json();
+      if (nodeR.ok && node?.id) pageHint.graphId = String(node.id);
+    } catch { /* không resolve được username thì match tên trong /me/accounts */ }
+  }
   const meR = await graphFetch('https://graph.facebook.com/v21.0/me?fields=id,name&access_token=' + encodeURIComponent(plainToken));
   const me = await meR.json();
   if (!meR.ok || me.error) return { error: 'Token không đạt: ' + (me.error?.message || meR.status) };
@@ -2197,12 +2230,17 @@ async function verifyFbToken(plainToken, hint = '') {
       if (Array.isArray(acc?.data)) pages.push(...acc.data.filter(x => x.access_token));
       const next = acc?.paging?.next;
       accUrl = next && /^https:\/\/graph\.facebook\.com\//.test(next) ? next : '';
-      // Đã thấy Page cần tìm thì dừng phân trang sớm
-      if (hint && pages.some(x => String(x.id) === String(hint) || x.name === hint)) break;
+      // Đã thấy Page cần tìm thì dừng phân trang sớm; Graph ID luôn ưu tiên trước tên.
+      if (pageHint.graphId && pages.some(x => String(x.id) === pageHint.graphId)) break;
+      if (!pageHint.graphId && pageHint.name && pages.some(x => String(x.name || '').trim().toLowerCase() === pageHint.name.toLowerCase())) break;
     }
     if (pages.length) {
-      const pick = pages.find(x => String(x.id) === String(hint) || x.name === hint) || (pages.length === 1 ? pages[0] : null);
-      if (!pick) return { error: 'Token quản lý nhiều Page — nhập đúng tên/Graph ID Page cần dùng' };
+      const pick = (pageHint.graphId && pages.find(x => String(x.id) === pageHint.graphId))
+        || (!pageHint.graphId && pageHint.name && pages.find(x => String(x.name || '').trim().toLowerCase() === pageHint.name.toLowerCase()))
+        || (!pageHint.graphId && !pageHint.name && pages.length === 1 ? pages[0] : null);
+      if (!pick) return { error: pageHint.graphId
+        ? `Token không có quyền truy cập Page Graph ID ${pageHint.graphId}. Kiểm tra Page đã được cấp cho người dùng hệ thống/app tạo token và có quyền quản lý nội dung/bình luận, rồi tạo lại token.`
+        : 'Token quản lý nhiều Page — nhập Graph ID Page cần dùng vào ô Link Page/Graph ID.' };
       if (Array.isArray(pick.tasks) && pick.tasks.length && !pick.tasks.some(t => /MODERATE|CREATE_CONTENT|MANAGE/.test(t)))
         return { error: 'Page token thiếu quyền đăng/bình luận (tasks: ' + pick.tasks.join(',') + ')' };
       return { id: pick.id, name: pick.name, token: pick.access_token };
@@ -2216,6 +2254,8 @@ async function verifyFbToken(plainToken, hint = '') {
     if (!granted.includes('pages_manage_engagement'))
       return { error: 'Token thiếu quyền pages_manage_engagement' };
   } catch (e) { return { error: 'Không kiểm tra được quyền token: ' + String(e.message || e) }; }
+  if (pageHint.graphId && String(me.id) !== pageHint.graphId)
+    return { error: `Token không thuộc Page Graph ID ${pageHint.graphId}. Kiểm tra lại Page đã cấp cho người dùng hệ thống/app tạo token.` };
   return { id: me.id, name: me.name, token: plainToken };
 }
 
@@ -3083,7 +3123,7 @@ async function runHandler(req, res, parsedBody) {
             if (b.token) {
               let plainToken = String(b.token);
               if (targetStream.platform === 'facebook') {
-                const v = await verifyFbToken(plainToken, page.graphId || page.name || '');
+                const v = await verifyFbToken(plainToken, { graphId: page.graphId, url: page.url, name: page.name });
                 if (v.error) return send(400, { error: v.error });
                 page.graphId = v.id; page.name = v.name; plainToken = v.token;
                 page.verificationStatus = 'verified'; page.verifiedAt = now(); page.tokenError = '';
@@ -3200,7 +3240,7 @@ async function runHandler(req, res, parsedBody) {
         };
         try {
           if (st.platform === 'facebook' && plainToken) {
-            const v = await verifyFbToken(plainToken, entry?.graphId || entry?.name || '');
+            const v = await verifyFbToken(plainToken, { graphId: entry?.graphId, url: entry?.url, name: entry?.name });
             if (v.error) { results.push({ name: page.name, ok: false, error: v.error }); continue; }
             page.graphId = v.id; page.name = v.name; page.verifiedAt = now();
             page.token = encryptToken(v.token); page.tokenLast4 = v.token.slice(-4);
@@ -3245,9 +3285,10 @@ async function runHandler(req, res, parsedBody) {
       st.bankUpdatedAt = now(); extra = { changed };
     } else if (b.action === 'addPage') {
       if (st.pages.length >= MAX_PAGES) return send(400, { error: 'Đã đạt trần ' + MAX_PAGES + ' Page' });
-      const plainToken = b.token || '';
+      const plainToken = String(b.token || '').trim();
       const page = {
-        id: id(), name: b.name || '', url: b.url || '', graphId: b.graphId || '',
+        id: id(), name: String(b.name || '').trim(), url: String(b.url || '').trim(),
+        graphId: fbGraphIdFrom(b.graphId) || fbGraphIdFrom(b.url),
         token: plainToken ? encryptToken(plainToken) : '', enabled: true, persona: b.persona || '',
         personaKnowledge: b.personaKnowledge || 'low', personaSpelling: b.personaSpelling || 'natural',
         personaProfile: b.personaProfile || '', personaNotes: b.personaNotes || '', note: b.note || '',
@@ -3256,7 +3297,7 @@ async function runHandler(req, res, parsedBody) {
         username: st.platform === 'tiktok' ? tiktokUsername(b) : '',
       };
       if (st.platform === 'facebook' && plainToken) {
-        const v = await verifyFbToken(plainToken, b.graphId || b.name || '');
+        const v = await verifyFbToken(plainToken, { graphId: b.graphId, url: b.url, name: b.name });
         if (v.error) return send(400, { error: v.error });
         page.graphId = v.id; page.name = v.name; page.verifiedAt = now();
         page.token = encryptToken(v.token); page.tokenLast4 = v.token.slice(-4); page.verificationStatus = 'verified';
@@ -3329,7 +3370,9 @@ async function runHandler(req, res, parsedBody) {
           if (c) releaseCoordinationLease(c, oldTargetKey);
         }
         Object.assign(p, {
-          name: b.name ?? p.name, url: b.url ?? p.url, note: b.note ?? p.note,
+          name: b.name ?? p.name, url: b.url ?? p.url,
+          graphId: st.platform === 'facebook' ? (fbGraphIdFrom(b.graphId) || fbGraphIdFrom(b.url) || p.graphId) : p.graphId,
+          note: b.note ?? p.note,
           personaKnowledge: b.personaKnowledge ?? p.personaKnowledge,
           personaSpelling: b.personaSpelling ?? p.personaSpelling,
           personaProfile: b.personaProfile ?? p.personaProfile,
@@ -3339,7 +3382,7 @@ async function runHandler(req, res, parsedBody) {
         });
         if (b.token !== undefined && b.token) {
           if (st.platform === 'facebook') {
-            const v = await verifyFbToken(b.token, p.graphId || p.name);
+            const v = await verifyFbToken(b.token, { graphId: p.graphId, url: p.url, name: p.name });
             if (v.error) return send(400, { error: v.error });
             const dupU = dupGraphId(st, v.id, p.id);
             if (dupU) return send(400, { error: 'Token thuộc Page đã có trong tool: ' + dupU.name });

@@ -873,6 +873,34 @@ test('scale80: verifyFbToken phân trang /me/accounts quá 100 Page', async () =
   T.setFetch(null);
   assert.equal(v.id, '999'); assert.equal(v.token, 'tok999'); assert.ok(calls >= 3);
 });
+test('verifyFbToken: Graph ID ở ô url được ưu tiên trước tên Page', async () => {
+  T.setFetch(async url => {
+    const u = String(url);
+    if (u.includes('/me?')) return { ok: true, json: async () => ({ id: 'su1', name: 'SU' }) };
+    return { ok: true, json: async () => ({ data: [
+      { id: '111111', name: 'Thu Hà', access_token: 'tok111', tasks: ['MODERATE'] },
+      { id: '1597863020067377', name: 'Thu Hà', access_token: 'tokThuHa', tasks: ['MODERATE'] },
+    ] }) };
+  });
+  const v = await T.verifyFbToken('sutoken', { name: ' Thu Hà ', url: ' 1597863020067377 ' });
+  assert.equal(v.id, '1597863020067377');
+  assert.equal(v.token, 'tokThuHa');
+  const missing = await T.verifyFbToken('sutoken', { name: 'Thu Hà', url: '222222' });
+  assert.match(missing.error, /không có quyền truy cập Page Graph ID 222222/);
+  T.setFetch(async url => {
+    const u = String(url);
+    if (u.includes('/thu.ha.42776?')) return { ok: true, json: async () => ({ id: '1597863020067377', name: 'Thu Hà' }) };
+    if (u.includes('/me?')) return { ok: true, json: async () => ({ id: 'su1', name: 'SU' }) };
+    return { ok: true, json: async () => ({ data: [
+      { id: '111111', name: 'Thu Hà', access_token: 'tok111', tasks: ['MODERATE'] },
+      { id: '1597863020067377', name: 'Thu Hà', access_token: 'tokThuHa', tasks: ['MODERATE'] },
+    ] }) };
+  });
+  const byLink = await T.verifyFbToken('sutoken', { name: 'Thu Hà', url: 'https://www.facebook.com/thu.ha.42776?locale=vi_VN' });
+  T.setFetch(null);
+  assert.equal(byLink.id, '1597863020067377');
+  assert.equal(byLink.token, 'tokThuHa');
+});
 test('tiktok-live: poll kèm liveUrl từng job + ack needs_review terminal', async () => {
   const st = T.streamDef('tiktok');
   st.runState = 'running'; st.mode = 'eaa_live';

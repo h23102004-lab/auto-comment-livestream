@@ -782,14 +782,14 @@ return stepCard(1,'Bước 1 · Setup '+(isFb?'link live + Page/token':'auto Tik
 <input id="liveTitle" value="${esc(st.liveTitle)}" placeholder="Tên live"><input id="liveObjectId" value="${esc(st.liveObjectId)}" placeholder="${isFb?'Graph object ID (tự tách nếu trống)':'Room ID TikTok (tự tách từ link nếu trống)'}"></div><br>
 <button onclick="saveSession()">Lưu phiên live</button></div></details>
 <details class="subsec" id="s1-pages" open><summary><span class="n">1.2</span> ${isFb?'Page token EAA không VIA':'Tài khoản TikTok'} + persona người xem <span class="chev">›</span></summary><div class="subin">
-<div class="row"><input id="pname" placeholder="Tên ${isFb?'Page':'tài khoản TikTok (@username hoặc tên profile worker)'}"><input id="purl" placeholder="Link ${isFb?'Page':'profile TikTok (https://www.tiktok.com/@username)'}"></div><br>
+<div class="row"><input id="pname" placeholder="Tên ${isFb?'Page':'tài khoản TikTok (@username hoặc tên profile worker)'}"><input id="purl" placeholder="${isFb?'Graph ID hoặc Link Page':'Link profile TikTok (https://www.tiktok.com/@username)'}"></div><br>
 ${isFb?'<div class="row"><input id="ptoken" type="password" autocomplete="off" placeholder="Token EAA — dán thẳng vào đây, không qua chat"></div><br>':''}
 <div class="row"><select id="pKnow"><option value="low">Persona: hiểu biết thấp</option><option value="medium">Persona: hiểu biết trung</option></select>
 <select id="pSpell"><option value="natural">Gõ sai/thiếu dấu tự nhiên</option><option value="correct">Gõ đúng dấu</option></select>
 <input id="pProfile" placeholder="Nghề / độ tuổi persona"><input id="pNotes" placeholder="Thói quen riêng"></div><br>
 <button onclick="addPage()">Thêm ${isFb?'+ kiểm tra token':''}</button>
 ${isFb?`<details class="subsec" id="s1-bulkpages"><summary><span class="n">1.2b</span> Nạp hàng loạt Page (quy mô ~80 Page)<span class="chev">›</span></summary><div class="subin">
-<label>Mỗi dòng: Graph ID Page | token EAA &nbsp;(token dán thẳng vào đây, không qua chat; trùng Page tự bỏ qua, lỗi từng dòng báo riêng)</label>
+<label>Mỗi dòng: Graph ID hoặc Link Page | token EAA &nbsp;(token dán thẳng vào đây, không qua chat; trùng Page tự bỏ qua, lỗi từng dòng báo riêng)</label>
 <textarea id="bulkPages" rows="6" style="width:100%" placeholder="123456789 | EAA..."></textarea>
 <button onclick="addPagesBulk()">Nạp hàng loạt + kiểm tra token</button>
 <p class="muted" id="bulkPagesOut"></p></div></details>`:''}
@@ -873,10 +873,11 @@ async function clearLogsAsk(){if(await confirmModal('Xoá log','Xoá toàn bộ 
 async function deleteRuleAsk(id){if(await confirmModal('Xoá quy tắc teencode','Xoá quy tắc này?','Xoá'))
  act({action:'deleteRule',stream:cur,id})}
 function saveSession(){act({action:'saveSession',stream:cur,liveUrl:$('liveUrl').value,liveTitle:$('liveTitle').value,liveObjectId:$('liveObjectId').value})}
-function addPage(){const payload={action:'addPage',stream:cur,name:$('pname').value,url:$('purl').value,token:$('ptoken')?$('ptoken').value:'',personaKnowledge:$('pKnow').value,personaSpelling:$('pSpell').value,personaProfile:$('pProfile').value,personaNotes:$('pNotes').value};
+function fbGraphIdInput(v){const raw=String(v||'').trim();return /^\d{5,}$/.test(raw)?raw:(raw.match(/[?&](?:id|page_id)=(\d{5,})/i)||[])[1]||''}
+function addPage(){const pageUrl=$('purl').value.trim();const payload={action:'addPage',stream:cur,name:$('pname').value.trim(),url:pageUrl,graphId:fbGraphIdInput(pageUrl),token:$('ptoken')?$('ptoken').value:'',personaKnowledge:$('pKnow').value,personaSpelling:$('pSpell').value,personaProfile:$('pProfile').value,personaNotes:$('pNotes').value};
  clearDirty(['pname','purl','ptoken','pProfile','pNotes']);act(payload)}
 async function addPagesBulk(){const lines=$('bulkPages').value.split('\n').map(x=>x.trim()).filter(Boolean);
- const pages=lines.map(l=>{const i=l.indexOf('|');return i<0?{token:l}:{graphId:l.slice(0,i).trim(),token:l.slice(i+1).trim()}});
+ const pages=lines.map(l=>{const i=l.indexOf('|');if(i<0)return{token:l};const ref=l.slice(0,i).trim();return{graphId:fbGraphIdInput(ref),url:ref,token:l.slice(i+1).trim()}});
  if(!pages.length)return toast('Chưa có dòng Page nào');
  try{const j=await api({action:'addPages',stream:cur,pages});DATA=j;
   const bad=(j.bulkResults||[]).filter(r=>!r.ok);
@@ -938,7 +939,7 @@ function editPage(id){const p=DATA[cur].pages.find(x=>x.id===id);if(!p)return;co
  sub:isFb?'Token hiện tại: '+(p.hasToken?'••••'+p.tokenLast4:'chưa gắn')+'. Để trống ô token nếu giữ nguyên; nhập token mới để thay.':'Cập nhật thông tin và persona của tài khoản.',
  focusId:'ef_pname',
  fields:`<label for="ef_pname">Tên ${isFb?'Page':'tài khoản'}</label><input type="text" id="ef_pname" value="${esc(p.name)}">
- <label for="ef_purl">Link ${isFb?'Page':'profile'}</label><input type="text" id="ef_purl" value="${esc(p.url||'')}" placeholder="https://…">
+ <label for="ef_purl">${isFb?'Graph ID hoặc Link Page':'Link profile'}</label><input type="text" id="ef_purl" value="${esc(p.url||p.graphId||'')}" placeholder="${isFb?'1597863020067377 hoặc https://…':'https://…'}">
  ${isFb?'<label for="ef_ptoken">Thay token EAA (ô mật khẩu, để trống = giữ token cũ)</label><input type="password" id="ef_ptoken" autocomplete="off" placeholder="Dán token mới vào đây">':''}
  <label for="ef_pnote">Ghi chú</label><input type="text" id="ef_pnote" value="${esc(p.note||'')}">
  <label>Persona</label><div class="row"><select id="ef_pKnow"><option value="low" ${p.personaKnowledge!=='medium'?'selected':''}>Hiểu biết thấp</option><option value="medium" ${p.personaKnowledge==='medium'?'selected':''}>Hiểu biết trung</option></select>
@@ -948,7 +949,7 @@ function editPage(id){const p=DATA[cur].pages.find(x=>x.id===id);if(!p)return;co
  <label class="editcheck"><input type="checkbox" id="ef_pEnabled" ${p.enabled?'checked':''}> Mở (tham gia luân phiên gửi)</label>`,
  onSave:async()=>{const name=$('ef_pname').value.trim();if(!name)throw Error('Vui lòng nhập tên.');
   const token=isFb?$('ef_ptoken').value.trim():'';
-  const base={stream:cur,name,url:$('ef_purl').value.trim(),note:$('ef_pnote').value.trim(),
+  const pageUrl=$('ef_purl').value.trim();const base={stream:cur,name,url:pageUrl,graphId:fbGraphIdInput(pageUrl),note:$('ef_pnote').value.trim(),
    personaKnowledge:$('ef_pKnow').value,personaSpelling:$('ef_pSpell').value,
    personaProfile:$('ef_pProfile').value.trim(),personaNotes:$('ef_pNotes').value.trim(),enabled:$('ef_pEnabled').checked};
   const payload={action:'updatePage',id,...base};if(token)payload.token=token;
@@ -1102,13 +1103,13 @@ function openCfg(kind){const st=DATA[cur],isFb=cur==='fb';let title='',sub='',bo
  else if(kind==='addPage'){title=isFb?'Thêm Page':'Thêm tài khoản TikTok';sub=isFb?'Token dán thẳng vào ô mật khẩu này, lưu xong chỉ hiện dạng che.':'Mỗi tài khoản dùng 1 profile trình duyệt đã đăng nhập sẵn ở worker; nhập @username hoặc link profile để điều phối hai tài khoản tool không dùng trùng đích.';
   body=`<div class="cfggrid"><div class="cfgbox full">
    <label>Tên ${isFb?'Page':'tài khoản'}</label><input id="cfgPName" style="width:100%" placeholder="Tên hiển thị">
-   <label>Link ${isFb?'Page':'profile'}</label><input id="cfgPUrl" style="width:100%" placeholder="https://…">
+   <label>${isFb?'Graph ID hoặc Link Page':'Link profile'}</label><input id="cfgPUrl" style="width:100%" placeholder="${isFb?'https://… hoặc 1597863020067377':'https://…'}">
    ${isFb?'<label>Token EAA (ô mật khẩu, không hiện lại)</label><input id="cfgPToken" type="password" autocomplete="off" style="width:100%" placeholder="Dán token vào đây">':''}
    <label>Persona</label><div class="row"><select id="cfgPKnow"><option value="low">Hiểu biết thấp</option><option value="medium">Hiểu biết trung</option></select>
    <select id="cfgPSpell"><option value="natural">Sai/thiếu dấu tự nhiên</option><option value="correct">Đúng dấu</option></select>
    <input id="cfgPProfile" placeholder="Nghề / độ tuổi"><input id="cfgPNotes" placeholder="Thói quen riêng"></div>
   </div></div>`;
-  saveLabel='Thêm + kiểm tra';save=async()=>{DATA=await api({action:'addPage',stream:cur,name:$('cfgPName').value,url:$('cfgPUrl').value,token:$('cfgPToken')?$('cfgPToken').value:'',personaKnowledge:$('cfgPKnow').value,personaSpelling:$('cfgPSpell').value,personaProfile:$('cfgPProfile').value,personaNotes:$('cfgPNotes').value});render()};}
+  saveLabel='Thêm + kiểm tra';save=async()=>{const pageUrl=$('cfgPUrl').value.trim();DATA=await api({action:'addPage',stream:cur,name:$('cfgPName').value.trim(),url:pageUrl,graphId:fbGraphIdInput(pageUrl),token:$('cfgPToken')?$('cfgPToken').value:'',personaKnowledge:$('cfgPKnow').value,personaSpelling:$('cfgPSpell').value,personaProfile:$('cfgPProfile').value,personaNotes:$('cfgPNotes').value});render()};}
  else{title='Tiện ích';sub='Thao tác nhanh hàng đợi, log và làm mới dữ liệu.';
   body=`<div class="cfggrid">
   <div class="cfgbox"><h4>Hàng đợi</h4><div class="row" style="flex-direction:column">
