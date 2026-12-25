@@ -1660,3 +1660,23 @@ test('admin passwordless OTP + quên mật khẩu; user thường không OTP; kh
   r = await call({ action: 'adminOverview' }, { cookie: userOtpCookie });
   assert.equal(r.code, 403);
 });
+
+test('ADMIN_EMAIL không bị role user cũ trong DB hạ quyền; lỗi mail audit an toàn', async () => {
+  assert.equal(T.accountRole({ users: { 'admin@test.vn': { role: 'user' } } }, 'admin@test.vn'), 'admin');
+  const store = freshStore({ users: { 'admin@test.vn': { role: 'user', hash: T.hashPassword('matkhau1') } }, data: {} });
+  T.setMailSender(async () => {
+    const e = Error('provider=resend; status=403; key re_secretvalue otp 123456');
+    e.safeDetail = e.message;
+    throw e;
+  });
+  try {
+    const r = await call({ action: 'adminPasswordlessRequest', email: 'admin@test.vn' });
+    assert.equal(r.code, 200);
+    const failed = store.state.adminAudit.find(x => x.action === 'email_otp_login_send_failed');
+    assert.ok(failed, 'phải ghi audit lỗi gửi mail');
+    assert.match(failed.detail, /status=403/);
+    assert.doesNotMatch(failed.detail, /re_secretvalue|123456/);
+  } finally {
+    T.setMailSender(async (_email, otp) => { lastOtp = otp; });
+  }
+});
