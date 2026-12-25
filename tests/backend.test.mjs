@@ -1779,3 +1779,26 @@ test('saveSession link mới thay mã/tên cũ và ghi thời gian lưu', async 
   assert.equal(r.json.autoStarted, true); assert.ok(r.json.liveSavedAt > 0);
   assert.equal(store.state.data['admin@test.vn'].fb.liveObjectId, '1350941010496540');
 });
+test('savedAt: mọi mục lưu đều ghi thời gian + persona mặc định lưu thật', async () => {
+  const fb = mkStream({ bankRatio: 0, pages: [mkPage({ graphId: '111222333', verificationStatus: 'verified' })] });
+  const store = freshStore({ users: {}, data: { 'admin@test.vn': { fb, tiktok: T.streamDef('tiktok') } } });
+  const cookie = await login();
+  const actions = [
+    { action: 'saveBankSettings', stream: 'fb', text: 'gia nay con giam k cj.', bankRatio: 25, mode: 'dry_run', spacingMin: 45, spacingMax: 61, hourlyLimit: 30 },
+    { action: 'saveAutoSettings', stream: 'fb', autoChunkSec: 20, autoSttEngine: 'phowhisper', autoCommentsPerChunk: 2, commentsPerTranscript: 2, lowercaseStart: true, autoApprove: true, defaultPersonaKnowledge: 'medium', defaultPersonaSpelling: 'correct' },
+    { action: 'saveAiSettings', stream: 'fb', geminiModel: 'gemini-3.5-flash-lite' },
+    { action: 'saveRule', stream: 'fb', fromText: 'giá', toText: 'gia' },
+    { action: 'togglePage', stream: 'fb', id: fb.pages[0].id },
+  ];
+  for (const a of actions) {
+    const r = await call(a, { cookie });
+    assert.equal(r.code, 200, a.action + ' ' + JSON.stringify(r.json));
+  }
+  const st = store.state.data['admin@test.vn'].fb;
+  for (const k of ['bank', 'settings', 'worker', 'ai', 'rules', 'pages'])
+    assert.ok(st.savedAt[k] > 0, 'savedAt.' + k);
+  assert.equal(st.defaultPersonaKnowledge, 'medium');
+  assert.equal(st.defaultPersonaSpelling, 'correct');
+  assert.ok(st.pages[0].updatedAt > 0);
+  assert.ok(st.rules.at(-1).updatedAt > 0);
+});

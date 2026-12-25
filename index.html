@@ -116,6 +116,20 @@ table.tbl td.empty{text-align:center;color:#64748b;padding:20px}
 .step>.connect{margin-top:14px}
 .step>.row{margin-bottom:16px}
 .connect{background:#e8eef7;color:#10233f;font-size:13.5px;border-radius:10px;padding:11px 13px;line-height:1.6}
+.dashsession{border:2px solid #0b2e5f;background:#eff6ff;border-radius:14px;padding:14px 16px;margin:12px 0;line-height:1.65}
+.dashsession .cap{font-size:12px;font-weight:900;letter-spacing:.06em;color:#ff6a00;text-transform:uppercase}
+.dashsession .title{font-size:20px;font-weight:900;color:#0b2e5f}
+.dashsession a{color:#1d4ed8;word-break:break-all}
+.dashsession .other{margin-top:8px;padding-top:8px;border-top:1px solid #bfdbfe;color:#334155;font-size:13.5px}
+.savestate{font-size:13.5px;border-radius:10px;padding:10px 13px;line-height:1.6;margin:10px 0;border:1px solid #bbf7d0;background:#f0fdf4;color:#14532d}
+.savestate.dirty{border-color:#f59e0b;background:#fffbeb;color:#92400e;font-weight:700}
+.savestate.none{border-color:#c7d3e6;background:#e8eef7;color:#334155}
+.savestate .when{font-weight:800}
+[data-save-form].has-unsaved{outline:2px solid #f59e0b;outline-offset:2px}
+[data-save-form] .field-dirty{outline:2px solid #f59e0b!important;outline-offset:1px}
+button.unsaved-btn{box-shadow:0 0 0 3px #f59e0b66}
+.rowstatus{display:block;margin-top:6px;font-size:12px;color:#15803d}
+.rowstatus.dirty{color:#b45309;font-weight:800}
 details.subsec{background:#fff;border:1px solid #c7d3e6;border-radius:14px;padding:0;margin:14px 16px;overflow:hidden}
 details.subsec>summary{list-style:none;cursor:pointer;padding:11px 14px;font-weight:800;color:#0b2e5f;font-size:14px;display:flex;align-items:center;gap:9px;background:#e8eef7;border-bottom:1px solid #c7d3e6}
 details.subsec>summary::-webkit-details-marker{display:none}
@@ -374,6 +388,7 @@ table.tbl th{background:#071426;color:#fff}
 <p>Dashboard live và console vận hành tại một màn: trạng thái worker, transcript mới nhất, comment sắp gửi kèm đếm ngược, chạy / tạm dừng / dừng khẩn cấp và hàng đợi.</p></div>
 <div class="card" id="liveDash">
 <div class="tblcap" style="margin-top:0">Dashboard live · <span id="dashStream"></span> <span class="pill" id="dashState"></span></div>
+<div class="dashsession" id="dashSession"></div>
 <div class="dashgrid">
 <div class="dashbox"><div class="cap">Worker nghe host</div><span id="dashWorker"></span><br><span class="muted" id="dashMode"></span></div>
 <div class="dashbox"><div class="cap">Transcript mới nhất</div><span id="dashTr"></span></div>
@@ -414,7 +429,7 @@ table.tbl th{background:#071426;color:#fff}
 <div class="editbody" id="editFields"></div>
 <p id="editErr" role="alert"></p>
 <div class="editactions"><button type="button" class="cancel" id="editCancel">Huỷ</button>
-<button type="button" id="editSaveBtn">Lưu thay đổi</button></div>
+<button type="button" id="editSaveBtn" data-save-button>Lưu thay đổi</button></div>
 </div></div>
 
 <div id="msgModal" class="editmodal" hidden role="dialog" aria-modal="true" aria-labelledby="msgTitle">
@@ -432,7 +447,7 @@ table.tbl th{background:#071426;color:#fff}
 <button type="button" class="editclose" id="cfgClose" aria-label="Đóng">✕</button></div>
 <div class="cfgbody" id="cfgBody"></div>
 <div class="cfgfoot"><button type="button" class="cancel" id="cfgCancel">Đóng</button>
-<button type="button" id="cfgSave">Lưu</button></div>
+<button type="button" id="cfgSave" data-save-button>Lưu</button></div>
 </div></div>
 <div id="toast" role="status"></div>
 <script>
@@ -478,8 +493,34 @@ $('msgClose').addEventListener('click',()=>closeMsg(false));
 $('msgModal').addEventListener('click',e=>{if(e.target===$('msgModal'))closeMsg(false)});
 let toastTimer=null;
 function toast(msg){const t=$('toast');t.textContent=msg;t.classList.add('show');clearTimeout(toastTimer);toastTimer=setTimeout(()=>t.classList.remove('show'),3400)}
-async function act(b){try{const j=await api(b);if(j.fb){DATA=j;render()}return j}
+async function act(b,msg){try{const j=await api(b);if(j.fb){DATA=j;render()}if(msg)toast(msg+' lúc '+new Date().toLocaleTimeString('vi-VN'));return j}
  catch(e){infoModal('Có lỗi xảy ra',e.message);return null}}
+function fmtSavedAt(at){return at?new Date(at).toLocaleString('vi-VN'):''}
+function savedAtOf(st,key){return (st&&st.savedAt&&st.savedAt[key])||(key==='live'?st?.liveSavedAt:0)||(key==='bank'?st?.bankUpdatedAt:0)||0}
+function savedLine(label,at,detail){const when=at?' lúc <span class="when">'+fmtSavedAt(at)+'</span>':' (chưa ghi nhận lần lưu gần nhất)';
+ return '<p class="savestate '+(at?'saved':'none')+'" data-save-status>✓ <b>Đã lưu '+label+'</b>'+when+(detail?'<br>'+detail:'')+'</p>'}
+function noneLine(label,detail){return '<p class="savestate none" data-save-status>○ <b>Chưa lưu '+label+'</b>'+(detail?'<br>'+detail:'')+'</p>'}
+const saveFormState=new WeakMap();
+function saveFields(form){return [...form.querySelectorAll('[data-save-field]')]}
+function fieldVal(el){return el.type==='checkbox'||el.type==='radio'?el.checked:el.value}
+function initSaveForms(root){(root||document).querySelectorAll('[data-save-form]').forEach(form=>{
+ if(saveFormState.has(form))return;
+ const status=form.querySelector('[data-save-status]');
+ saveFormState.set(form,{initial:new Map(saveFields(form).map(el=>[el,fieldVal(el)])),
+  statusHtml:status?status.innerHTML:'',statusClass:status?status.className:''})})}
+function refreshSaveForm(form){const state=saveFormState.get(form);if(!state)return;
+ let dirty=false;
+ for(const el of saveFields(form)){const changed=el.type==='password'?!!el.value:fieldVal(el)!==state.initial.get(el);
+  el.classList.toggle('field-dirty',changed);if(changed)dirty=true}
+ form.classList.toggle('has-unsaved',dirty);
+ form.querySelectorAll('[data-save-button]').forEach(b=>b.classList.toggle('unsaved-btn',dirty));
+ const status=form.querySelector('[data-save-status]');if(!status)return;
+ if(dirty){status.className=(status.classList.contains('rowstatus')?'rowstatus dirty':'savestate dirty');
+  status.innerHTML='● Chưa lưu — thay đổi chưa áp dụng. Bấm nút lưu để áp dụng.'}
+ else{status.className=state.statusClass;status.innerHTML=state.statusHtml}}
+function refreshSaveForms(root){(root||document).querySelectorAll('[data-save-form]').forEach(refreshSaveForm)}
+document.addEventListener('input',e=>{const f=e.target.closest&&e.target.closest('[data-save-form]');if(f)refreshSaveForm(f)});
+document.addEventListener('change',e=>{const f=e.target.closest&&e.target.closest('[data-save-form]');if(f)refreshSaveForm(f)});
 function togglePass(e){if(e){e.preventDefault();e.stopPropagation()}const i=$('pass'),b=$('showPass');if(!i||!b)return;const show=i.getAttribute('type')!=='text';i.setAttribute('type',show?'text':'password');b.textContent=show?'Ẩn':'Hiện';b.setAttribute('aria-label',show?'Ẩn mật khẩu':'Hiện mật khẩu');b.setAttribute('aria-pressed',String(show));try{i.focus({preventScroll:true});const n=i.value.length;i.setSelectionRange(n,n)}catch(_){}}
 $('showPass').addEventListener('click',togglePass);
 
@@ -517,14 +558,15 @@ async function resetForgotPassword(){const btn=$('forgotResetBtn'),err=$('lerr')
  finally{btn.disabled=false;btn.textContent='Đặt lại mật khẩu'}}
 function openChangePassword(){
  $('cfgTitle').textContent='Đổi mật khẩu';$('cfgSub').textContent='Nhập mật khẩu hiện tại và mật khẩu mới. Các phiên đăng nhập cũ sẽ bị thu hồi.';
- $('cfgBody').innerHTML=`<div class="cfggrid"><div class="cfgbox full">
- <label>Mật khẩu hiện tại</label><input id="cpCurrent" type="password" autocomplete="current-password">
- <label>Mật khẩu mới (từ 8 ký tự)</label><input id="cpNew" type="password" autocomplete="new-password">
- <label>Nhập lại mật khẩu mới</label><input id="cpConfirm" type="password" autocomplete="new-password">
- </div></div>`;
- $('cfgSave').textContent='Đổi mật khẩu';
- cfgSaveFn=async()=>{await api({action:'changePassword',currentPassword:$('cpCurrent').value,newPassword:$('cpNew').value,confirmPassword:$('cpConfirm').value});toast('Đã đổi mật khẩu. Các phiên cũ đã bị thu hồi.')};
- $('cfgModal').hidden=false;$('cpCurrent').focus();
+ $('cfgBody').innerHTML=`<div data-save-form>${DATA?.passwordChangedAt?savedLine('mật khẩu',DATA.passwordChangedAt,'Mật khẩu hiện tại đang có hiệu lực. Nhập mật khẩu mới rồi bấm Đổi mật khẩu để thay đổi.'):noneLine('mật khẩu mới','Nhập đủ 3 ô rồi bấm Đổi mật khẩu. Chưa bấm thì mật khẩu cũ vẫn giữ nguyên.')}
+ <div class="cfggrid"><div class="cfgbox full">
+ <label>Mật khẩu hiện tại</label><input id="cpCurrent" type="password" autocomplete="current-password" data-save-field>
+ <label>Mật khẩu mới (từ 8 ký tự)</label><input id="cpNew" type="password" autocomplete="new-password" data-save-field>
+ <label>Nhập lại mật khẩu mới</label><input id="cpConfirm" type="password" autocomplete="new-password" data-save-field>
+ </div></div></div>`;
+ $('cfgSave').textContent='Đổi mật khẩu';$('cfgSave').dataset.saveButton='';
+ cfgSaveFn=async()=>{const j=await api({action:'changePassword',currentPassword:$('cpCurrent').value,newPassword:$('cpNew').value,confirmPassword:$('cpConfirm').value});if(DATA)DATA.passwordChangedAt=j.passwordChangedAt||Date.now();toast('Đã đổi mật khẩu lúc '+new Date().toLocaleTimeString('vi-VN')+'. Các phiên cũ đã bị thu hồi.')};
+ $('cfgModal').hidden=false;initSaveForms($('cfgBody'));refreshSaveForms($('cfgBody'));$('cpCurrent').focus();
 }
 async function loadAdmin(){
  const body=$('adminBody');if(!body)return;
@@ -536,12 +578,12 @@ async function loadAdmin(){
 }
 function adminAcct(){return adminData?.accounts.find(a=>a.email===adminAccount)}
 function adminSt(){const a=adminAcct();return a?a[adminStream]:null}
-async function adminAct(body,msg){try{const j=await api(body);if(j.admin){adminData=j.admin;renderAdmin()}toast(msg||'Đã lưu thay đổi quản trị');return j}catch(e){infoModal('Có lỗi xảy ra',e.message);return null}}
+async function adminAct(body,msg){try{const j=await api(body);if(j.admin){adminData=j.admin;renderAdmin()}toast((msg||'Đã lưu thay đổi quản trị')+' lúc '+new Date().toLocaleTimeString('vi-VN'));return j}catch(e){infoModal('Có lỗi xảy ra',e.message);return null}}
 function renderAdmin(){
  const a=adminAcct(),st=adminSt();if(!a||!st)return;
  const accounts=adminData.accounts.map(x=>`<tr><td>${esc(x.maskedEmail)}</td><td>${esc(x.role)}</td><td>${x.disabled?'Đã khóa':'Đang mở'}</td><td>${x.hasPassword?'Đã đặt':'Chưa đặt'}</td><td><button class="alt sm" onclick="adminAccount='${esc(x.email)}';renderAdmin()">Chọn</button></td></tr>`).join('');
- const pages=st.pages.map(pg=>`<tr><td><input id="ap-name-${pg.id}" value="${esc(pg.name)}"></td><td>${esc(pg.graphId||pg.username||'')}</td><td>${pg.hasToken?'••••'+esc(pg.tokenLast4||''):'Chưa có'}</td><td>${esc(pg.verificationStatus||'')}</td><td><input id="ap-persona-${pg.id}" value="${esc(pg.personaProfile||'')}" placeholder="Persona"></td><td><input id="ap-token-${pg.id}" type="password" placeholder="Token mới nếu thay"></td><td><button class="alt sm" onclick="adminSavePage('${pg.id}')">Lưu</button> <button class="alt sm" onclick="adminAct({action:'adminPageAction',targetEmail:adminAccount,stream:adminStream,op:'update',id:'${pg.id}',enabled:${pg.enabled?'false':'true'}},'Đã đổi trạng thái Page')">${pg.enabled?'Tắt':'Mở'}</button> <button class="red sm" onclick="adminAct({action:'adminPageAction',targetEmail:adminAccount,stream:adminStream,op:'delete',id:'${pg.id}'},'Đã xóa Page')">Xóa</button></td></tr>`).join('');
- const bank=st.bank.items.map(x=>`<tr><td><input id="ab-text-${x.id}" value="${esc(x.text)}"></td><td>${x.enabled?'Bật':'Tắt'}</td><td>${x.used?'Đã dùng':'Chưa dùng'}</td><td><button class="alt sm" onclick="adminAct({action:'adminBankAction',targetEmail:adminAccount,stream:adminStream,op:'update',id:'${x.id}',text:document.getElementById('ab-text-${x.id}').value,enabled:${x.enabled?'false':'true'}},'Đã lưu câu kho')">Lưu/đảo bật</button> <button class="red sm" onclick="adminAct({action:'adminBankAction',targetEmail:adminAccount,stream:adminStream,op:'delete',id:'${x.id}'},'Đã xóa câu kho')">Xóa</button></td></tr>`).join('');
+ const pages=st.pages.map(pg=>`<tr data-save-form><td><input id="ap-name-${pg.id}" value="${esc(pg.name)}" data-save-field></td><td>${esc(pg.graphId||pg.username||'')}</td><td>${pg.hasToken?'••••'+esc(pg.tokenLast4||''):'Chưa có'}</td><td>${esc(pg.verificationStatus||'')}<span class="rowstatus" data-save-status>✓ Đã lưu${pg.updatedAt?' lúc '+fmtSavedAt(pg.updatedAt):''} · ${pg.enabled?'Mở':'Tắt'}</span></td><td><input id="ap-persona-${pg.id}" value="${esc(pg.personaProfile||'')}" placeholder="Persona" data-save-field></td><td><input id="ap-token-${pg.id}" type="password" placeholder="Token mới nếu thay" data-save-field></td><td><button class="alt sm" data-save-button onclick="adminSavePage('${pg.id}')">Lưu</button> <button class="alt sm" onclick="adminAct({action:'adminPageAction',targetEmail:adminAccount,stream:adminStream,op:'update',id:'${pg.id}',enabled:${pg.enabled?'false':'true'}},'Đã đổi trạng thái Page')">${pg.enabled?'Tắt':'Mở'}</button> <button class="red sm" onclick="adminAct({action:'adminPageAction',targetEmail:adminAccount,stream:adminStream,op:'delete',id:'${pg.id}'},'Đã xóa Page')">Xóa</button></td></tr>`).join('');
+ const bank=st.bank.items.map(x=>`<tr data-save-form><td><input id="ab-text-${x.id}" value="${esc(x.text)}" data-save-field><span class="rowstatus" data-save-status>✓ Đã lưu${x.updatedAt?' lúc '+fmtSavedAt(x.updatedAt):''}</span></td><td>${x.enabled?'Bật':'Tắt'}</td><td>${x.used?'Đã dùng':'Chưa dùng'}</td><td><button class="alt sm" data-save-button onclick="adminAct({action:'adminBankAction',targetEmail:adminAccount,stream:adminStream,op:'update',id:'${x.id}',text:document.getElementById('ab-text-${x.id}').value,enabled:${x.enabled?'false':'true'}},'Đã lưu câu kho')">Lưu/đảo bật</button> <button class="red sm" onclick="adminAct({action:'adminBankAction',targetEmail:adminAccount,stream:adminStream,op:'delete',id:'${x.id}'},'Đã xóa câu kho')">Xóa</button></td></tr>`).join('');
  const queue=st.queue.map(q=>`<tr><td>${esc(q.pageName)}</td><td>${esc(q.text)}</td><td>${esc(q.status)}</td><td><button class="alt sm" onclick="adminAct({action:'adminQueueAction',targetEmail:adminAccount,stream:adminStream,op:'cancel',id:'${q.id}'},'Đã hủy comment chờ')">Hủy</button> <button class="red sm" onclick="adminAct({action:'adminQueueAction',targetEmail:adminAccount,stream:adminStream,op:'delete',id:'${q.id}'},'Đã xóa comment')">Xóa</button></td></tr>`).join('');
  const logs=st.logs.map(x=>`<tr><td>${new Date(x.at).toLocaleString('vi-VN')}</td><td>${esc(x.level)}</td><td>${esc(x.message)}</td></tr>`).join('');
  const audit=(adminData.audit||[]).map(x=>`<tr><td>${new Date(x.at).toLocaleString('vi-VN')}</td><td>${esc(x.actor)}</td><td>${esc(x.action)}</td><td>${esc(x.target)}</td><td>${esc(x.detail)}</td></tr>`).join('');
@@ -549,43 +591,46 @@ function renderAdmin(){
  $('adminBody').innerHTML=`
  <div class="adminbox"><h3>Tài khoản</h3><p>Dịch vụ email OTP: <b>${adminData.mailConfigured?'Đã cấu hình':'Chưa cấu hình'}</b></p>
  ${tbl([['Email'],['Quyền'],['Trạng thái'],['Mật khẩu'],['']],accounts,'Chưa có tài khoản')}
- <div class="admingrid"><div><label>Email tài khoản mới</label><input id="naEmail" type="email"></div>
- <div><label>Mật khẩu tạm</label><input id="naPass" type="password" autocomplete="new-password"></div>
- <div><label>Quyền</label><select id="naRole"><option value="user">user</option><option value="admin">admin</option></select></div></div>
- <div class="adminactions"><button onclick="adminAct({action:'adminCreateAccount',targetEmail:$('naEmail').value.trim(),password:$('naPass').value,role:$('naRole').value},'Đã tạo tài khoản')">Tạo tài khoản</button></div>
- <hr><p>Đang quản lý: <b>${esc(a.maskedEmail)}</b> · ${esc(a.role)} · ${a.disabled?'đã khóa':'đang mở'}</p>
- <div class="admingrid"><div><label>Quyền</label><select id="uaRole"><option value="user" ${a.role==='user'?'selected':''}>user</option><option value="admin" ${a.role==='admin'?'selected':''}>admin</option></select></div>
- <div><label>Khóa tài khoản</label><select id="uaDisabled"><option value="false" ${!a.disabled?'selected':''}>Không</option><option value="true" ${a.disabled?'selected':''}>Có</option></select></div></div>
- <div class="adminactions"><button onclick="adminAct({action:'adminUpdateAccount',targetEmail:adminAccount,role:$('uaRole').value,disabled:$('uaDisabled').value==='true'},'Đã cập nhật tài khoản')">Lưu quyền/trạng thái</button>
- <button class="red" onclick="adminAct({action:'adminDeleteAccount',targetEmail:adminAccount},'Đã xóa tài khoản')">Xóa tài khoản</button></div>
- <div class="admingrid"><div><label>Mật khẩu quản trị hiện tại</label><input id="rpCurrent" type="password" autocomplete="current-password"></div>
- <div><label>Mật khẩu mới cho tài khoản đang chọn</label><input id="rpNew" type="password" autocomplete="new-password"></div>
- <div><label>Nhập lại mật khẩu mới</label><input id="rpConfirm" type="password" autocomplete="new-password"></div></div>
- <div class="adminactions"><button onclick="adminAct({action:'adminResetPassword',targetEmail:adminAccount,currentPassword:$('rpCurrent').value,newPassword:$('rpNew').value,confirmPassword:$('rpConfirm').value},'Đã đặt lại mật khẩu')">Đặt lại mật khẩu</button>
+ <div data-save-form>${savedLine('danh sách tài khoản',Math.max(0,...adminData.accounts.map(x=>x.updatedAt||x.createdAt||0)),'Hiện có <b>'+adminData.accounts.length+' tài khoản</b>. Điền form dưới rồi bấm Tạo tài khoản; chưa bấm thì chưa tạo.')}
+ <div class="admingrid"><div><label>Email tài khoản mới</label><input id="naEmail" data-save-field type="email"></div>
+ <div><label>Mật khẩu tạm</label><input id="naPass" data-save-field type="password" autocomplete="new-password"></div>
+ <div><label>Quyền</label><select id="naRole" data-save-field><option value="user">user</option><option value="admin">admin</option></select></div></div>
+ <div class="adminactions"><button data-save-button onclick="adminAct({action:'adminCreateAccount',targetEmail:$('naEmail').value.trim(),password:$('naPass').value,role:$('naRole').value},'Đã tạo tài khoản')">Tạo tài khoản</button></div></div>
+ <hr><div data-save-form>${savedLine('quyền/trạng thái tài khoản',a.updatedAt,'Đang quản lý: <b>'+esc(a.maskedEmail)+'</b> · quyền <b>'+esc(a.role)+'</b> · <b>'+(a.disabled?'đã khóa':'đang mở')+'</b> · mật khẩu '+(a.hasPassword?'đã đặt':'chưa đặt'))}
+ <div class="admingrid"><div><label>Quyền</label><select id="uaRole" data-save-field><option value="user" ${a.role==='user'?'selected':''}>user</option><option value="admin" ${a.role==='admin'?'selected':''}>admin</option></select></div>
+ <div><label>Khóa tài khoản</label><select id="uaDisabled" data-save-field><option value="false" ${!a.disabled?'selected':''}>Không</option><option value="true" ${a.disabled?'selected':''}>Có</option></select></div></div>
+ <div class="adminactions"><button data-save-button onclick="adminAct({action:'adminUpdateAccount',targetEmail:adminAccount,role:$('uaRole').value,disabled:$('uaDisabled').value==='true'},'Đã cập nhật tài khoản')">Lưu quyền/trạng thái</button>
+ <button class="red" onclick="adminAct({action:'adminDeleteAccount',targetEmail:adminAccount},'Đã xóa tài khoản')">Xóa tài khoản</button></div></div>
+ <div data-save-form>${a.passwordChangedAt?savedLine('mật khẩu tài khoản đang chọn',a.passwordChangedAt,'Mật khẩu hiện tại đang có hiệu lực. Điền form dưới rồi bấm Đặt lại mật khẩu để thay đổi.'):noneLine('mật khẩu mới cho tài khoản đang chọn','Điền đủ 3 ô rồi bấm Đặt lại mật khẩu; chưa bấm thì mật khẩu cũ vẫn giữ nguyên.')}
+ <div class="admingrid"><div><label>Mật khẩu quản trị hiện tại</label><input id="rpCurrent" data-save-field type="password" autocomplete="current-password"></div>
+ <div><label>Mật khẩu mới cho tài khoản đang chọn</label><input id="rpNew" data-save-field type="password" autocomplete="new-password"></div>
+ <div><label>Nhập lại mật khẩu mới</label><input id="rpConfirm" data-save-field type="password" autocomplete="new-password"></div></div>
+ <div class="adminactions"><button data-save-button onclick="adminAct({action:'adminResetPassword',targetEmail:adminAccount,currentPassword:$('rpCurrent').value,newPassword:$('rpNew').value,confirmPassword:$('rpConfirm').value},'Đã đặt lại mật khẩu')">Đặt lại mật khẩu</button>
  <button onclick="openChangePassword()">Đổi mật khẩu của tôi</button>
- <button class="red" onclick="adminAct({action:'adminEmergencyStop'},'Đã dừng khẩn cấp toàn bộ')">DỪNG KHẨN CẤP TOÀN BỘ</button></div></div>
+ <button class="red" onclick="adminAct({action:'adminEmergencyStop'},'Đã dừng khẩn cấp toàn bộ')">DỪNG KHẨN CẤP TOÀN BỘ</button></div></div></div>
  <div class="adminbox"><h3>Nội dung và cấu hình luồng</h3>
  <div class="admingrid"><div><label>Tài khoản</label><select onchange="adminAccount=this.value;renderAdmin()">${adminData.accounts.map(x=>`<option value="${esc(x.email)}" ${x.email===adminAccount?'selected':''}>${esc(x.maskedEmail)} (${esc(x.role)})</option>`).join('')}</select></div>
  <div><label>Luồng</label><select onchange="adminStream=this.value;renderAdmin()"><option value="fb" ${adminStream==='fb'?'selected':''}>Facebook</option><option value="tiktok" ${adminStream==='tiktok'?'selected':''}>TikTok</option></select></div></div>
- <p>Trạng thái: <b>${esc(st.runState)}</b> · Chế độ: ${esc(st.mode)} · Gemini: ${st.gemini.configured?'đã cấu hình ••••'+esc(st.gemini.last4):'chưa cấu hình'} · Model: ${esc(st.gemini.model)}</p>
+ <div data-save-form>${savedLine('cấu hình luồng/rules/Gemini',Math.max(savedAtOf(st,'settings'),savedAtOf(st,'ai'),savedAtOf(st,'rules'),savedAtOf(st,'live')),'Trạng thái: <b>'+esc(st.runState)+'</b> · chế độ <b>'+esc(st.mode)+'</b> · tỉ lệ kho <b>'+st.settings.bankRatio+'%</b> · giãn <b>'+st.settings.spacingMin+'–'+st.settings.spacingMax+'s</b> · giới hạn <b>'+st.settings.hourlyLimit+'/giờ</b><br>Gemini: <b>'+(st.gemini.configured?'đã cấu hình ••••'+esc(st.gemini.last4):'chưa cấu hình')+'</b> · model <b>'+esc(st.gemini.model)+'</b> · link live: '+esc(st.liveUrl||'chưa có'))}
  <div class="admingrid">
- <div><label>Tỉ lệ kho (%)</label><input id="asBankRatio" type="number" min="0" max="100" value="${st.settings.bankRatio}"></div>
- <div><label>Giãn tối thiểu (giây)</label><input id="asSpacingMin" type="number" value="${st.settings.spacingMin}"></div>
- <div><label>Giãn tối đa (giây)</label><input id="asSpacingMax" type="number" value="${st.settings.spacingMax}"></div>
- <div><label>Giới hạn/giờ</label><input id="asHourly" type="number" value="${st.settings.hourlyLimit}"></div>
- <div><label>Chế độ</label><select id="asMode"><option value="dry_run" ${st.mode==='dry_run'?'selected':''}>dry-run</option><option value="eaa_live" ${st.mode==='eaa_live'?'selected':''}>gửi thật</option></select></div>
- <div><label>Link live</label><input id="asLiveUrl" value="${esc(st.liveUrl)}"></div>
- <div><label>Model Gemini</label><input id="asModel" value="${esc(st.gemini.model)}"></div>
- <div><label>Gemini API key mới (để trống giữ nguyên)</label><input id="asGeminiKey" type="password" autocomplete="off"></div>
+ <div><label>Tỉ lệ kho (%)</label><input id="asBankRatio" data-save-field type="number" min="0" max="100" value="${st.settings.bankRatio}"></div>
+ <div><label>Giãn tối thiểu (giây)</label><input id="asSpacingMin" data-save-field type="number" value="${st.settings.spacingMin}"></div>
+ <div><label>Giãn tối đa (giây)</label><input id="asSpacingMax" data-save-field type="number" value="${st.settings.spacingMax}"></div>
+ <div><label>Giới hạn/giờ</label><input id="asHourly" data-save-field type="number" value="${st.settings.hourlyLimit}"></div>
+ <div><label>Chế độ</label><select id="asMode" data-save-field><option value="dry_run" ${st.mode==='dry_run'?'selected':''}>dry-run</option><option value="eaa_live" ${st.mode==='eaa_live'?'selected':''}>gửi thật</option></select></div>
+ <div><label>Link live</label><input id="asLiveUrl" data-save-field value="${esc(st.liveUrl)}"></div>
+ <div><label>Model Gemini</label><input id="asModel" data-save-field value="${esc(st.gemini.model)}"></div>
+ <div><label>Gemini API key mới (để trống giữ nguyên)</label><input id="asGeminiKey" data-save-field type="password" autocomplete="off"></div>
  </div>
  <label>Prompt/persona/rules (JSON, không chứa secret)</label>
- <textarea id="asRules" rows="8">${esc(JSON.stringify(st.rules,null,2))}</textarea>
- <div class="adminactions"><button onclick="adminSaveStream()">Lưu cấu hình/rules</button></div></div>
+ <textarea id="asRules" data-save-field rows="8">${esc(JSON.stringify(st.rules,null,2))}</textarea>
+ <div class="adminactions"><button data-save-button onclick="adminSaveStream()">Lưu cấu hình/rules</button></div></div></div>
  <div class="adminbox"><h3>Page/token (dạng che) và persona</h3>${tbl([['Tên'],['ID/username'],['Token'],['Kiểm chứng'],['Persona'],['Token mới'],['Thao tác']],pages,'Chưa có Page')}</div>
  <div class="adminbox"><h3>Kho comment (${st.bank.total} câu)</h3>
- <label>Thêm câu kho, mỗi dòng một câu</label><textarea id="bankAdd" rows="4"></textarea>
- <div class="adminactions"><button onclick="adminAct({action:'adminBankAction',targetEmail:adminAccount,stream:adminStream,op:'add',text:$('bankAdd').value},'Đã thêm câu kho')">Thêm kho</button>
- <button class="alt" onclick="adminAct({action:'adminBankAction',targetEmail:adminAccount,stream:adminStream,op:'resetUsed'},'Đã đặt lại kho chưa dùng')">Đặt lại đã dùng</button></div>
+ <div data-save-form>${savedLine('kho comment',savedAtOf(st,'bank'),'Hiện có <b>'+st.bank.total+' câu</b> · '+st.bank.enabled+' bật · '+st.bank.used+' đã dùng. Dán câu mới rồi bấm Thêm kho; chưa bấm thì chưa vào kho.')}
+ <label>Thêm câu kho, mỗi dòng một câu</label><textarea id="bankAdd" data-save-field rows="4"></textarea>
+ <div class="adminactions"><button data-save-button onclick="adminAct({action:'adminBankAction',targetEmail:adminAccount,stream:adminStream,op:'add',text:$('bankAdd').value},'Đã thêm câu kho')">Thêm kho</button>
+ <button class="alt" onclick="adminAct({action:'adminBankAction',targetEmail:adminAccount,stream:adminStream,op:'resetUsed'},'Đã đặt lại kho chưa dùng')">Đặt lại đã dùng</button></div></div>
  ${tbl([['Nội dung'],['Bật'],['Đã dùng'],['Thao tác']],bank,'Kho trống')}</div>
  <div class="adminbox"><h3>Hàng chờ</h3><div class="adminactions"><button class="alt" onclick="adminAct({action:'adminQueueAction',targetEmail:adminAccount,stream:adminStream,op:'clearDone'},'Đã dọn hàng chờ')">Dọn đã xử lý</button></div>
  ${tbl([['Page'],['Comment'],['Trạng thái'],['Thao tác']],queue,'Không có comment chờ')}</div>
@@ -594,6 +639,7 @@ function renderAdmin(){
  <div class="adminbox"><h3>Lịch sử phiên bản</h3><p>Khôi phục tạo thêm một phiên bản mới, không xóa lịch sử. Secret không lưu trong snapshot.</p>
  ${tbl([['Thời gian'],['Người sửa'],['Thao tác'],['Đích'],['Tóm tắt'],['']],versions,'Chưa có phiên bản')}</div>
  <div class="adminbox"><h3>Audit log quản trị</h3>${tbl([['Thời gian'],['Người thao tác'],['Thao tác'],['Đích'],['Chi tiết']],audit,'Chưa có audit log')}</div>`;
+ initSaveForms($('adminBody'));refreshSaveForms($('adminBody'));
 }
 function adminSaveStream(){
  let rules;try{rules=JSON.parse($('asRules').value)}catch(e){infoModal('Rules chưa hợp lệ','JSON rules chưa đúng định dạng.');return}
@@ -661,6 +707,14 @@ function updateLiveBits(){if(!DATA)return;const st=DATA[cur],isFb=cur==='fb';
  pill($('pillfb'),DATA.fb);pill($('pilltt'),DATA.tiktok);pill($('sidePillFb'),DATA.fb);pill($('sidePillTt'),DATA.tiktok);
  for(const s of['fb','tiktok']){const pend=DATA[s].queue.filter(q=>q.status==='pending').length,b=$(s==='fb'?'badgeFb':'badgeTt');b.hidden=!pend;b.textContent=pend}
  $('dashStream').textContent=isFb?'Auto cmt fb':'Auto cmt tiktok';
+ const sessLine=(x,label)=>x.liveUrl?('<b>'+label+':</b> '+esc(x.liveTitle||'Phiên live')+' · mã live <b>'+esc(x.liveObjectId||'chưa tách được')+'</b> · '+(x.runState==='running'?'ĐANG CHẠY':x.runState==='paused'?'TẠM DỪNG':'ĐÃ LƯU, CHƯA CHẠY')+(savedAtOf(x,'live')?' · đã lưu lúc '+fmtSavedAt(savedAtOf(x,'live')):'')+'<br><a href="'+esc(x.liveUrl)+'" target="_blank" rel="noopener">'+esc(x.liveUrl)+'</a>'):('<b>'+label+':</b> chưa set phiên live');
+ $('dashSession').innerHTML='<div class="cap">Phiên live đang set · '+(isFb?'Facebook':'TikTok')+'</div>'
+  +(st.liveUrl?'<div class="title">'+esc(st.liveTitle||'Phiên live')+'</div>'
+   +'<div>Link livestream: <a href="'+esc(st.liveUrl)+'" target="_blank" rel="noopener">'+esc(st.liveUrl)+'</a></div>'
+   +'<div>Mã live: <b>'+esc(st.liveObjectId||'chưa tách được')+'</b> · Trạng thái: <b>'+(st.runState==='running'?'ĐANG CHẠY':st.runState==='paused'?'TẠM DỪNG':'ĐÃ LƯU, CHƯA CHẠY')+'</b>'
+   +(savedAtOf(st,'live')?' · Đã lưu lúc <b>'+fmtSavedAt(savedAtOf(st,'live'))+'</b>':' · Chưa ghi nhận thời gian lưu')+'</div>'
+   :'<div class="title">Chưa set phiên live</div><div>Dán link livestream ở Bước 1.1 để tool lưu phiên và tự chạy.</div>')
+  +'<div class="other">'+sessLine(isFb?DATA.tiktok:DATA.fb,isFb?'TikTok':'Facebook')+'</div>';
  const ds=$('dashState');ds.textContent=st.runState==='running'?'ĐANG CHẠY':st.runState==='paused'?'TẠM DỪNG':'ĐÃ DỪNG';
  ds.className='pill '+(st.runState==='running'?'run':st.runState==='stopped'?'stop':'wait');
  $('dashWorker').textContent=st.runState==='running'?(st.liveUrl?'Đang nghe host (auto) · '+(st.liveTitle||'phiên live'):'Đang chạy nhưng chưa có link live — bổ sung ở Bước 1.1'):st.runState==='paused'?'Đang tạm dừng — bấm Chạy để nghe tiếp':'Chưa chạy — bấm Chạy toàn bộ để bắt đầu nghe host';
@@ -693,8 +747,9 @@ function render(opts){opts=opts||{};if(!DATA)return;
  $('streamTable').innerHTML=['fb','tiktok'].map(k=>{const x=DATA[k];return `<tr><td><b>${k==='fb'?'Auto cmt fb':'Auto cmt tiktok'}</b></td><td><span class="st ${x.runState==='running'?'ok':x.runState==='stopped'?'err':'wait'}">${x.runState}</span></td><td>${x.mode}</td><td class="num">${x.pages.filter(p=>p.enabled).length}/${x.pages.length}</td><td class="num">${x.bank.length}</td><td class="num">${x.bankRatio}%</td><td class="num">${x.queue.filter(q=>q.status==='pending').length}</td><td class="num">${x.queue.filter(q=>q.status==='sent').length}</td><td class="act"><button class="alt sm" onclick="goScreen('${k}')">Mở màn →</button></td></tr>`}).join('');
  renderConsole(st,isFb);
  $('steps').dataset.step=curStep;$('steps').innerHTML=stepsHtml(st,isFb);
+ initSaveForms(document);
  updateLiveBits();
- restoreUi(snap,opts.scrollTop)}
+ restoreUi(snap,opts.scrollTop);refreshSaveForms(document)}
 function tbl(head,rows,empty){return `<div class="tblwrap"><table class="tbl"><thead><tr>${head.map(h=>`<th${h[1]?' class="'+h[1]+'"':''}>${h[0]}</th>`).join('')}</tr></thead><tbody>${rows||`<tr><td class="empty" colspan="${head.length}">${empty}</td></tr>`}</tbody></table></div>`}
 function pageStatusBadge(p){return `<span class="st ${p.enabled?'ok':'off'}">${p.enabled?'Mở':'Tắt'}</span>`}
 function pageActButtons(p,isFb){return `<button class="alt sm" onclick="editPage('${p.id}')">Sửa</button><button class="alt sm" onclick="act({action:'togglePage',stream:cur,id:'${p.id}'})">Bật/tắt</button>${isFb?`<button class="alt sm" onclick="act({action:'verifyPage',stream:cur,id:'${p.id}'})">Kiểm tra token</button><button class="alt sm" onclick="removeTokenAsk('${p.id}')">Xoá token</button>`:''}<button class="red sm" onclick="deletePageAsk('${p.id}')">Xoá</button>`}
@@ -712,7 +767,7 @@ function bankWrapHtml(st){const list=bankFiltered(st);const pages=Math.max(1,Mat
  const selCount=st.bank.filter(b=>selBank.has(selKey(b.id))).length;
  const allSel=slice.length>0&&slice.every(b=>selBank.has(selKey(b.id)));
  const rows=slice.map((b,i)=>`<tr><td class="sel"><input type="checkbox" ${selBank.has(selKey(b.id))?'checked':''} onchange="toggleBankSel('${b.id}',this.checked)" aria-label="Chọn câu kho"></td><td class="num">${start+i+1}</td><td>${esc(b.text)}</td>
- <td><span class="st ${b.used?'off':'ok'}">${b.used?'đã dùng':'chưa dùng'}</span> <span class="st ${b.enabled===false?'err':'src'}">${b.enabled===false?'Tắt':'Mở'}</span></td>
+ <td><span class="st ${b.used?'off':'ok'}">${b.used?'đã dùng':'chưa dùng'}</span><br><span class="muted">${b.updatedAt?'Đã lưu '+fmtSavedAt(b.updatedAt):'Đã lưu trong kho'}</span> <span class="st ${b.enabled===false?'err':'src'}">${b.enabled===false?'Tắt':'Mở'}</span></td>
  <td class="act"><button class="alt sm" onclick="editBank('${b.id}')">Sửa</button>
  <button class="alt sm" onclick="act({action:'updateBank',stream:cur,id:'${b.id}',enabled:${b.enabled===false}})">${b.enabled===false?'Bật':'Tắt'}</button>
  <button class="red sm" onclick="deleteBankAsk('${b.id}')">Xoá</button></td></tr>`).join('');
@@ -752,11 +807,11 @@ const pageRows=st.pages.map(p=>`<tr><td><b>${esc(p.name)}</b>${p.note?'<br><span
 <td>${p.hasToken?'••••'+esc(p.tokenLast4):'<span class="st wait">chưa token</span>'}${p.tokenError?'<br><span class="log-error">'+esc(p.tokenError)+'</span>':''}</td>
 <td>${esc(isFb?(p.graphId||'—'):(p.username?'@'+p.username:'—'))}</td><td class="num">${p.sentCount||0}</td>
 <td>${p.personaKnowledge==='medium'?'hiểu biết trung':'hiểu biết thấp'} · ${p.personaSpelling==='correct'?'đúng dấu':'sai/thiếu dấu'}<br><span class="muted">${esc(p.personaProfile)} ${esc(p.personaNotes)}</span></td>
-<td>${esc(p.verificationStatus||'—')}${(()=>{const lease=leaseForPage(st,p);return lease?'<br><span class="st '+(lease.mine?'ok':'wait')+'">'+esc(lease.ownerLabel)+(lease.mine?' (mình)':'')+' đang giữ</span>':''})()}</td>
+<td>${esc(p.verificationStatus||'—')}<br><span class="muted">${p.updatedAt?'Đã lưu '+fmtSavedAt(p.updatedAt):'Đã lưu trong bảng'}</span>${(()=>{const lease=leaseForPage(st,p);return lease?'<br><span class="st '+(lease.mine?'ok':'wait')+'">'+esc(lease.ownerLabel)+(lease.mine?' (mình)':'')+' đang giữ</span>':''})()}</td>
 <td class="act">${pageActButtons(p,isFb)}</td></tr>`).join('');
 const trRows=st.transcripts.slice(0,20).map(t=>`<tr><td class="num">${new Date(t.at).toLocaleTimeString('vi-VN')}</td><td><span class="st src">${esc(t.source)}</span></td><td>${esc(t.text)}</td></tr>`).join('');
 const ruleRows=(st.rules||[]).map(r=>`<tr><td>${esc(r.fromText)}</td><td>${(r.toVariants&&r.toVariants.length?r.toVariants:String(r.toText||'').split('/')).map(v=>`<span class="st src">${esc(v.trim())}</span>`).join(' ')}</td>
-<td><span class="st ${r.enabled?'ok':'off'}">${r.enabled?'Mở':'Tắt'}</span></td>
+<td><span class="st ${r.enabled?'ok':'off'}">${r.enabled?'Mở':'Tắt'}</span><br><span class="muted">${r.updatedAt?'Đã lưu '+fmtSavedAt(r.updatedAt):'Đã lưu trong bảng'}</span></td>
 <td class="act"><button class="alt sm" onclick="editRule('${r.id}')">Sửa</button>
 <button class="red sm" onclick="deleteRuleAsk('${r.id}')">Xoá</button></td></tr>`).join('');
 const qRow=q=>`<tr><td><b>${esc(q.pageName||'chưa gán')}</b></td>
@@ -777,38 +832,40 @@ const logRows=st.logs.slice(0,60).map(l=>`<tr><td class="num">${new Date(l.at).t
 const stepCard=(n,title,inner)=>curStep===n?`<div class="card step" id="step${n}"><span class="num">${n}</span><h3>${title}</h3>${inner}</div>`:'';
 return stepCard(1,'Bước 1 · Setup '+(isFb?'link live + Page/token':'auto TikTok')+' + kho/tỉ lệ',`
 <p class="connect">${s1ok?'✓ Đủ đầu vào → Bước 2 tự nghe host.':'○ Còn thiếu: '+(!st.liveUrl?'link live ':'')+(!st.pages.some(p=>p.enabled)?(isFb?'Page đang Mở':'tài khoản đang Mở'):'')+' → bổ sung xong bấm Chạy toàn bộ ở màn Chạy tool.'}</p>
-<details class="subsec" id="s1-live" open><summary><span class="n">1.1</span> Phiên live <span class="chev">›</span></summary><div class="subin">
-<label>Link livestream — dán vào là tự chạy</label><div class="row"><input id="liveUrl" value="${esc(st.liveUrl)}" placeholder="Dán link livestream vào đây" onpaste="setTimeout(saveSession,50)">
-<input id="liveTitle" value="${esc(st.liveTitle)}" placeholder="Tên live"><input id="liveObjectId" value="${esc(st.liveObjectId)}" placeholder="${isFb?'Graph object ID (tự tách nếu trống)':'Room ID TikTok (tự tách từ link nếu trống)'}"></div><br>
-<button onclick="saveSession()">▶ Lưu + tự chạy</button>
-${st.liveUrl?`<p class="connect">✓ <b>Đã lưu phiên live</b>${st.liveSavedAt?' lúc '+new Date(st.liveSavedAt).toLocaleString('vi-VN'):''}<br>Tên phiên: <b>${esc(st.liveTitle||'—')}</b> · Mã live: <b>${esc(st.liveObjectId||'chưa tách được')}</b> · Trạng thái: <b>${st.runState==='running'?'ĐANG CHẠY':'chưa chạy'}</b><br>Link: ${esc(st.liveUrl)}</p>`:''}
+<details class="subsec" id="s1-live" data-save-form open><summary><span class="n">1.1</span> Phiên live <span class="chev">›</span></summary><div class="subin">
+<label>Link livestream — dán vào là tự chạy</label><div class="row"><input id="liveUrl" data-save-field value="${esc(st.liveUrl)}" placeholder="Dán link livestream vào đây" onpaste="setTimeout(saveSession,50)">
+<input id="liveTitle" data-save-field value="${esc(st.liveTitle)}" placeholder="Tên live"><input id="liveObjectId" data-save-field value="${esc(st.liveObjectId)}" placeholder="${isFb?'Graph object ID (tự tách nếu trống)':'Room ID TikTok (tự tách từ link nếu trống)'}"></div><br>
+<button data-save-button onclick="saveSession()">▶ Lưu + tự chạy</button>
+${st.liveUrl?savedLine('phiên live',savedAtOf(st,'live'),'Tên phiên: <b>'+esc(st.liveTitle||'—')+'</b> · Mã live: <b>'+esc(st.liveObjectId||'chưa tách được')+'</b> · Trạng thái: <b>'+(st.runState==='running'?'ĐANG CHẠY':'chưa chạy')+'</b><br>Link: '+esc(st.liveUrl)):noneLine('phiên live','Dán link livestream rồi bấm Lưu + tự chạy; chưa bấm thì chưa lưu, chưa chạy.')}
 </div></details>
 <details class="subsec" id="s1-pages" open><summary><span class="n">1.2</span> ${isFb?'Page token EAA không VIA':'Tài khoản TikTok'} + persona người xem <span class="chev">›</span></summary><div class="subin">
-<div class="row"><input id="pname" placeholder="Tên ${isFb?'Page':'tài khoản TikTok (@username hoặc tên profile worker)'}"><input id="purl" placeholder="${isFb?'Graph ID hoặc Link Page':'Link profile TikTok (https://www.tiktok.com/@username)'}"></div><br>
-${isFb?'<div class="row"><input id="ptoken" type="password" autocomplete="off" placeholder="Token EAA — dán thẳng vào đây, không qua chat"></div><br>':''}
-<div class="row"><select id="pKnow"><option value="low">Persona: hiểu biết thấp</option><option value="medium">Persona: hiểu biết trung</option></select>
-<select id="pSpell"><option value="natural">Gõ sai/thiếu dấu tự nhiên</option><option value="correct">Gõ đúng dấu</option></select>
-<input id="pProfile" placeholder="Nghề / độ tuổi persona"><input id="pNotes" placeholder="Thói quen riêng"></div><br>
-<button onclick="addPage()">Thêm ${isFb?'+ kiểm tra token':''}</button>
-${isFb?`<details class="subsec" id="s1-bulkpages"><summary><span class="n">1.2b</span> Nạp hàng loạt Page (quy mô ~80 Page)<span class="chev">›</span></summary><div class="subin">
+<div data-save-form>${savedLine(isFb?'Page/token/persona':'tài khoản TikTok/persona',savedAtOf(st,'pages'),'Hiện có <b>'+st.pages.length+' '+(isFb?'Page':'tài khoản')+'</b> · '+st.pages.filter(x=>x.enabled).length+' đang Mở'+(isFb?' · '+st.pages.filter(x=>x.verificationStatus==='verified').length+' token verified':'')+'. Điền form dưới rồi bấm Thêm; chưa bấm thì chưa vào bảng.')}
+<div class="row"><input id="pname" data-save-field placeholder="Tên ${isFb?'Page':'tài khoản TikTok (@username hoặc tên profile worker)'}"><input id="purl" data-save-field placeholder="${isFb?'Graph ID hoặc Link Page':'Link profile TikTok (https://www.tiktok.com/@username)'}"></div><br>
+${isFb?'<div class="row"><input id="ptoken" data-save-field type="password" autocomplete="off" placeholder="Token EAA — dán thẳng vào đây, không qua chat"></div><br>':''}
+<div class="row"><select id="pKnow" data-save-field><option value="low" ${st.defaultPersonaKnowledge!=='medium'?'selected':''}>Persona: hiểu biết thấp</option><option value="medium" ${st.defaultPersonaKnowledge==='medium'?'selected':''}>Persona: hiểu biết trung</option></select>
+<select id="pSpell" data-save-field><option value="natural" ${st.defaultPersonaSpelling!=='correct'?'selected':''}>Gõ sai/thiếu dấu tự nhiên</option><option value="correct" ${st.defaultPersonaSpelling==='correct'?'selected':''}>Gõ đúng dấu</option></select>
+<input id="pProfile" data-save-field placeholder="Nghề / độ tuổi persona"><input id="pNotes" data-save-field placeholder="Thói quen riêng"></div><br>
+<button data-save-button onclick="addPage()">Thêm ${isFb?'+ kiểm tra token':''}</button></div>
+${isFb?`<details class="subsec" id="s1-bulkpages" data-save-form><summary><span class="n">1.2b</span> Nạp hàng loạt Page (quy mô ~80 Page)<span class="chev">›</span></summary><div class="subin">
 <label>Mỗi dòng: Graph ID hoặc Link Page | token EAA &nbsp;(token dán thẳng vào đây, không qua chat; trùng Page tự bỏ qua, lỗi từng dòng báo riêng)</label>
-<textarea id="bulkPages" rows="6" style="width:100%" placeholder="123456789 | EAA..."></textarea>
-<button onclick="addPagesBulk()">Nạp hàng loạt + kiểm tra token</button>
+<textarea id="bulkPages" data-save-field rows="6" style="width:100%" placeholder="123456789 | EAA..."></textarea>
+${savedLine('nạp hàng loạt Page',savedAtOf(st,'pages'),'Dán danh sách rồi bấm Nạp hàng loạt; chưa bấm thì chưa nạp Page nào.')}
+<button data-save-button onclick="addPagesBulk()">Nạp hàng loạt + kiểm tra token</button>
 <p class="muted" id="bulkPagesOut"></p></div></details>`:''}
 <div class="tblcap">Bảng ${isFb?'Page luân phiên':'tài khoản TikTok'} <span class="count">${st.pages.length}</span></div>
 ${tbl([['Page/tài khoản'],['Trạng thái'],['Token'],[isFb?'Graph ID':'Username'],['Đã gửi','num'],['Persona'],['Kiểm tra'],['Thao tác']],pageRows,'Chưa có Page/tài khoản.')}
 <p class="muted">Sửa tên/persona hoặc thay token: bấm <b>Sửa</b> ở từng dòng — token mới nhập ở ô mật khẩu trong modal, bảng chỉ hiện dạng che •••• + 4 ký tự cuối.</p>
 </div></details>
-<details class="subsec" id="s1-bank" open><summary><span class="n">1.3</span> Kho comment lưu cố định + tỉ lệ trộn <span class="chev">›</span></summary><div class="subin">
-<p class="connect">✓ Kho đã lưu cố định theo tài khoản + luồng ${isFb?'Auto cmt fb':'Auto cmt tiktok'}: <b>${st.bank.length} câu</b> (${st.bank.filter(b=>!b.used&&b.enabled!==false).length} chưa dùng · ${st.bank.filter(b=>b.used).length} đã dùng · ${st.bank.filter(b=>b.enabled===false).length} tắt) · tỉ lệ kho ${st.bankRatio}%${st.bankUpdatedAt?' · cập nhật '+new Date(st.bankUpdatedAt).toLocaleString('vi-VN'):''}. Lần sau đăng nhập mở tool là dùng tiếp, không nạp/setup lại.</p>
+<details class="subsec" id="s1-bank" data-save-form open><summary><span class="n">1.3</span> Kho comment lưu cố định + tỉ lệ trộn <span class="chev">›</span></summary><div class="subin">
+${savedLine('kho comment + tỉ lệ/cài đặt',Math.max(savedAtOf(st,'bank'),savedAtOf(st,'settings')),'Kho cố định luồng '+(isFb?'Auto cmt fb':'Auto cmt tiktok')+': <b>'+st.bank.length+' câu</b> ('+st.bank.filter(b=>!b.used&&b.enabled!==false).length+' chưa dùng · '+st.bank.filter(b=>b.used).length+' đã dùng · '+st.bank.filter(b=>b.enabled===false).length+' tắt)<br>Đang áp dụng: tỉ lệ kho <b>'+st.bankRatio+'%</b> / host <b>'+(100-st.bankRatio)+'%</b> · chế độ <b>'+(st.mode==='eaa_live'?'gửi thật':'dry-run')+'</b> · giãn <b>'+st.spacingMin+'–'+st.spacingMax+'s</b> · giới hạn <b>'+st.hourlyLimit+'/giờ</b>.')}
 <label>Thêm câu mới vào kho cố định (mỗi dòng 1 câu, câu trùng tự bỏ qua)</label>
-<textarea id="bank" rows="5" style="width:100%" placeholder="Dán thêm câu mới, ví dụ: cj ơi giá này còn giảm nữa k ạ."></textarea>
+<textarea id="bank" data-save-field rows="5" style="width:100%" placeholder="Dán thêm câu mới, ví dụ: cj ơi giá này còn giảm nữa k ạ."></textarea>
 <div class="row"><label style="flex:2">Tỉ lệ kho <span id="ratioVal">${st.bankRatio}</span>% / theo host <span id="ratioHost">${100-st.bankRatio}</span>%</label>
-<input id="ratio" type="range" min="0" max="100" value="${st.bankRatio}" oninput="ratioVal.textContent=this.value;ratioHost.textContent=100-this.value" onchange="saveRatio()" title="Kéo xong tự lưu tỉ lệ cố định"></div>
-<div class="row"><select id="mode"><option value="dry_run" ${st.mode!=='eaa_live'?'selected':''}>Dry-run mô phỏng</option><option value="eaa_live" ${st.mode==='eaa_live'?'selected':''}>Gửi thật</option></select>
-<input id="spacingMin" type="number" value="${st.spacingMin}" title="Giãn tối thiểu (giây)"><input id="spacingMax" type="number" value="${st.spacingMax}" title="Giãn tối đa (giây)"><input id="hourly" type="number" value="${st.hourlyLimit}" title="Giới hạn/giờ"></div>
+<input id="ratio" data-save-field type="range" min="0" max="100" value="${st.bankRatio}" oninput="ratioVal.textContent=this.value;ratioHost.textContent=100-this.value" onchange="saveRatio()" title="Kéo xong tự lưu tỉ lệ cố định"></div>
+<div class="row"><select id="mode" data-save-field><option value="dry_run" ${st.mode!=='eaa_live'?'selected':''}>Dry-run mô phỏng</option><option value="eaa_live" ${st.mode==='eaa_live'?'selected':''}>Gửi thật</option></select>
+<input id="spacingMin" data-save-field type="number" value="${st.spacingMin}" title="Giãn tối thiểu (giây)"><input id="spacingMax" data-save-field type="number" value="${st.spacingMax}" title="Giãn tối đa (giây)"><input id="hourly" data-save-field type="number" value="${st.hourlyLimit}" title="Giới hạn/giờ"></div>
 <p class="muted">Tỉ lệ kéo xong tự lưu. Trạng thái bật/tắt + đã dùng/chưa dùng của từng câu cũng lưu cố định.${st.bank.length===0?' Kho đang trống, tạm chạy 100% theo host.':''}</p>
-<button onclick="saveBankSettings()">Lưu kho cố định + tỉ lệ/cài đặt</button>
+<button data-save-button onclick="saveBankSettings()">Lưu kho cố định + tỉ lệ/cài đặt</button>
 <button class="alt" onclick="resetBankAsk()">Reset kho đã dùng</button>
 <div class="tblcap">Bảng kho comment đã lưu cố định <span class="count">${st.bank.length} câu</span></div>
 <div class="row" style="margin-top:10px"><input id="bankSearch" type="search" placeholder="Tìm trong kho (không cần dấu)…" value="${esc(bankQ[cur])}" oninput="bankSearchInput(this.value)">
@@ -823,14 +880,15 @@ ${tbl([['Page/tài khoản'],['Trạng thái'],['Token'],[isFb?'Graph ID':'Usern
 +stepCard(2,'Bước 2 · Tự nghe host — auto mặc định',`
 <p class="connect">Nhận đầu vào Bước 1 → worker thu audio, transcript tự chảy sang Bước 3. Theo dõi transcript mới nhất và đếm ngược gửi ở dashboard màn Chạy tool.</p>
 <p><span class="pill ${st.runState==='running'?'run':'wait'}">${st.runState==='running'?'AUTO · ĐANG NGHE HOST':'AUTO · chờ Chạy toàn bộ'}</span></p>
-<details class="subsec" id="s2-worker"><summary><span class="n">2.1</span> Cấu hình worker STT <span class="chev">›</span></summary><div class="subin">
-<div class="row"><label>Cắt đoạn (giây)<input id="chunkSec" type="number" min="15" max="30" value="${st.autoChunkSec||20}"></label>
-<label>Engine STT<select id="stt"><option value="phowhisper" ${st.autoSttEngine==='phowhisper'?'selected':''}>PhoWhisper</option><option value="faster-whisper" ${st.autoSttEngine!=='phowhisper'?'selected':''}>faster-whisper</option></select></label>
-<label>Comment/đoạn tối đa (1–2)<input id="perChunk" type="number" min="1" max="2" step="1" value="${Math.min(2,Math.max(1,st.autoCommentsPerChunk||2))}"></label>
-<label>Comment/transcript tối đa (1–2)<input id="perTr" type="number" min="1" max="2" step="1" value="${Math.min(2,Math.max(1,st.commentsPerTranscript||2))}"></label></div>
-<div class="row"><label><input id="lower" type="checkbox" ${st.lowercaseStart!==false?'checked':''} style="width:auto"> Viết thường đầu câu</label>
-<label><input id="autoApprove" type="checkbox" ${st.autoApprove!==false?'checked':''} style="width:auto"> Auto xuyên suốt (không duyệt tay)</label></div><br>
-<button onclick="saveAuto()">Lưu cấu hình worker</button></div></details>
+<details class="subsec" id="s2-worker" data-save-form><summary><span class="n">2.1</span> Cấu hình worker STT <span class="chev">›</span></summary><div class="subin">
+${savedLine('cấu hình worker',savedAtOf(st,'worker'),'Đang áp dụng: cắt đoạn <b>'+(st.autoChunkSec||20)+'s</b> · engine <b>'+esc(st.autoSttEngine||'faster-whisper')+'</b> · comment/đoạn tối đa <b>'+Math.min(2,Math.max(1,st.autoCommentsPerChunk||2))+'</b> · comment/transcript tối đa <b>'+Math.min(2,Math.max(1,st.commentsPerTranscript||2))+'</b> · viết thường đầu câu <b>'+(st.lowercaseStart!==false?'bật':'tắt')+'</b> · auto xuyên suốt <b>'+(st.autoApprove!==false?'bật':'tắt')+'</b>.')}
+<div class="row"><label>Cắt đoạn (giây)<input id="chunkSec" data-save-field type="number" min="15" max="30" value="${st.autoChunkSec||20}"></label>
+<label>Engine STT<select id="stt" data-save-field><option value="phowhisper" ${st.autoSttEngine==='phowhisper'?'selected':''}>PhoWhisper</option><option value="faster-whisper" ${st.autoSttEngine!=='phowhisper'?'selected':''}>faster-whisper</option></select></label>
+<label>Comment/đoạn tối đa (1–2)<input id="perChunk" data-save-field type="number" min="1" max="2" step="1" value="${Math.min(2,Math.max(1,st.autoCommentsPerChunk||2))}"></label>
+<label>Comment/transcript tối đa (1–2)<input id="perTr" data-save-field type="number" min="1" max="2" step="1" value="${Math.min(2,Math.max(1,st.commentsPerTranscript||2))}"></label></div>
+<div class="row"><label><input id="lower" data-save-field type="checkbox" ${st.lowercaseStart!==false?'checked':''} style="width:auto"> Viết thường đầu câu</label>
+<label><input id="autoApprove" data-save-field type="checkbox" ${st.autoApprove!==false?'checked':''} style="width:auto"> Auto xuyên suốt (không duyệt tay)</label></div><br>
+<button data-save-button onclick="saveAuto()">Lưu cấu hình worker</button></div></details>
 <details class="subsec" id="s2-feed" open><summary><span class="n">2.2</span> Feed transcript host <span class="chev">›</span></summary><div class="subin">
 <div class="tblcap">Bảng transcript <span class="count">${st.transcripts.length}</span></div>
 ${tbl([['Giờ','num'],['Nguồn'],['Nội dung host nói']],trRows,'Chưa có transcript — worker auto sẽ tự đẩy vào đây.')}
@@ -840,11 +898,12 @@ ${tbl([['Giờ','num'],['Nguồn'],['Nội dung host nói']],trRows,'Chưa có t
 <button class="alt" onclick="addManual()">Sinh comment từ câu này</button></div></details>`)
 +stepCard(3,'Bước 3 · Sinh comment trộn kho/host · persona người thật',`
 <p class="connect">Nhận transcript Bước 2 → trộn ${st.bankRatio}% kho / ${100-st.bankRatio}% host, không lặp kho, persona hiểu biết thấp, cấm thuật ngữ hoá học → xếp Bước 4.</p>
-<details class="subsec" id="s3-rules" open><summary><span class="n">3.1</span> Bảng teencode <span class="chev">›</span></summary><div class="subin">
+<details class="subsec" id="s3-rules" data-save-form open><summary><span class="n">3.1</span> Bảng teencode <span class="chev">›</span></summary><div class="subin">
+${savedLine('bảng teencode/persona prompt',savedAtOf(st,'rules'),'Hiện có <b>'+(st.rules||[]).length+' quy tắc</b> · '+(st.rules||[]).filter(r=>r.enabled).length+' đang Mở. Thêm/sửa xong phải bấm nút lưu; chưa bấm thì chưa áp dụng.')}
 ${tbl([['Từ gốc'],['Cách viết thay — chọn ngẫu nhiên'],['Trạng thái'],['Thao tác']],ruleRows,'Chưa có quy tắc teencode.')}
 <p class="muted">Một từ gốc có thể có nhiều cách viết, ngăn bằng dấu <b>/</b> — vd <b>không → ko/k/kh</b>, <b>chị → cj/c</b>. Xếp các cách theo thứ tự kiểu: cách đầu là kiểu 1, cách tiếp theo là kiểu 2… Mỗi comment chỉ chọn <b>1 kiểu</b> và dùng nhất quán cho mọi từ, không trộn nhiều kiểu trong cùng comment.</p>
-<div class="row"><input id="ruleFrom" placeholder="Từ gốc, vd: không"><input id="ruleTo" placeholder="Cách viết thay, vd: ko/k/kh"></div><br>
-<button onclick="addRule()">Thêm quy tắc</button></div></details>
+<div class="row"><input id="ruleFrom" data-save-field placeholder="Từ gốc, vd: không"><input id="ruleTo" data-save-field placeholder="Cách viết thay, vd: ko/k/kh"></div><br>
+<button data-save-button onclick="addRule()">Thêm quy tắc</button></div></details>
 <details class="subsec" id="s3-preview" open><summary><span class="n">3.2</span> Xem trước chuẩn hoá <span class="chev">›</span></summary><div class="subin">
 <div class="row" style="margin-top:8px"><input id="preview" placeholder="Xem trước chuẩn hoá, vd: Chị ơi em không được?"><button class="alt" onclick="previewNorm()">Xem trước</button></div>
 <p class="muted" id="previewOut"></p></div></details>`)
@@ -879,7 +938,7 @@ async function saveSession(){const j=await act({action:'saveSession',stream:cur,
  else if(j.missing&&j.missing.length)infoModal('Đã lưu phiên live, chưa tự chạy được','Còn thiếu: '+j.missing.join('; ')+'. Bổ sung xong dán lại link là tự chạy.')}
 function fbGraphIdInput(v){const raw=String(v||'').trim();return /^\d{5,}$/.test(raw)?raw:(raw.match(/[?&](?:id|page_id)=(\d{5,})/i)||[])[1]||''}
 function addPage(){const pageUrl=$('purl').value.trim();const payload={action:'addPage',stream:cur,name:$('pname').value.trim(),url:pageUrl,graphId:fbGraphIdInput(pageUrl),token:$('ptoken')?$('ptoken').value:'',personaKnowledge:$('pKnow').value,personaSpelling:$('pSpell').value,personaProfile:$('pProfile').value,personaNotes:$('pNotes').value};
- clearDirty(['pname','purl','ptoken','pProfile','pNotes']);act(payload)}
+ clearDirty(['pname','purl','ptoken','pProfile','pNotes']);act(payload,'Đã lưu Page/token/persona')}
 async function addPagesBulk(){const lines=$('bulkPages').value.split('\n').map(x=>x.trim()).filter(Boolean);
  const pages=lines.map(l=>{const i=l.indexOf('|');if(i<0)return{token:l};const ref=l.slice(0,i).trim();return{graphId:fbGraphIdInput(ref),url:ref,token:l.slice(i+1).trim()}});
  if(!pages.length)return toast('Chưa có dòng Page nào');
@@ -889,21 +948,23 @@ async function addPagesBulk(){const lines=$('bulkPages').value.split('\n').map(x
   render();const out=$('bulkPagesOut');if(out&&bad.length)out.textContent='Dòng lỗi: '+bad.map(r=>(r.name||'?')+': '+r.error).join(' · ');
  }catch(e){infoModal('Nạp hàng loạt lỗi',e.message)}}
 async function saveBankSettings(){const payload={action:'saveBankSettings',stream:cur,text:$('bank').value,bankRatio:+$('ratio').value,mode:$('mode').value,spacingMin:+$('spacingMin').value,spacingMax:+$('spacingMax').value,hourlyLimit:+$('hourly').value};
- clearDirty(['bank']);await act(payload)}
-async function saveRatio(){await act({action:'saveSettings',stream:cur,bankRatio:+$('ratio').value})}
-function saveAuto(){act({action:'saveAutoSettings',stream:cur,autoChunkSec:+$('chunkSec').value,autoSttEngine:$('stt').value,autoCommentsPerChunk:Math.min(2,Math.max(1,+$('perChunk').value||2)),commentsPerTranscript:Math.min(2,Math.max(1,+$('perTr').value||2)),lowercaseStart:$('lower').checked,autoApprove:$('autoApprove').checked})}
+ clearDirty(['bank']);await act(payload,'Đã lưu kho comment + tỉ lệ/cài đặt')}
+async function saveRatio(){await act({action:'saveSettings',stream:cur,bankRatio:+$('ratio').value},'Đã lưu tỉ lệ kho '+$('ratio').value+'%')}
+function saveAuto(){act({action:'saveAutoSettings',stream:cur,autoChunkSec:+$('chunkSec').value,autoSttEngine:$('stt').value,autoCommentsPerChunk:Math.min(2,Math.max(1,+$('perChunk').value||2)),commentsPerTranscript:Math.min(2,Math.max(1,+$('perTr').value||2)),lowercaseStart:$('lower').checked,autoApprove:$('autoApprove').checked},'Đã lưu cấu hình worker')}
 function addManual(){const text=$('manual').value;clearDirty(['manual']);act({action:'addTranscript',stream:cur,text})}
 function addRule(){const payload={action:'saveRule',stream:cur,fromText:$('ruleFrom').value,toText:$('ruleTo').value};
- clearDirty(['ruleFrom','ruleTo']);act(payload)}
+ clearDirty(['ruleFrom','ruleTo']);act(payload,'Đã lưu quy tắc teencode')}
 /* Modal sửa dùng chung */
 function closeEdit(){$('editModal').hidden=true;editSaveFn=null}
 function openEdit(o){$('editTitle').textContent=o.title;$('editSub').textContent=o.sub||'';
- $('editFields').innerHTML=o.fields;$('editErr').textContent='';$('editErr').className='';
- editSaveFn=o.onSave;$('editModal').hidden=false;if(o.afterOpen)o.afterOpen();
+ $('editFields').innerHTML='<div data-save-form>'+(o.savedHtml||savedLine('nội dung hiện tại',o.savedAt||0,'Sửa xong bấm Lưu thay đổi; chưa bấm thì thay đổi chưa áp dụng.'))+o.fields+'</div>';
+ $('editFields').querySelectorAll('input,textarea,select').forEach(el=>el.dataset.saveField='');
+ $('editErr').textContent='';$('editErr').className='';
+ editSaveFn=o.onSave;$('editModal').hidden=false;initSaveForms($('editFields'));refreshSaveForms($('editFields'));if(o.afterOpen)o.afterOpen();
  const f=$(o.focusId);if(f){f.focus();if(f.select)f.select()}}
 async function saveEdit(){if(!editSaveFn)return;const btn=$('editSaveBtn'),err=$('editErr');
  err.textContent='';err.className='';btn.disabled=true;btn.textContent='Đang lưu…';
- try{await editSaveFn();closeEdit()}catch(e){err.textContent=e.message;err.className='show'}
+ try{await editSaveFn();toast('Đã lưu thay đổi lúc '+new Date().toLocaleTimeString('vi-VN'));closeEdit()}catch(e){err.textContent=e.message;err.className='show'}
  finally{btn.disabled=false;btn.textContent='Lưu thay đổi'}}
 $('editClose').addEventListener('click',closeEdit);
 $('editCancel').addEventListener('click',closeEdit);
@@ -914,15 +975,15 @@ document.addEventListener('keydown',e=>{
   else if(!$('editModal').hidden)closeEdit();
   else if(!$('cfgModal').hidden)closeCfg();return}
  if(!$('editModal').hidden&&e.key==='Enter'&&document.activeElement&&document.activeElement.tagName==='INPUT'&&document.activeElement.type==='text'){e.preventDefault();saveEdit()}});
-function editTextModal(title,sub,text,onSave){openEdit({title,sub,focusId:'ef_text',
+function editTextModal(title,sub,text,onSave,savedAt){openEdit({title,sub,focusId:'ef_text',savedAt,
  fields:`<label for="ef_text">Nội dung comment</label><textarea id="ef_text" rows="4">${esc(text)}</textarea>`,
  onSave:async()=>{const t=$('ef_text').value.trim();if(!t)throw Error('Vui lòng nhập nội dung comment.');await onSave(t)}})}
 function editBank(id){const b=DATA[cur].bank.find(x=>x.id===id);if(!b)return;
- editTextModal('Sửa comment kho','Thay đổi áp dụng cho câu này trong kho comment.',b.text,async t=>{DATA=await api({action:'updateBank',stream:cur,id,text:t});render()})}
+ editTextModal('Sửa comment kho','Thay đổi áp dụng cho câu này trong kho comment.',b.text,async t=>{DATA=await api({action:'updateBank',stream:cur,id,text:t});render()},b.updatedAt)}
 function editQueue(id){const q=DATA[cur].queue.find(x=>x.id===id);if(!q)return;
- editTextModal('Sửa comment đang chờ','Comment sẽ gửi theo nội dung mới khi tới giờ.',q.text,async t=>{DATA=await api({action:'updateQueue',stream:cur,id,text:t});render()})}
+ editTextModal('Sửa comment đang chờ','Comment sẽ gửi theo nội dung mới khi tới giờ.',q.text,async t=>{DATA=await api({action:'updateQueue',stream:cur,id,text:t});render()},q.createdAt)}
 function editRule(id){const r=(DATA[cur].rules||[]).find(x=>x.id===id);if(!r)return;
- openEdit({title:'Sửa quy tắc teencode',sub:'Mỗi comment chỉ dùng 1 kiểu teencode nhất quán, vẫn giữ dấu chấm cuối câu.',focusId:'ef_from',
+ openEdit({title:'Sửa quy tắc teencode',sub:'Mỗi comment chỉ dùng 1 kiểu teencode nhất quán, vẫn giữ dấu chấm cuối câu.',focusId:'ef_from',savedAt:r.updatedAt||savedAtOf(DATA[cur],'rules'),
  fields:`<div class="editgrid"><div><label for="ef_from">Từ gốc</label><input type="text" id="ef_from" value="${esc(r.fromText)}" placeholder="Vd: chị"></div>
  <span class="arrow">→</span>
  <div><label for="ef_to">Cách viết thay</label><input type="text" id="ef_to" value="${esc((r.toVariants&&r.toVariants.length?r.toVariants:[r.toText]).join('/'))}" placeholder="Vd: ko/k/kh"></div></div>
@@ -939,7 +1000,7 @@ function editRule(id){const r=(DATA[cur].rules||[]).find(x=>x.id===id);if(!r)ret
   DATA=await api({action:'saveRule',stream:cur,id,fromText:f,toText:vars[0],toVariants:vars,enabled:$('ef_en').checked});render()}})}
 /* Sửa Page/tài khoản + thay token (ô mật khẩu) */
 function editPage(id){const p=DATA[cur].pages.find(x=>x.id===id);if(!p)return;const isFb=cur==='fb';
- openEdit({title:isFb?'Sửa Page':'Sửa tài khoản TikTok',
+ openEdit({title:isFb?'Sửa Page':'Sửa tài khoản TikTok',savedHtml:savedLine(isFb?'Page/token/persona':'tài khoản TikTok/persona',p.updatedAt||savedAtOf(DATA[cur],'pages'),'Hiện tại: <b>'+esc(p.name)+'</b> · '+(p.enabled?'Mở':'Tắt')+(isFb?' · token '+(p.hasToken?'••••'+esc(p.tokenLast4):'chưa gắn')+' · '+esc(p.verificationStatus||''):' · @'+esc(p.username||''))+'<br>Sửa xong bấm Lưu thay đổi; chưa bấm thì thay đổi chưa áp dụng.'),
  sub:isFb?'Token hiện tại: '+(p.hasToken?'••••'+p.tokenLast4:'chưa gắn')+'. Để trống ô token nếu giữ nguyên; nhập token mới để thay.':'Cập nhật thông tin và persona của tài khoản.',
  focusId:'ef_pname',
  fields:`<label for="ef_pname">Tên ${isFb?'Page':'tài khoản'}</label><input type="text" id="ef_pname" value="${esc(p.name)}">
@@ -1050,7 +1111,8 @@ async function testGeminiAi(btn){const out=$('cfgGeminiTestOut');btn.disabled=tr
  }catch(e){out.textContent='Test lỗi: '+e.message}finally{btn.disabled=false}}
 function openCfg(kind){const st=DATA[cur],isFb=cur==='fb';let title='',sub='',body='',save=null,saveLabel='Lưu';
  if(kind==='general'){title='Cấu hình chung';sub='Luồng chạy, giãn cách, giới hạn và worker nghe host.';
-  body=`<div class="cfggrid">
+  body=`<div data-save-form>${savedLine('cấu hình chung/worker/Gemini',Math.max(savedAtOf(st,'settings'),savedAtOf(st,'worker'),savedAtOf(st,'ai')),'Đang áp dụng: chế độ <b>'+(st.mode==='eaa_live'?'gửi thật':'dry-run')+'</b> · giãn <b>'+st.spacingMin+'–'+st.spacingMax+'s</b> · giới hạn <b>'+st.hourlyLimit+'/giờ</b> · worker <b>'+(st.autoChunkSec||20)+'s/'+esc(st.autoSttEngine||'faster-whisper')+'</b><br>Gemini: <b>'+(st.geminiConfigured?'đã cấu hình ••••'+esc(st.geminiKeyLast4||''):'chưa cấu hình')+'</b> · model <b>'+esc(st.geminiModel||'')+'</b>. Sửa xong bấm Lưu; chưa bấm thì chưa áp dụng.')}
+  <div class="cfggrid">
   <div class="cfgbox"><h4>Cài đặt luồng chạy</h4>
    <label>Chế độ gửi</label><select id="cfgMode" style="width:100%"><option value="dry_run" ${st.mode!=='eaa_live'?'selected':''}>Dry-run mô phỏng</option><option value="eaa_live" ${st.mode==='eaa_live'?'selected':''}>Gửi thật</option></select>
    <label>Giãn tối thiểu (giây)</label><input id="cfgSpMin" type="number" value="${st.spacingMin}" style="width:100%">
@@ -1072,25 +1134,27 @@ function openCfg(kind){const st=DATA[cur],isFb=cur==='fb';let title='',sub='',bo
    <p class="muted" style="margin:8px 0 0">Key lưu mã hoá phía server, giao diện chỉ hiện trạng thái + đuôi che. Chưa có key/lỗi Gemini thì tool fallback trích ý cụ thể, không sinh câu generic.</p>
    <div class="row" style="margin-top:10px"><button type="button" class="ghost" onclick="testGeminiAi(this)">Test Gemini thật (không gửi live)</button></div>
    <p class="muted" id="cfgGeminiTestOut" style="margin:8px 0 0">Test dùng transcript mẫu, không đưa comment vào hàng chờ.</p></div>
-  <div class="cfgbox full"><h4>Bảo mật hiển thị</h4><p class="muted" style="margin:0">Token/key chỉ hiện dạng che •••• + 4 ký tự cuối. Không hiển thị cookie, mật khẩu, token hay API key đầy đủ ở bất kỳ bảng/modal nào.</p></div></div>`;
+  <div class="cfgbox full"><h4>Bảo mật hiển thị</h4><p class="muted" style="margin:0">Token/key chỉ hiện dạng che •••• + 4 ký tự cuối. Không hiển thị cookie, mật khẩu, token hay API key đầy đủ ở bất kỳ bảng/modal nào.</p></div></div></div>`;
   save=async()=>{await api({action:'saveSettings',stream:cur,bankRatio:st.bankRatio,mode:$('cfgMode').value,spacingMin:+$('cfgSpMin').value,spacingMax:+$('cfgSpMax').value,hourlyLimit:+$('cfgHourly').value});
    await api({action:'saveAutoSettings',stream:cur,autoChunkSec:+$('cfgChunk').value,autoSttEngine:$('cfgStt').value,autoCommentsPerChunk:Math.min(2,Math.max(1,+$('cfgPerChunk').value||2)),commentsPerTranscript:Math.min(2,Math.max(1,+$('cfgPerTr').value||2)),lowercaseStart:$('cfgLower').checked,autoApprove:$('cfgAuto').checked});
    DATA=await api({action:'saveAiSettings',stream:cur,geminiApiKey:$('cfgGeminiKey').value,geminiModel:$('cfgGeminiModel').value,clearGeminiKey:$('cfgClearGeminiKey').checked});render()};}
  else if(kind==='interact'){title='Cấu hình tương tác';sub='Persona người xem, teencode và chuẩn dấu chấm cuối câu.';
-  body=`<div class="cfggrid">
+  body=`<div data-save-form>${savedLine('persona mặc định',savedAtOf(st,'worker'),'Đang áp dụng khi thêm Page mới: hiểu biết <b>'+(st.defaultPersonaKnowledge==='medium'?'trung':'thấp')+'</b> · gõ <b>'+(st.defaultPersonaSpelling==='correct'?'đúng dấu':'sai/thiếu dấu tự nhiên')+'</b>. Sửa xong bấm Lưu persona mặc định; chưa bấm thì chưa áp dụng.')}
+  <div class="cfggrid">
   <div class="cfgbox"><h4>Persona mặc định khi thêm Page</h4>
-   <label>Mức hiểu biết</label><select id="cfgKnow" style="width:100%"><option value="low">Hiểu biết thấp</option><option value="medium">Hiểu biết trung</option></select>
-   <label>Cách gõ</label><select id="cfgSpell" style="width:100%"><option value="natural">Sai/thiếu dấu tự nhiên</option><option value="correct">Đúng dấu</option></select>
+   <label>Mức hiểu biết</label><select id="cfgKnow" style="width:100%"><option value="low" ${st.defaultPersonaKnowledge!=='medium'?'selected':''}>Hiểu biết thấp</option><option value="medium" ${st.defaultPersonaKnowledge==='medium'?'selected':''}>Hiểu biết trung</option></select>
+   <label>Cách gõ</label><select id="cfgSpell" style="width:100%"><option value="natural" ${st.defaultPersonaSpelling!=='correct'?'selected':''}>Sai/thiếu dấu tự nhiên</option><option value="correct" ${st.defaultPersonaSpelling==='correct'?'selected':''}>Đúng dấu</option></select>
    <p class="muted">Persona từng Page sửa ở nút Sửa trên bảng Page, hoặc Bước 1.2. Người xem hiểu biết thấp: cấm thuật ngữ hoá học, hỏi đời thường.</p></div>
   <div class="cfgbox"><h4>Chuẩn comment cố định</h4>
    <p class="muted" style="margin:0">Mọi comment kết thúc bằng dấu <b>.</b> Một comment chỉ dùng <b>1 kiểu teencode</b> nhất quán (vd không → ko/k/kh chọn 1 kiểu cho cả câu), không trộn kiểu.</p>
    <label>Xem trước chuẩn hoá</label><div class="row"><input id="cfgPreview" placeholder="Vd: Chị ơi em không được?"><button class="alt" onclick="cfgPreviewNorm()">Xem trước</button></div>
    <p class="muted" id="cfgPreviewOut"></p></div>
   <div class="cfgbox full"><h4>Bảng teencode</h4><p class="muted" style="margin:0">Thêm/sửa quy tắc ở Bước 3.1 — bấm Sửa mở modal, nhiều cách viết ngăn bằng dấu /.</p>
-   <button class="ghost" onclick="closeCfg();go(3)">Mở bảng teencode (Bước 3)</button></div></div>`;
-  saveLabel='Đóng';save=async()=>{};}
+   <button class="ghost" onclick="closeCfg();go(3)">Mở bảng teencode (Bước 3)</button></div></div></div>`;
+  saveLabel='Lưu persona mặc định';save=async()=>{DATA=await api({action:'saveAutoSettings',stream:cur,autoChunkSec:st.autoChunkSec,autoSttEngine:st.autoSttEngine,autoCommentsPerChunk:st.autoCommentsPerChunk,commentsPerTranscript:st.commentsPerTranscript,lowercaseStart:st.lowercaseStart,autoApprove:st.autoApprove,defaultPersonaKnowledge:$('cfgKnow').value,defaultPersonaSpelling:$('cfgSpell').value});render()};}
  else if(kind==='script'){title='Kịch bản live';sub='Link livestream + kho comment lưu cố định, lần sau mở tool dùng tiếp.';
-  body=`<div class="cfggrid">
+  body=`<div data-save-form>${st.liveUrl?savedLine('phiên live + kho/tỉ lệ',Math.max(savedAtOf(st,'live'),savedAtOf(st,'bank'),savedAtOf(st,'settings')),'Phiên đang set: <b>'+esc(st.liveTitle||'Phiên live')+'</b> · mã live <b>'+esc(st.liveObjectId||'chưa tách được')+'</b> · '+(st.runState==='running'?'ĐANG CHẠY':st.runState==='paused'?'TẠM DỪNG':'ĐÃ LƯU, CHƯA CHẠY')+'<br>Link: '+esc(st.liveUrl)+'<br>Kho <b>'+st.bank.length+' câu</b> · tỉ lệ kho <b>'+st.bankRatio+'%</b>. Sửa xong bấm Lưu; chưa bấm thì chưa áp dụng.'):noneLine('phiên live','Dán link livestream rồi bấm Lưu; chưa bấm thì chưa lưu phiên.')}
+  <div class="cfggrid">
   <div class="cfgbox"><h4>Phiên live</h4>
    <label>Link livestream</label><input id="cfgLiveUrl" value="${esc(st.liveUrl)}" placeholder="Link livestream" style="width:100%">
    <label>Tên live</label><input id="cfgLiveTitle" value="${esc(st.liveTitle)}" placeholder="Tên live" style="width:100%">
@@ -1101,18 +1165,19 @@ function openCfg(kind){const st=DATA[cur],isFb=cur==='fb';let title='',sub='',bo
    <p class="muted">Kho: <b>${st.bank.length} câu</b> (${st.bank.filter(b=>!b.used&&b.enabled!==false).length} chưa dùng · ${st.bank.filter(b=>b.used).length} đã dùng). Câu đã dùng không lặp; hết kho tự chạy 100% theo host.</p>
    <button class="ghost" onclick="resetBankAsk()">Reset kho đã dùng (dùng lại từ đầu)</button></div>
   <div class="cfgbox full"><h4>Nội dung kho comment cố định — thêm câu mới (mỗi dòng 1 câu, trùng tự bỏ qua)</h4>
-   <textarea id="cfgBank" rows="8" style="width:100%" placeholder="Dán thêm câu mới vào kho cố định…"></textarea></div></div>`;
+   <textarea id="cfgBank" rows="8" style="width:100%" placeholder="Dán thêm câu mới vào kho cố định…"></textarea></div></div></div>`;
   save=async()=>{await api({action:'saveSession',stream:cur,liveUrl:$('cfgLiveUrl').value,liveTitle:$('cfgLiveTitle').value,liveObjectId:$('cfgLiveId').value});
    DATA=await api({action:'saveBankSettings',stream:cur,text:$('cfgBank').value,bankRatio:+$('cfgRatio').value,mode:st.mode,spacingMin:st.spacingMin,spacingMax:st.spacingMax,hourlyLimit:st.hourlyLimit});render()};}
  else if(kind==='addPage'){title=isFb?'Thêm Page':'Thêm tài khoản TikTok';sub=isFb?'Token dán thẳng vào ô mật khẩu này, lưu xong chỉ hiện dạng che.':'Mỗi tài khoản dùng 1 profile trình duyệt đã đăng nhập sẵn ở worker; nhập @username hoặc link profile để điều phối hai tài khoản tool không dùng trùng đích.';
-  body=`<div class="cfggrid"><div class="cfgbox full">
+  body=`<div data-save-form>${savedLine(isFb?'danh sách Page/token/persona':'danh sách tài khoản TikTok/persona',savedAtOf(st,'pages'),'Hiện có <b>'+st.pages.length+' '+(isFb?'Page':'tài khoản')+'</b> · '+st.pages.filter(x=>x.enabled).length+' đang Mở. Điền form rồi bấm Thêm + kiểm tra; chưa bấm thì chưa vào bảng.')}
+  <div class="cfggrid"><div class="cfgbox full">
    <label>Tên ${isFb?'Page':'tài khoản'}</label><input id="cfgPName" style="width:100%" placeholder="Tên hiển thị">
    <label>${isFb?'Graph ID hoặc Link Page':'Link profile'}</label><input id="cfgPUrl" style="width:100%" placeholder="${isFb?'https://… hoặc 1597863020067377':'https://…'}">
    ${isFb?'<label>Token EAA (ô mật khẩu, không hiện lại)</label><input id="cfgPToken" type="password" autocomplete="off" style="width:100%" placeholder="Dán token vào đây">':''}
-   <label>Persona</label><div class="row"><select id="cfgPKnow"><option value="low">Hiểu biết thấp</option><option value="medium">Hiểu biết trung</option></select>
-   <select id="cfgPSpell"><option value="natural">Sai/thiếu dấu tự nhiên</option><option value="correct">Đúng dấu</option></select>
+   <label>Persona</label><div class="row"><select id="cfgPKnow"><option value="low" ${st.defaultPersonaKnowledge!=='medium'?'selected':''}>Hiểu biết thấp</option><option value="medium" ${st.defaultPersonaKnowledge==='medium'?'selected':''}>Hiểu biết trung</option></select>
+   <select id="cfgPSpell"><option value="natural" ${st.defaultPersonaSpelling!=='correct'?'selected':''}>Sai/thiếu dấu tự nhiên</option><option value="correct" ${st.defaultPersonaSpelling==='correct'?'selected':''}>Đúng dấu</option></select>
    <input id="cfgPProfile" placeholder="Nghề / độ tuổi"><input id="cfgPNotes" placeholder="Thói quen riêng"></div>
-  </div></div>`;
+  </div></div></div>`;
   saveLabel='Thêm + kiểm tra';save=async()=>{const pageUrl=$('cfgPUrl').value.trim();DATA=await api({action:'addPage',stream:cur,name:$('cfgPName').value.trim(),url:pageUrl,graphId:fbGraphIdInput(pageUrl),token:$('cfgPToken')?$('cfgPToken').value:'',personaKnowledge:$('cfgPKnow').value,personaSpelling:$('cfgPSpell').value,personaProfile:$('cfgPProfile').value,personaNotes:$('cfgPNotes').value});render()};}
  else{title='Tiện ích';sub='Thao tác nhanh hàng đợi, log và làm mới dữ liệu.';
   body=`<div class="cfggrid">
@@ -1126,15 +1191,16 @@ function openCfg(kind){const st=DATA[cur],isFb=cur==='fb';let title='',sub='',bo
    <button class="red" onclick="clearLogsAsk()">Xoá log</button></div></div></div>`;
   saveLabel='Đóng';save=async()=>{};}
  $('cfgTitle').textContent=title;$('cfgSub').textContent=sub;$('cfgBody').innerHTML=body;
- $('cfgSave').textContent=saveLabel;cfgSaveFn=save;$('cfgModal').hidden=false;
+ $('cfgBody').querySelectorAll('input,textarea,select').forEach(el=>{if(el.id!=='cfgPreview')el.dataset.saveField=''});
+ $('cfgSave').textContent=saveLabel;cfgSaveFn=save;$('cfgModal').hidden=false;initSaveForms($('cfgBody'));refreshSaveForms($('cfgBody'));
  const f=$('cfgBody').querySelector('input,textarea,select');if(f)f.focus();
 }
 async function cfgPreviewNorm(){const j=await act({action:'previewNormalize',stream:cur,text:$('cfgPreview').value});if(j&&$('cfgPreviewOut'))$('cfgPreviewOut').textContent=j.text}
 $('cfgClose').addEventListener('click',closeCfg);
 $('cfgCancel').addEventListener('click',closeCfg);
 $('cfgModal').addEventListener('click',e=>{if(e.target===$('cfgModal'))closeCfg()});
-$('cfgSave').addEventListener('click',async()=>{if(!cfgSaveFn)return closeCfg();const b=$('cfgSave');b.disabled=true;
- try{await cfgSaveFn();closeCfg()}catch(e){infoModal('Có lỗi xảy ra',e.message)}finally{b.disabled=false}});
+$('cfgSave').addEventListener('click',async()=>{if(!cfgSaveFn)return closeCfg();const b=$('cfgSave'),label=b.textContent;b.disabled=true;b.textContent='Đang lưu…';
+ try{await cfgSaveFn();if(label!=='Đóng')toast('Đã lưu lúc '+new Date().toLocaleTimeString('vi-VN'));closeCfg()}catch(e){infoModal('Có lỗi xảy ra',e.message)}finally{b.disabled=false;b.textContent=label}});
 /* Tự gửi comment tới giờ khi đang chạy + làm mới nhẹ, không phá chữ đang gõ */
 let dispatchBusy=false;
 async function dispatchDueAuto(){if(!DATA||dispatchBusy)return;

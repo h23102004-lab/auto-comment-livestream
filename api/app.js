@@ -225,11 +225,21 @@ function streamDef(platform) {
     lastPageIdx: -1, hostCount: 0, bankCount: 0, sessionStartedAt: 0, lastScheduledAt: 0,
     autoApprove: true, autoChunkSec: 20, autoSttEngine: 'faster-whisper', autoCommentsPerChunk: 2,
     commentsPerTranscript: 2, lowercaseStart: true, speed: 1,
+    defaultPersonaKnowledge: 'low', defaultPersonaSpelling: 'natural',
     geminiApiKey: '', geminiKeyLast4: '', geminiModel: DEFAULT_GEMINI_MODEL,
+    savedAt: { live: 0, pages: 0, bank: 0, settings: 0, worker: 0, ai: 0, rules: 0 },
     rules: [['chị', ['cj', 'c']], ['anh', ['a']], ['em', ['e']], ['không', ['ko', 'k', 'kh']],
       ['mình', ['mk']], ['được', ['đc']], ['với', ['vs']], ['luôn', ['lun']]]
       .map((r, i) => ({ id: 'r' + i, fromText: r[0], toText: r[1][0], toVariants: r[1], enabled: true })),
   };
+}
+function markSaved(st, ...keys) {
+  st.savedAt ||= { live: 0, pages: 0, bank: 0, settings: 0, worker: 0, ai: 0, rules: 0 };
+  const at = now();
+  for (const k of keys) st.savedAt[k] = at;
+  if (keys.includes('live')) st.liveSavedAt = at;
+  if (keys.includes('bank')) st.bankUpdatedAt = at;
+  return at;
 }
 function parseVariants(v) {
   const raw = Array.isArray(v) ? v.flatMap(x => String(x).split(/[,;/\n]/)) : String(v || '').split(/[,;/\n]/);
@@ -277,6 +287,7 @@ function ws(s, email) {
     st.autoCommentsPerChunk = clampCommentLimit(st.autoCommentsPerChunk);
     st.commentsPerTranscript = clampCommentLimit(st.commentsPerTranscript);
     st.geminiModel = validGeminiModel(st.geminiModel);
+    st.savedAt = { live: st.liveSavedAt || 0, pages: 0, bank: st.bankUpdatedAt || 0, settings: 0, worker: 0, ai: 0, rules: 0, ...(st.savedAt || {}) };
     if (st.geminiApiKey && !isEncrypted(st.geminiApiKey)) st.geminiApiKey = encryptToken(st.geminiApiKey);
     if (st.geminiApiKey && !st.geminiKeyLast4) st.geminiKeyLast4 = decryptToken(st.geminiApiKey).slice(-4);
     if (!st.geminiApiKey && st.geminiKeyLast4) st.geminiKeyLast4 = '';
@@ -298,6 +309,7 @@ function ws(s, email) {
       const personaStyle = pagePersonaStyle(pg);
       pg.personaVoice ??= personaStyle.id; pg.personaTypingStyle ??= personaStyle.typing;
       pg.sentCount ??= st.queue.filter(q => q.pageId === pg.id && q.status === 'sent').length;
+      pg.updatedAt ??= pg.verifiedAt || 0;
       pg.verificationStatus ??= (pg.token ? 'verified' : 'awaiting_token'); pg.tokenError ??= '';
       if (pg.token && !isEncrypted(pg.token)) pg.token = encryptToken(pg.token); // migrate plaintext
     }
@@ -2445,23 +2457,24 @@ function adminStreamSummary(st) {
   const ai = geminiKeyInfo(st);
   return {
     platform: st.platform, runState: st.runState, mode: st.mode,
-    liveUrl: st.liveUrl || '', liveTitle: st.liveTitle || '',
+    liveUrl: st.liveUrl || '', liveTitle: st.liveTitle || '', liveObjectId: st.liveObjectId || '', liveSavedAt: st.liveSavedAt || 0,
+    bankUpdatedAt: st.bankUpdatedAt || 0, savedAt: st.savedAt || {},
     pages: (st.pages || []).map(pg => ({
       id: pg.id, name: pg.name, graphId: pg.graphId || '', username: pg.username || '',
       enabled: !!pg.enabled, verificationStatus: pg.verificationStatus || '', personaKnowledge: pg.personaKnowledge || '', personaSpelling: pg.personaSpelling || '', personaProfile: pg.personaProfile || '', personaNotes: pg.personaNotes || '', personaVoice: pg.personaVoice || '', personaTypingStyle: pg.personaTypingStyle || '',
-      hasToken: !!pg.token, tokenLast4: pg.tokenLast4 || '', sentCount: pg.sentCount || 0,
+      hasToken: !!pg.token, tokenLast4: pg.tokenLast4 || '', sentCount: pg.sentCount || 0, updatedAt: pg.updatedAt || pg.verifiedAt || 0, verifiedAt: pg.verifiedAt || 0,
     })),
     bank: {
       total: (st.bank || []).length,
       enabled: (st.bank || []).filter(x => x.enabled !== false).length,
       used: (st.bank || []).filter(x => x.used).length,
-      items: (st.bank || []).slice(0, 200).map(x => ({ id: x.id, text: x.text, enabled: x.enabled !== false, used: !!x.used })),
+      items: (st.bank || []).slice(0, 200).map(x => ({ id: x.id, text: x.text, enabled: x.enabled !== false, used: !!x.used, updatedAt: x.updatedAt || x.createdAt || 0 })),
     },
     queue: (st.queue || []).filter(q => ['pending', 'dispatching'].includes(q.status)).slice(0, 100)
       .map(q => ({ id: q.id, text: q.text, status: q.status, pageName: q.pageName || '', scheduledAt: q.scheduledAt || 0, source: q.source || '' })),
     logs: (st.logs || []).slice(0, 100).map(x => ({ id: x.id, at: x.at, level: x.level, message: x.message })),
-    settings: { bankRatio: st.bankRatio, spacingMin: st.spacingMin, spacingMax: st.spacingMax, hourlyLimit: st.hourlyLimit, autoChunkSec: st.autoChunkSec, commentsPerTranscript: st.commentsPerTranscript, autoCommentsPerChunk: st.autoCommentsPerChunk },
-    rules: (st.rules || []).map(r => ({ id: r.id, fromText: r.fromText, toText: r.toText, toVariants: r.toVariants || [], enabled: r.enabled !== false })),
+    settings: { bankRatio: st.bankRatio, spacingMin: st.spacingMin, spacingMax: st.spacingMax, hourlyLimit: st.hourlyLimit, autoChunkSec: st.autoChunkSec, commentsPerTranscript: st.commentsPerTranscript, autoCommentsPerChunk: st.autoCommentsPerChunk, defaultPersonaKnowledge: st.defaultPersonaKnowledge || 'low', defaultPersonaSpelling: st.defaultPersonaSpelling || 'natural' },
+    rules: (st.rules || []).map(r => ({ id: r.id, fromText: r.fromText, toText: r.toText, toVariants: r.toVariants || [], enabled: r.enabled !== false, updatedAt: r.updatedAt || 0 })),
     gemini: { configured: ai.configured, source: ai.source, last4: ai.last4, model: ai.model },
   };
 }
@@ -2472,6 +2485,8 @@ function adminOverview(s) {
       return {
         email, maskedEmail: maskEmail(email), role: accountRole(s, email), disabled: !!s.users[email]?.disabled,
         hasPassword: !!s.users[email]?.hash, createdAt: s.users[email]?.createdAt || 0,
+        updatedAt: s.users[email]?.updatedAt || s.users[email]?.createdAt || 0,
+        passwordChangedAt: s.users[email]?.passwordChangedAt || 0,
         sessionsRevokedBefore: s.users[email]?.sessionsRevokedBefore || 0,
         fb: adminStreamSummary(w.fb), tiktok: adminStreamSummary(w.tiktok),
       };
@@ -2600,7 +2615,7 @@ async function runHandler(req, res, parsedBody) {
       if (!sess) { if (migrated) await save(s); return send(200, { authed: false }); }
       const w = ws(s, sess.email);
       if (migrated) await save(s);
-      return send(200, { authed: true, email: sess.email, role: accountRole(s, sess.email), otpVerified: sess.authLevel === 'otp', fb: pubStream(w.fb, coordOpts(s, sess.email)), tiktok: pubStream(w.tiktok, coordOpts(s, sess.email)) });
+      return send(200, { authed: true, email: sess.email, role: accountRole(s, sess.email), otpVerified: sess.authLevel === 'otp', passwordChangedAt: s.users[sess.email]?.passwordChangedAt || 0, accountUpdatedAt: s.users[sess.email]?.updatedAt || s.users[sess.email]?.createdAt || 0, fb: pubStream(w.fb, coordOpts(s, sess.email)), tiktok: pubStream(w.tiktok, coordOpts(s, sess.email)) });
     }
 
     const b = parsedBody ?? {};
@@ -2761,7 +2776,7 @@ async function runHandler(req, res, parsedBody) {
         return failReset();
       }
       const changedAt = now();
-      s.users[email] = { ...(s.users[email] || {}), hash: hashPassword(newPassword), passwordChangedAt: changedAt, sessionsRevokedBefore: changedAt + 1 };
+      s.users[email] = { ...(s.users[email] || {}), hash: hashPassword(newPassword), passwordChangedAt: changedAt, updatedAt: changedAt, sessionsRevokedBefore: changedAt + 1 };
       delete s.passwordResetOtp[email];
       delete s.adminOtp[email];
       for (const attemptKey of Object.keys(s.loginAttempts)) {
@@ -2992,7 +3007,7 @@ async function runHandler(req, res, parsedBody) {
       delete s.loginAttempts[key];
       delete s.adminOtp[email];
       await save(s);
-      return send(200, { ok: true, passwordChanged: true }, {
+      return send(200, { ok: true, passwordChanged: true, passwordChangedAt: changedAt }, {
         'Set-Cookie': `session=${encodeURIComponent(makeSession(email, changedAt + 1, sess.authLevel))}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=43200`,
       });
     }
@@ -3039,7 +3054,7 @@ async function runHandler(req, res, parsedBody) {
         if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(targetEmail)) return send(400, { error: 'Email tài khoản chưa hợp lệ' });
         if (accountRole(s, targetEmail)) return send(409, { error: 'Tài khoản đã tồn tại' });
         if (password.length < 8) return send(400, { error: 'Mật khẩu tạm cần từ 8 ký tự' });
-        s.users[targetEmail] = { hash: hashPassword(password), role, disabled: false, createdAt: now(), createdBy: maskEmail(email) };
+        const createdAt = now(); s.users[targetEmail] = { hash: hashPassword(password), role, disabled: false, createdAt, updatedAt: createdAt, passwordChangedAt: createdAt, createdBy: maskEmail(email) };
         ws(s, targetEmail);
         auditAdmin(s, email, 'create_account', maskEmail(targetEmail), `role=${role}`);
         await save(s);
@@ -3054,7 +3069,7 @@ async function runHandler(req, res, parsedBody) {
         if (targetEmail === email && (role !== 'admin' || disabled)) return send(400, { error: 'Không thể tự hạ quyền hoặc khóa tài khoản quản trị đang dùng' });
         if (accountRole(s, targetEmail) === 'admin' && (role !== 'admin' || disabled) && admins.length <= 1)
           return send(400, { error: 'Không thể hạ quyền/khóa quản trị viên cuối cùng' });
-        s.users[targetEmail] = { ...(s.users[targetEmail] || {}), role, disabled, sessionsRevokedBefore: now() + 1 };
+        const updatedAt = now(); s.users[targetEmail] = { ...(s.users[targetEmail] || {}), role, disabled, updatedAt, sessionsRevokedBefore: updatedAt + 1 };
         delete s.adminOtp[targetEmail];
         auditAdmin(s, email, 'update_account', maskEmail(targetEmail), `role=${role};disabled=${disabled}`);
         await save(s);
@@ -3097,9 +3112,10 @@ async function runHandler(req, res, parsedBody) {
             enabled: r.enabled !== false,
           })).filter(r => r.fromText && r.toVariants.length);
           targetStream.liveCoordKey = streamCoordinationKey(targetStream);
+          markSaved(targetStream, 'settings', 'live', 'ai', 'rules');
         } else if (b.action === 'adminBankAction') {
           if (b.op === 'add') addBankLines(targetStream, b.text);
-          else if (b.op === 'resetUsed') targetStream.bank.forEach(x => { x.used = false; x.usedAt = 0; });
+          else if (b.op === 'resetUsed') targetStream.bank.forEach(x => { x.used = false; x.usedAt = 0; x.updatedAt = now(); });
           else {
             const item = targetStream.bank.find(x => x.id === b.id);
             if (!item && b.op !== 'delete') return send(404, { error: 'Không thấy câu kho' });
@@ -3111,7 +3127,7 @@ async function runHandler(req, res, parsedBody) {
               item.updatedAt = now();
             }
           }
-          targetStream.bankUpdatedAt = now();
+          markSaved(targetStream, 'bank');
         } else if (b.action === 'adminPageAction') {
           const page = targetStream.pages.find(x => x.id === b.id);
           if (!page) return send(404, { error: 'Không thấy Page/tài khoản' });
@@ -3131,6 +3147,7 @@ async function runHandler(req, res, parsedBody) {
               page.token = encryptToken(plainToken); page.tokenLast4 = plainToken.slice(-4);
             }
             if (b.clearToken) { page.token = ''; page.tokenLast4 = ''; page.verificationStatus = 'awaiting_token'; }
+            page.updatedAt = now();
           }
         } else if (b.action === 'adminQueueAction') {
           if (b.op === 'clearDone') targetStream.queue = targetStream.queue.filter(q => ['pending','dispatching'].includes(q.status));
@@ -3142,6 +3159,7 @@ async function runHandler(req, res, parsedBody) {
             else if (b.op === 'update' && item.status === 'pending') item.text = String(b.text || item.text).slice(0, 500);
           }
         } else if (b.action === 'adminClearLogs') targetStream.logs = [];
+        if (b.action === 'adminPageAction') markSaved(targetStream, 'pages');
         auditAdmin(s, email, b.action, `${maskEmail(targetEmail)}/${streamKey}`, String(b.op || ''));
         pruneAll(s); await save(s);
         return send(200, { ok: true, admin: adminOverview(s) });
@@ -3163,7 +3181,7 @@ async function runHandler(req, res, parsedBody) {
         return send(a.lockedUntil > now() ? 429 : 403, { error: 'Mật khẩu quản trị hiện tại chưa đúng' });
       }
       const changedAt = now();
-      s.users[targetEmail] = { ...(s.users[targetEmail] || {}), hash: hashPassword(newPassword), passwordChangedAt: changedAt, sessionsRevokedBefore: changedAt + 1 };
+      s.users[targetEmail] = { ...(s.users[targetEmail] || {}), hash: hashPassword(newPassword), passwordChangedAt: changedAt, updatedAt: changedAt, sessionsRevokedBefore: changedAt + 1 };
       delete s.adminOtp[targetEmail];
       delete s.loginAttempts[key]; auditAdmin(s, email, 'reset_password', maskEmail(targetEmail));
       await save(s);
@@ -3180,7 +3198,7 @@ async function runHandler(req, res, parsedBody) {
         const fromUrl = parseFbId(st.liveUrl);
         if (fromUrl.id) manual = ''; // mã tách từ link mới thắng mã cũ còn trong ô
       }
-      st.liveSavedAt = now();
+      markSaved(st, 'live');
       if (st.platform === 'tiktok') {
         if (manual && !/^\d{5,}$/.test(manual))
           return send(400, { error: 'Room ID TikTok phải là dãy số (từ 5 chữ số), hoặc để trống để tách từ link live' });
@@ -3255,7 +3273,7 @@ async function runHandler(req, res, parsedBody) {
       if (b.spacingMax !== undefined) st.spacingMax = Math.max(st.spacingMin, Math.min(3600, +b.spacingMax || st.spacingMax || 90));
       if (b.hourlyLimit !== undefined) st.hourlyLimit = Math.max(1, Math.min(1000, +b.hourlyLimit || st.hourlyLimit || 30));
       if (b.mode) st.mode = b.mode === 'eaa_live' ? 'eaa_live' : 'dry_run';
-      st.bankUpdatedAt = now();
+      markSaved(st, 'bank', 'settings');
       log(st, 'ok', `Lưu kho cố định: +${added} câu mới, tổng ${st.bank.length} câu, tỉ lệ kho ${st.bankRatio}%`);
     } else if (b.action === 'addPages') {
       // Nạp hàng loạt (quy mô ~80 Page): 1 request, lỗi từng Page không hỏng cả lô,
@@ -3271,7 +3289,7 @@ async function runHandler(req, res, parsedBody) {
           personaKnowledge: entry?.personaKnowledge || 'low', personaSpelling: entry?.personaSpelling || 'natural',
           personaProfile: entry?.personaProfile || '', personaNotes: entry?.personaNotes || '', note: entry?.note || '',
           personaVoice: entry?.personaVoice || '', personaTypingStyle: entry?.personaTypingStyle || '',
-          sentCount: 0, verificationStatus: plainToken ? 'verified' : 'awaiting_token', tokenError: '',
+          sentCount: 0, verificationStatus: plainToken ? 'verified' : 'awaiting_token', tokenError: '', updatedAt: now(),
           username: st.platform === 'tiktok' ? tiktokUsername(entry) : '',
         };
         try {
@@ -3289,6 +3307,7 @@ async function runHandler(req, res, parsedBody) {
           results.push({ name: page.name, graphId: page.graphId, username: page.username || '', ok: true });
         } catch (e) { results.push({ name: page.name, ok: false, error: String(e.message || e) }); }
       }
+      if (results.some(r => r.ok)) markSaved(st, 'pages');
       extra = { bulkResults: results, addedPages: results.filter(r => r.ok).length };
       log(st, 'ok', `Nạp hàng loạt: +${extra.addedPages}/${list.length} Page (tổng ${st.pages.length})`);
     } else if (b.action === 'bulkPages') {
@@ -3308,6 +3327,7 @@ async function runHandler(req, res, parsedBody) {
           if (!p.enabled && bulkCtx) releaseCoordinationLease(bulkCtx, p);
         }
       }
+      if (changed) { for (const p of st.pages) if (ids.has(p.id)) p.updatedAt = now(); markSaved(st, 'pages'); }
       extra = { changed };
     } else if (b.action === 'bulkBank') {
       const ids = new Set(Array.isArray(b.ids) ? b.ids : []);
@@ -3318,7 +3338,7 @@ async function runHandler(req, res, parsedBody) {
       } else {
         for (const x of st.bank) if (ids.has(x.id)) { x.enabled = !!b.enabled; x.updatedAt = now(); changed++; }
       }
-      st.bankUpdatedAt = now(); extra = { changed };
+      markSaved(st, 'bank'); extra = { changed };
     } else if (b.action === 'addPage') {
       if (st.pages.length >= MAX_PAGES) return send(400, { error: 'Đã đạt trần ' + MAX_PAGES + ' Page' });
       const plainToken = String(b.token || '').trim();
@@ -3329,7 +3349,7 @@ async function runHandler(req, res, parsedBody) {
         personaKnowledge: b.personaKnowledge || 'low', personaSpelling: b.personaSpelling || 'natural',
         personaProfile: b.personaProfile || '', personaNotes: b.personaNotes || '', note: b.note || '',
         personaVoice: b.personaVoice || '', personaTypingStyle: b.personaTypingStyle || '',
-        sentCount: 0, verificationStatus: plainToken ? 'verified' : 'awaiting_token', tokenError: '', tokenLast4: plainToken.slice(-4),
+        sentCount: 0, verificationStatus: plainToken ? 'verified' : 'awaiting_token', tokenError: '', tokenLast4: plainToken.slice(-4), updatedAt: now(),
         username: st.platform === 'tiktok' ? tiktokUsername(b) : '',
       };
       if (st.platform === 'facebook' && plainToken) {
@@ -3342,25 +3362,25 @@ async function runHandler(req, res, parsedBody) {
         ? st.pages.find(x => pageCoordKey(x, 'tiktok') && pageCoordKey(x, 'tiktok') === pageCoordKey(page, 'tiktok'))
         : dupGraphId(st, page.graphId);
       if (dupPage) return send(400, { error: (st.platform === 'tiktok' ? 'Tài khoản TikTok' : 'Page') + ' đã có trong tool: ' + dupPage.name + ' — không thêm trùng' });
-      st.pages.push(page);
+      st.pages.push(page); markSaved(st, 'pages');
       log(st, 'ok', 'Thêm ' + (st.platform === 'facebook' ? 'Page ' : 'tài khoản ') + page.name);
     } else if (b.action === 'togglePage') {
       const p = st.pages.find(x => x.id === b.id);
-      if (p) { p.enabled = !p.enabled; if (!p.enabled) { const c = coordinationContext(st, coordOpts(s, email)); if (c) releaseCoordinationLease(c, p); } }
+      if (p) { p.enabled = !p.enabled; p.updatedAt = now(); markSaved(st, 'pages'); if (!p.enabled) { const c = coordinationContext(st, coordOpts(s, email)); if (c) releaseCoordinationLease(c, p); } }
     } else if (b.action === 'deletePage') {
       const deleting = st.pages.find(x => x.id === b.id);
       if (deleting) { const c = coordinationContext(st, coordOpts(s, email)); if (c) releaseCoordinationLease(c, deleting); }
-      st.pages = st.pages.filter(x => x.id !== b.id);
+      st.pages = st.pages.filter(x => x.id !== b.id); markSaved(st, 'pages');
       for (const q of st.queue) if (q.status === 'pending' && q.pageId === b.id) {
         q.status = 'cancelled'; q.failedAt = now(); q.error = 'Page đã bị xoá trước khi gửi';
       }
     } else if (b.action === 'saveBank') {
       const added = addBankLines(st, b.text);
-      st.bankUpdatedAt = now();
+      markSaved(st, 'bank');
       log(st, 'ok', `Lưu kho cố định: +${added} câu mới, tổng ${st.bank.length} câu`);
     } else if (b.action === 'resetBank') {
       st.bank.forEach(x => { x.used = false; x.usedAt = 0; x.updatedAt = now(); });
-      st.bankUpdatedAt = now(); log(st, 'info', 'Reset trạng thái đã dùng của kho cố định');
+      markSaved(st, 'bank'); log(st, 'info', 'Reset trạng thái đã dùng của kho cố định');
     } else if (b.action === 'addTranscript') {
       if (isSkippableTranscript(b.text)) { extra = { skipped: true, dispatched: [] }; pruneAll(s); await save(s); return send(200, { ok: true, ...extra, fb: pubStream(w.fb, coordOpts(s, email)), tiktok: pubStream(w.tiktok, coordOpts(s, email)) }); }
       const recentTranscripts = st.transcripts.slice(0, 4).map(t => t.text);
@@ -3429,6 +3449,7 @@ async function runHandler(req, res, parsedBody) {
           p.token = ''; p.tokenLast4 = ''; p.verificationStatus = 'awaiting_token'; p.tokenError = '';
         }
       }
+      if (p) { p.updatedAt = now(); markSaved(st, 'pages'); }
     } else if (b.action === 'verifyPage') {
       const p = st.pages.find(x => x.id === b.id);
       const token = decryptToken(p?.token);
@@ -3444,9 +3465,10 @@ async function runHandler(req, res, parsedBody) {
         else { p.verificationStatus = 'verified'; p.tokenError = ''; p.graphId = j.id; p.verifiedAt = now(); }
         log(st, 'ok', 'Token ' + p.name + ' kiểm tra đạt (Graph ID ' + j.id + ')');
       }
+      if (p) { p.updatedAt = now(); markSaved(st, 'pages'); }
     } else if (b.action === 'removeToken') {
       const p = st.pages.find(x => x.id === b.id);
-      if (p) { p.token = ''; p.tokenLast4 = ''; p.verificationStatus = 'awaiting_token'; }
+      if (p) { p.token = ''; p.tokenLast4 = ''; p.verificationStatus = 'awaiting_token'; p.updatedAt = now(); markSaved(st, 'pages'); }
     } else if (b.action === 'saveAutoSettings') {
       st.autoChunkSec = Math.max(15, Math.min(30, +b.autoChunkSec || 20));
       st.autoSttEngine = b.autoSttEngine === 'phowhisper' ? 'phowhisper' : 'faster-whisper';
@@ -3455,6 +3477,9 @@ async function runHandler(req, res, parsedBody) {
       st.lowercaseStart = !!b.lowercaseStart;
       st.speed = Math.max(0.25, Math.min(4, +b.speed || 1));
       st.autoApprove = b.autoApprove !== false;
+      if (b.defaultPersonaKnowledge) st.defaultPersonaKnowledge = b.defaultPersonaKnowledge === 'medium' ? 'medium' : 'low';
+      if (b.defaultPersonaSpelling) st.defaultPersonaSpelling = b.defaultPersonaSpelling === 'correct' ? 'correct' : 'natural';
+      markSaved(st, 'worker');
       log(st, 'info', 'Lưu cấu hình tự động hoá worker');
     } else if (b.action === 'saveAiSettings') {
       st.geminiModel = validGeminiModel(b.geminiModel);
@@ -3469,8 +3494,9 @@ async function runHandler(req, res, parsedBody) {
         st.geminiKeyLast4 = key.slice(-4);
         log(st, 'ok', 'Đã lưu Gemini API key (mã hoá, chỉ hiện đuôi che)');
       }
+      markSaved(st, 'ai');
       const ai = geminiKeyInfo(st);
-      extra = { geminiConfigured: ai.configured, geminiKeySource: ai.source, geminiKeyLast4: ai.last4, geminiModel: ai.model };
+      extra = { geminiConfigured: ai.configured, geminiKeySource: ai.source, geminiKeyLast4: ai.last4, geminiModel: ai.model, savedAt: st.savedAt };
     } else if (b.action === 'testGemini') {
       const result = await testGemini(st, { text: b.text });
       const ai = geminiKeyInfo(st);
@@ -3485,10 +3511,11 @@ async function runHandler(req, res, parsedBody) {
       if (!fromText || !toVariants.length) return send(400, { error: 'Nhập đủ Từ gốc và ít nhất 1 cách viết thay (nhiều cách ngăn bằng dấu /).' });
       if (b.id) {
         const r = st.rules.find(x => x.id === b.id);
-        if (r) Object.assign(r, { fromText, toText: toVariants[0], toVariants, enabled: b.enabled !== false });
-      } else st.rules.push({ id: id(), fromText, toText: toVariants[0], toVariants, enabled: true });
+        if (r) Object.assign(r, { fromText, toText: toVariants[0], toVariants, enabled: b.enabled !== false, updatedAt: now() });
+      } else st.rules.push({ id: id(), fromText, toText: toVariants[0], toVariants, enabled: true, updatedAt: now() });
+      markSaved(st, 'rules');
     } else if (b.action === 'deleteRule') {
-      st.rules = st.rules.filter(x => x.id !== b.id);
+      st.rules = st.rules.filter(x => x.id !== b.id); markSaved(st, 'rules');
     } else if (b.action === 'previewNormalize') {
       const page = b.pageId ? st.pages.find(p => p.id === b.pageId) : null;
       return send(200, { ok: true, text: normalize(b.text, st, page) });
@@ -3498,10 +3525,10 @@ async function runHandler(req, res, parsedBody) {
         if (b.text !== undefined) x.text = b.text;
         if (b.enabled !== undefined) x.enabled = b.enabled;
         if (b.used !== undefined) { x.used = b.used; x.usedAt = b.used ? now() : 0; }
-        x.updatedAt = now(); st.bankUpdatedAt = now();
+        x.updatedAt = now(); markSaved(st, 'bank');
       }
     } else if (b.action === 'deleteBank') {
-      st.bank = st.bank.filter(x => x.id !== b.id); st.bankUpdatedAt = now();
+      st.bank = st.bank.filter(x => x.id !== b.id); markSaved(st, 'bank');
     } else if (b.action === 'updateQueue') {
       const q = st.queue.find(x => x.id === b.id);
       if (q && q.status === 'pending') q.text = normalize(b.text, st, st.pages.find(p => p.id === q.pageId));
@@ -3531,7 +3558,7 @@ export const _test = {
   clampCommentLimit, transcriptCommentCount, extractHostEntities, hostSpecificComments,
   analyzeHostTranscript, isCtaOnlyTranscript, isCtaNonsenseComment,
   MIN_COMMENTS_PER_TRANSCRIPT, MAX_COMMENTS_PER_TRANSCRIPT,
-  geminiKeyInfo, validGeminiModel, buildGeminiPrompt, validateAiComments,
+  geminiKeyInfo, validGeminiModel, markSaved, buildGeminiPrompt, validateAiComments,
   generateAiHostComments, generateHostComments, DEFAULT_GEMINI_MODEL, pagePersonaStyle, hasTeencode, teencodeDensity, COMMON_ABBREVIATIONS, commentStructureKey, commentAspect, isNearDuplicateStructure, isNearDuplicateText,
   listGeminiModels, geminiFlashCandidates, testGemini,
   coordinationContext, coordinationStatus, coordinationLimits, activeLease,
