@@ -74,17 +74,21 @@ class WorkerConfig:
     """Cấu hình worker: mặc định < API workerConfig < CLI ghi đè."""
 
     def __init__(self, chunk_sec=DEFAULT_CHUNK_SEC, engine=DEFAULT_ENGINE,
-                 comments_per_chunk=DEFAULT_COMMENTS_PER_CHUNK):
+                 comments_per_chunk=DEFAULT_COMMENTS_PER_CHUNK, reset_at=0):
         self.chunk_sec = stt_pipeline.clamp_chunk(chunk_sec)
         self.engine = stt_pipeline.normalize_engine(engine)
+        try:
+            self.reset_at = int(reset_at or 0)
+        except (TypeError, ValueError):
+            self.reset_at = 0
         try:
             self.comments_per_chunk = max(1, min(2, int(comments_per_chunk)))
         except (TypeError, ValueError):
             self.comments_per_chunk = DEFAULT_COMMENTS_PER_CHUNK
 
     def __repr__(self):
-        return ("WorkerConfig(chunk_sec=%r, engine=%r, comments_per_chunk=%r)"
-                % (self.chunk_sec, self.engine, self.comments_per_chunk))
+        return ("WorkerConfig(chunk_sec=%r, engine=%r, comments_per_chunk=%r, reset_at=%r)"
+                % (self.chunk_sec, self.engine, self.comments_per_chunk, self.reset_at))
 
     @classmethod
     def from_api_payload(cls, payload, base=None):
@@ -113,11 +117,13 @@ class WorkerConfig:
         engine = pick("autoSttEngine", "sttEngine", "engine")
         comments = pick("autoCommentsPerChunk", "commentsPerChunk",
                         "commentsPerTranscript")
+        reset_at = pick("resetAt", "reset_at")
         return cls(
             chunk_sec=chunk if chunk is not None else base.chunk_sec,
             engine=engine if engine is not None else base.engine,
             comments_per_chunk=(comments if comments is not None
-                                else base.comments_per_chunk))
+                                else base.comments_per_chunk),
+            reset_at=reset_at if reset_at is not None else base.reset_at)
 
 
 def normalize_job(raw):
@@ -258,6 +264,7 @@ class ApiClient:
                 "autoSttEngine": config.engine,
                 "commentsPerChunk": config.comments_per_chunk,
                 "autoCommentsPerChunk": config.comments_per_chunk,
+                "resetAt": getattr(config, "reset_at", 0),
             })
         return self.call("workerTranscript", **fields)
 
@@ -367,7 +374,11 @@ def run_transcript_mode(client, config, source, heartbeat_sec=30,
 
     def flush_pending():
         while pending:
-            text, chunk_id, queued_at = pending[0]
+            text, chunk_id, queued_at, queued_reset_at = pending[0]
+            if queued_reset_at < getattr(state["config"], "reset_at", 0):
+                pending.popleft(); stats["dropped"] += 1
+                log("Bỏ transcript đệm trước lần Đặt lại (tránh comment theo nội dung cũ).")
+                continue
             if time.time() - queued_at > 300:  # transcript cũ >5 phút: bỏ, tránh comment lạc phiên
                 pending.popleft(); stats["dropped"] += 1
                 log("Bỏ transcript đệm quá 5 phút (tránh sinh comment lạc ngữ cảnh).")
@@ -398,7 +409,8 @@ def run_transcript_mode(client, config, source, heartbeat_sec=30,
                     pending.popleft()
                     stats["dropped"] += 1
                     log("Bộ đệm transcript đầy, bỏ bản cũ nhất.")
-                pending.append((text, chunk_id, time.time()))
+                pending.append((text, chunk_id, time.time(),
+                                getattr(state["config"], "reset_at", 0)))
                 log("Push transcript lỗi, đã đệm để đẩy lại: %s"
                     % client.sanitize(exc))
         flush_pending()
@@ -427,6 +439,7 @@ def transcript_source(args, config_holder, deadline):
         deadline=deadline,
         config_provider=lambda: (config_holder["config"].chunk_sec,
                                  config_holder["config"].engine),
+        reset_provider=lambda: getattr(config_holder["config"], "reset_at", 0),
         log=log)
 
 
@@ -902,7 +915,8 @@ def apply_cli_overrides(config, args):
         engine=args.engine if args.engine is not None else config.engine,
         comments_per_chunk=(args.comments_per_chunk
                             if args.comments_per_chunk is not None
-                            else config.comments_per_chunk))
+                            else config.comments_per_chunk),
+        reset_at=getattr(config, "reset_at", 0))
 
 
 def main(argv=None, opener=None, environ=None, sleep=time.sleep,

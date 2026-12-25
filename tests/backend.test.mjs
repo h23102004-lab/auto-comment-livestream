@@ -1802,3 +1802,49 @@ test('savedAt: mọi mục lưu đều ghi thời gian + persona mặc định l
   assert.ok(st.pages[0].updatedAt > 0);
   assert.ok(st.rules.at(-1).updatedAt > 0);
 });
+test('resetSession: xóa comment chờ/transcript/log cũ, giữ Page/kho/phiên live, chạy lại; transcript cũ bị chặn', async () => {
+  const page = mkPage({ graphId: '111222333', verificationStatus: 'verified' });
+  const fb = mkStream({ bankRatio: 50, runState: 'paused',
+    liveUrl: 'https://www.facebook.com/thammyvienseoulcenter/videos/1350941010496540',
+    liveObjectId: '1350941010496540', liveTitle: 'Seoul Center', pages: [page],
+    bank: [{ id: 'b1', text: 'gia nay con giam k cj.', enabled: true, used: false }],
+    queue: [
+      { id: 'q1', status: 'pending', text: 'comment chờ cũ', pageId: page.id, createdAt: 1, scheduledAt: Date.now() + 60000 },
+      { id: 'q2', status: 'sent', text: 'comment đã đăng', pageId: page.id, createdAt: Date.now() - 1000, sentAt: Date.now() - 500 },
+    ],
+    transcripts: [{ id: 't1', text: 'transcript cũ', at: 1, source: 'auto-stt' }],
+    logs: [{ id: 'l1', at: 1, level: 'info', message: 'log cũ' }],
+    recentChunkIds: ['chunk-cu'] });
+  const store = freshStore({ users: {}, data: { 'admin@test.vn': { fb, tiktok: T.streamDef('tiktok') } } });
+  const cookie = await login();
+  const r = await call({ action: 'resetSession', stream: 'fb' }, { cookie });
+  assert.equal(r.code, 200, JSON.stringify(r.json));
+  assert.ok(r.json.resetAt > 0);
+  assert.equal(r.json.clearedPending, 1);
+  assert.equal(r.json.clearedTranscripts, 1);
+  assert.equal(r.json.clearedLogs, 1);
+  const st = store.state.data['admin@test.vn'].fb;
+  assert.equal(st.runState, 'running');
+  assert.equal(st.resetAt, r.json.resetAt);
+  assert.deepEqual(st.queue.map(q => q.id), ['q2']); // đã đăng giữ nguyên, không xóa công khai
+  assert.equal(st.transcripts.length, 0);
+  assert.equal(st.logs.length, 1);
+  assert.match(st.logs[0].message, /Đã đặt lại lúc/);
+  assert.equal(st.pages.length, 1);
+  assert.equal(st.bank.length, 1);
+  assert.equal(st.liveObjectId, '1350941010496540');
+  // Transcript sinh trước mốc đặt lại bị chặn; transcript mới qua được.
+  const stale = await call({ action: 'workerTranscript', key: 'worker-secret', email: 'admin@test.vn', stream: 'fb', text: 'host nói đoạn cũ trước reset', resetAt: 0 }, { cookie });
+  assert.equal(stale.json.skipped, true);
+  assert.equal(stale.json.reason, 'stale-reset');
+  assert.equal(store.state.data['admin@test.vn'].fb.transcripts.length, 0);
+  const fresh = await call({ action: 'workerTranscript', key: 'worker-secret', email: 'admin@test.vn', stream: 'fb', text: 'host nói đoạn mới nhất sau reset', resetAt: r.json.resetAt }, { cookie });
+  assert.equal(fresh.json.skipped, undefined);
+  assert.equal(store.state.data['admin@test.vn'].fb.transcripts.length, 1);
+  // Chưa set phiên live thì báo rõ, không reset nửa vời.
+  const store2 = freshStore({ users: {}, data: { 'admin@test.vn': { fb: mkStream({}), tiktok: T.streamDef('tiktok') } } });
+  const cookie2 = await login();
+  const bad = await call({ action: 'resetSession', stream: 'fb' }, { cookie: cookie2 });
+  assert.equal(bad.code, 400);
+  assert.match(bad.json.error, /Chưa set phiên live/);
+});

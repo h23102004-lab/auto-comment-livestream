@@ -400,6 +400,7 @@ table.tbl th{background:#071426;color:#fff}
 <button id="btnRun" onclick="act({action:'setRun',state:'running',stream:cur})">▶ Chạy toàn bộ workflow auto</button>
 <button class="alt" id="btnPause" onclick="act({action:'setRun',state:'paused',stream:cur})">Tạm dừng toàn bộ</button>
 <button class="red" id="btnStop" onclick="act({action:'setRun',state:'stopped',stream:cur})">DỪNG KHẨN CẤP</button>
+<button class="alt" id="btnReset" onclick="resetSession()">Đặt lại</button>
 </div>
 <p class="muted">Mặc định auto xuyên suốt: nghe host → sinh comment trộn kho/host → hàng đợi giãn cách → gửi. Khi đang chạy, hệ thống tự gửi các comment tới giờ, không cần bấm thêm.</p>
 </div>
@@ -495,6 +496,9 @@ let toastTimer=null;
 function toast(msg){const t=$('toast');t.textContent=msg;t.classList.add('show');clearTimeout(toastTimer);toastTimer=setTimeout(()=>t.classList.remove('show'),3400)}
 async function act(b,msg){try{const j=await api(b);if(j.fb){DATA=j;render()}if(msg)toast(msg+' lúc '+new Date().toLocaleTimeString('vi-VN'));return j}
  catch(e){infoModal('Có lỗi xảy ra',e.message);return null}}
+async function resetSession(){const ok=await confirmModal('Đặt lại','Xóa comment chờ, transcript và log cũ, rồi chạy lại CC từ đoạn live mới nhất. Page/token/kho/cấu hình/phiên live được giữ nguyên. Comment đã đăng công khai trên Facebook không bị xóa.','Đặt lại');
+ if(!ok)return;const j=await act({action:'resetSession',stream:cur});
+ if(j&&j.resetAt)toast('Đã đặt lại lúc '+new Date(j.resetAt).toLocaleString('vi-VN')+' — đã xóa '+(j.clearedPending||0)+' comment chờ, '+(j.clearedTranscripts||0)+' transcript, '+(j.clearedLogs||0)+' log cũ.')}
 function fmtSavedAt(at){return at?new Date(at).toLocaleString('vi-VN'):''}
 function savedAtOf(st,key){return (st&&st.savedAt&&st.savedAt[key])||(key==='live'?st?.liveSavedAt:0)||(key==='bank'?st?.bankUpdatedAt:0)||0}
 function savedLine(label,at,detail){const when=at?' lúc <span class="when">'+fmtSavedAt(at)+'</span>':' (chưa ghi nhận lần lưu gần nhất)';
@@ -712,7 +716,8 @@ function updateLiveBits(){if(!DATA)return;const st=DATA[cur],isFb=cur==='fb';
   +(st.liveUrl?'<div class="title">'+esc(st.liveTitle||'Phiên live')+'</div>'
    +'<div>Link livestream: <a href="'+esc(st.liveUrl)+'" target="_blank" rel="noopener">'+esc(st.liveUrl)+'</a></div>'
    +'<div>Mã live: <b>'+esc(st.liveObjectId||'chưa tách được')+'</b> · Trạng thái: <b>'+(st.runState==='running'?'ĐANG CHẠY':st.runState==='paused'?'TẠM DỪNG':'ĐÃ LƯU, CHƯA CHẠY')+'</b>'
-   +(savedAtOf(st,'live')?' · Đã lưu lúc <b>'+fmtSavedAt(savedAtOf(st,'live'))+'</b>':' · Chưa ghi nhận thời gian lưu')+'</div>'
+   +(savedAtOf(st,'live')?' · Đã lưu lúc <b>'+fmtSavedAt(savedAtOf(st,'live'))+'</b>':' · Chưa ghi nhận thời gian lưu')
+   +(st.resetAt?' · Đã đặt lại lúc <b>'+fmtSavedAt(st.resetAt)+'</b>':'')+'</div>'
    :'<div class="title">Chưa set phiên live</div><div>Dán link livestream ở Bước 1.1 để tool lưu phiên và tự chạy.</div>')
   +'<div class="other">'+sessLine(isFb?DATA.tiktok:DATA.fb,isFb?'TikTok':'Facebook')+'</div>';
  const ds=$('dashState');ds.textContent=st.runState==='running'?'ĐANG CHẠY':st.runState==='paused'?'TẠM DỪNG':'ĐÃ DỪNG';
@@ -728,7 +733,7 @@ function updateLiveBits(){if(!DATA)return;const st=DATA[cur],isFb=cur==='fb';
  $('dashCd').textContent=nx?fmtCountdown((nx.scheduledAt||0)-Date.now()):'—';
  $('dashQueue').textContent='Chờ gửi: '+st.queue.filter(q=>q.status==='pending').length+' · Đã gửi: '+st.queue.filter(q=>q.status==='sent').length+(st.logs[0]?' · Log mới nhất: '+st.logs[0].message:'');
  $('stats').innerHTML=statsHtml(st);
- $('btnRun').disabled=st.runState==='running';$('btnPause').disabled=st.runState!=='running';$('btnStop').disabled=st.runState==='stopped'}
+ $('btnRun').disabled=st.runState==='running';$('btnPause').disabled=st.runState!=='running';$('btnStop').disabled=st.runState==='stopped';$('btnReset').disabled=!st.liveUrl}
 function render(opts){opts=opts||{};if(!DATA)return;
  if(opts.soft&&(modalOpen()||typingNow())){updateLiveBits();return}
  const snap=snapshotUi();const st=DATA[cur],isFb=cur==='fb';

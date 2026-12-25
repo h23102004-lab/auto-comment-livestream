@@ -222,7 +222,7 @@ function streamDef(platform) {
     platform, liveUrl: '', liveObjectId: '', liveCoordKey: '', liveTitle: '', liveSlug: '', liveNeedsResolve: false,
     runState: 'stopped', mode: 'dry_run', bankRatio: 50, bank: [], bankUpdatedAt: 0, pages: [],
     queue: [], transcripts: [], logs: [], spacingMin: 45, spacingMax: 90, hourlyLimit: 30,
-    lastPageIdx: -1, hostCount: 0, bankCount: 0, sessionStartedAt: 0, lastScheduledAt: 0,
+    lastPageIdx: -1, hostCount: 0, bankCount: 0, sessionStartedAt: 0, lastScheduledAt: 0, resetAt: 0,
     autoApprove: true, autoChunkSec: 20, autoSttEngine: 'faster-whisper', autoCommentsPerChunk: 2,
     commentsPerTranscript: 2, lowercaseStart: true, speed: 1,
     defaultPersonaKnowledge: 'low', defaultPersonaSpelling: 'natural',
@@ -2832,6 +2832,7 @@ async function runHandler(req, res, parsedBody) {
         autoChunkSec: st.autoChunkSec, autoSttEngine: st.autoSttEngine,
         autoCommentsPerChunk: clampCommentLimit(st.autoCommentsPerChunk), commentsPerTranscript: clampCommentLimit(st.commentsPerTranscript), runState: st.runState, mode: st.mode,
         geminiConfigured: geminiKeyInfo(st).configured, geminiModel: geminiKeyInfo(st).model,
+        resetAt: st.resetAt || 0,
         pending: st.queue.filter(q => q.status === 'pending').length,
         dispatching: st.queue.filter(q => q.status === 'dispatching').length,
         enabledPages: st.pages.filter(pg => pg.enabled).length,
@@ -2877,10 +2878,14 @@ async function runHandler(req, res, parsedBody) {
         const freshCtx = coordinationContext(st, coordOpts(s, email));
         if (freshCtx) config.coordination = coordinationStatus(freshCtx);
         config.pending = st.queue.filter(q => q.status === 'pending').length;
-        return send(200, { ok: true, config, runState: st.runState, mode: st.mode, liveUrl: st.liveUrl, liveObjectId: st.liveObjectId, dispatched });
+        return send(200, { ok: true, config, runState: st.runState, mode: st.mode, liveUrl: st.liveUrl, liveObjectId: st.liveObjectId, resetAt: st.resetAt || 0, dispatched });
       }
       if (b.action === 'workerTranscript') {
         if (st.runState !== 'running') return send(200, { ok: true, skipped: true, reason: 'stopped', made: [], config });
+        // Transcript sinh trước lần Đặt lại gần nhất là dữ liệu cũ: bỏ,
+        // worker sẽ lấy CC từ đoạn live mới nhất sau mốc resetAt.
+        if (Number(b.resetAt || 0) < (st.resetAt || 0))
+          return send(200, { ok: true, skipped: true, reason: 'stale-reset', made: [], config });
         st.recentChunkIds = Array.isArray(st.recentChunkIds) ? st.recentChunkIds : [];
         if (b.chunkId && st.recentChunkIds.includes(String(b.chunkId)))
           return send(200, { ok: true, duplicate: true, made: [], config });
@@ -3396,6 +3401,25 @@ async function runHandler(req, res, parsedBody) {
       log(st, 'warn', 'Trạng thái chạy: ' + b.state);
       const due = await dispatchDue(st, { save: saveState, ...coordOpts(s, email) });
       extra = { dispatched: due.results || [] };
+    } else if (b.action === 'resetSession') {
+      // Đặt lại tiến trình: xóa comment chờ/transcript/log cũ, giữ nguyên
+      // Page/token/kho/cấu hình/phiên live, chạy lại CC từ đoạn mới nhất.
+      // Comment đã đăng công khai trên Facebook không bị xóa.
+      if (!st.liveUrl) return send(400, { error: 'Chưa set phiên live — dán link livestream ở Bước 1.1 trước khi Đặt lại' });
+      const clearedPending = st.queue.filter(q => q.status === 'pending').length;
+      const clearedTranscripts = st.transcripts.length;
+      const clearedLogs = st.logs.length;
+      st.queue = st.queue.filter(q => q.status !== 'pending');
+      st.transcripts = [];
+      st.logs = [];
+      st.recentChunkIds = [];
+      st.hostCount = 0; st.bankCount = 0; st.lastScheduledAt = 0;
+      st.resetAt = now();
+      st.sessionStartedAt = st.resetAt;
+      st.runState = 'running';
+      releaseCoordinationForAccount(s, email, streamCoordinationKey(st), st.platform);
+      log(st, 'ok', `Đã đặt lại lúc ${new Date(st.resetAt).toLocaleString('vi-VN')}: xóa ${clearedPending} comment chờ, ${clearedTranscripts} transcript, ${clearedLogs} log cũ. Giữ Page/token/kho/cấu hình/phiên live; comment đã đăng công khai không bị xóa. Đang chạy lại CC từ đoạn live mới nhất.`);
+      extra = { resetAt: st.resetAt, clearedPending, clearedTranscripts, clearedLogs };
     } else if (b.action === 'dispatchDue') {
       // Nút bấm tay trên UI: gửi các comment tới giờ kể cả khi chưa bấm Chạy (giữ hành vi cũ)
       const due = await dispatchDue(st, { save: saveState, force: true, manual: true, ...coordOpts(s, email) });

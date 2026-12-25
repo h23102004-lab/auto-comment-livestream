@@ -461,6 +461,41 @@ class SttPipelineTest(unittest.TestCase):
             sleep=lambda s: None))
         self.assertEqual(texts, ["host nói ưu đãi"])
 
+    def test_iter_transcripts_dat_lai_bo_cc_cu(self):
+        epoch = {"v": 0}
+
+        class FakeCC:
+            available = None
+
+            def __init__(self):
+                self.calls = 0
+                self.seen = set()
+                self.started = True
+
+            def poll(self):
+                self.available = True
+                self.calls += 1
+                if self.calls == 1:
+                    epoch["v"] = 100  # web bấm Đặt lại sau đoạn CC cũ
+                    return [("đoạn cũ trước reset", 4.166)]
+                return [("đoạn mới nhất", 4.166),
+                        ("sau khi đặt lại", 4.166),
+                        ("chị yên tâm giúp em ha", 4.166)]
+
+        texts = list(stt_pipeline.iter_transcripts(
+            "https://facebook.example/live", loops=1, caption_source=FakeCC(),
+            reset_provider=lambda: epoch["v"],
+            capture_fn=lambda *a: self.fail("không được thu audio khi có CC"),
+            transcribe_fn=lambda *a: self.fail("không được chạy STT khi có CC"),
+            sleep=lambda s: None))
+        self.assertEqual(
+            texts, ["đoạn mới nhất sau khi đặt lại chị yên tâm giúp em ha"])
+
+    def test_worker_config_reset_at(self):
+        cfg = worker.WorkerConfig.from_api_payload(
+            {"config": {"resetAt": 123456}})
+        self.assertEqual(cfg.reset_at, 123456)
+
     def test_parse_transcript_line(self):
         self.assertEqual(stt_pipeline.parse_transcript_line("TRANSCRIPT: abc"),
                          "abc")

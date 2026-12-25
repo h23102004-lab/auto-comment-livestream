@@ -465,6 +465,7 @@ def _stt_once(url, chunk, eng, capture_fn, transcribe_fn, log):
 def iter_transcripts(url, chunk_sec=DEFAULT_CHUNK_SEC, engine=DEFAULT_ENGINE,
                      loops=0, deadline=None, config_provider=None,
                      capture_fn=None, transcribe_fn=None, caption_source=None,
+                     reset_provider=None,
                      sleep=time.sleep, log=lambda msg: None,
                      backoff_base=2.0, backoff_max=60.0, max_failures=5):
     """Generator transcript: CC Facebook là nguồn chính, STT là dự phòng.
@@ -492,6 +493,20 @@ def iter_transcripts(url, chunk_sec=DEFAULT_CHUNK_SEC, engine=DEFAULT_ENGINE,
     cc_last_text_at = time.time()
     cc_announced = False
     stt_preloaded = False
+    reset_epoch = 0
+    if reset_provider is not None:
+        try:
+            reset_epoch = int(reset_provider() or 0)
+        except Exception:
+            reset_epoch = 0
+
+    def reset_changed():
+        if reset_provider is None:
+            return False
+        try:
+            return int(reset_provider() or 0) > reset_epoch
+        except Exception:
+            return False
 
     def current_config():
         chunk, eng = chunk_sec, engine
@@ -509,6 +524,28 @@ def iter_transcripts(url, chunk_sec=DEFAULT_CHUNK_SEC, engine=DEFAULT_ENGINE,
             return
         chunk, eng = current_config()
 
+        if reset_changed():
+            # Đặt lại từ web: bỏ CC/transcript cũ, lấy lại từ segment
+            # mới nhất của live (nguồn CC mới chỉ lấy 3 segment cuối).
+            try:
+                reset_epoch = int(reset_provider() or 0)
+            except Exception:
+                pass
+            cc_buffer, cc_duration = [], 0.0
+            cc_last_text_at = time.time()
+            cc_announced = False
+            previous = ""
+            if real_capture and source_mode != "stt":
+                caption_source = FacebookCaptionSource(url)
+            elif caption_source is not None:
+                if hasattr(caption_source, "seen"):
+                    caption_source.seen = set()
+                if hasattr(caption_source, "started"):
+                    caption_source.started = False
+                if hasattr(caption_source, "available"):
+                    caption_source.available = None
+            log("Đã đặt lại: lấy CC từ đoạn live mới nhất")
+
         # --- Nguồn chính: CC Facebook ---
         if caption_source is not None:
             fresh = caption_source.poll()
@@ -523,10 +560,12 @@ def iter_transcripts(url, chunk_sec=DEFAULT_CHUNK_SEC, engine=DEFAULT_ENGINE,
                         cc_last_text_at = time.time()
                 joined = _join_caption_parts(cc_buffer)
                 if joined and (cc_duration >= min(chunk, 15)
-                               or (cc_duration >= 12 and len(joined) >= 240)):
+                               or cc_duration >= 12):
                     log("CC Facebook: gom %.1fs phụ đề, transcript %d ký tự"
                         % (cc_duration, len(joined)))
                     cc_buffer, cc_duration = [], 0.0
+                    if reset_changed():
+                        continue
                     done += 1
                     if joined != previous:
                         previous = joined
@@ -568,6 +607,8 @@ def iter_transcripts(url, chunk_sec=DEFAULT_CHUNK_SEC, engine=DEFAULT_ENGINE,
             sleep(delay)
             continue
         failures = 0
+        if reset_changed():
+            continue
         done += 1
         # Capture tail chồng lấn khiến STT lặp nguyên đoạn: bỏ bản lặp dài.
         if text and not (len(text) > 40 and text == previous):
