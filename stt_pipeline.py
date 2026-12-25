@@ -22,6 +22,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 ENGINES = ("phowhisper", "faster-whisper")
@@ -29,6 +30,7 @@ ENGINES = ("phowhisper", "faster-whisper")
 # PhoWhisper cần thêm transformers hoặc bản CTranslate2 riêng.
 DEFAULT_ENGINE = "faster-whisper"
 DEFAULT_CHUNK_SEC = 20
+FIRST_CHUNK_SEC = 8  # transcript đầu tiên về nhanh, các chunk sau theo cấu hình
 _CAPTURE_OFFSETS = {}  # url -> giây đã thu (VOD không lặp đoạn đầu)
 
 
@@ -154,7 +156,7 @@ def capture_chunk(url, seconds, out_path, runner=subprocess.run,
             cmd.append("--no-check-certificates")
         # Giới hạn dung lượng: live DASH native chỉ tải cửa sổ gần nhất;
         # VOD dài quá giới hạn sẽ lỗi rõ thay vì tải cả video mỗi chunk.
-        cmd += ["--max-filesize", "60M",
+        cmd += ["--concurrent-fragments", "4", "--max-filesize", "60M",
                 "-f", "bestaudio/best", "-o", tmp_audio, url]
         proc = _run_capture(cmd, runner, timeout=seconds + 120)
         if proc.returncode != 0 or not os.path.exists(tmp_audio) \
@@ -182,7 +184,7 @@ def capture_chunk(url, seconds, out_path, runner=subprocess.run,
 _MODEL_CACHE = {}
 
 
-def _faster_whisper_transcribe(wav_path, model_name):
+def _faster_whisper_model(model_name):
     key = ("faster-whisper", model_name)
     model = _MODEL_CACHE.get(key)
     if model is None:
@@ -191,9 +193,18 @@ def _faster_whisper_transcribe(wav_path, model_name):
         except ImportError:
             raise PipelineUnavailable(
                 "Thiếu package faster-whisper. Cài: pip install -r requirements.txt")
-        model = WhisperModel(model_name, device="cpu", compute_type="int8")
+        model = WhisperModel(model_name, device="cpu", compute_type="int8",
+                             cpu_threads=max(2, min(4, os.cpu_count() or 2)))
         _MODEL_CACHE[key] = model
-    segments, _info = model.transcribe(wav_path, language="vi", vad_filter=True)
+    return model
+
+
+def _faster_whisper_transcribe(wav_path, model_name):
+    model = _faster_whisper_model(model_name)
+    segments, _info = model.transcribe(
+        wav_path, language="vi", vad_filter=True, beam_size=1, best_of=1,
+        temperature=0, condition_on_previous_text=False,
+        vad_parameters={"min_silence_duration_ms": 300})
     return " ".join(seg.text for seg in segments).strip()
 
 
@@ -222,6 +233,20 @@ def _phowhisper_transcribe(wav_path, model_name):
     if isinstance(result, dict):
         return str(result.get("text", "")).strip()
     return str(result or "").strip()
+
+
+def preload_model(engine=DEFAULT_ENGINE, model=None):
+    """Nạp model STT sớm (chạy song song lúc thu chunk đầu)."""
+    engine = normalize_engine(engine)
+    try:
+        if engine == "phowhisper":
+            # PhoWhisper nạp qua lần transcribe đầu; faster-whisper nạp trực tiếp.
+            if importlib.util.find_spec("transformers") is None:
+                _faster_whisper_model(os.environ.get("PHOWHISPER_CT2_MODEL") or os.environ.get("WHISPER_MODEL", "small"))
+        else:
+            _faster_whisper_model(model or os.environ.get("WHISPER_MODEL", "small"))
+    except Exception:
+        pass  # lỗi thật sẽ hiện ở transcribe chunk đầu
 
 
 def transcribe(wav_path, engine=DEFAULT_ENGINE, model=None):
@@ -268,6 +293,8 @@ def iter_transcripts(url, chunk_sec=DEFAULT_CHUNK_SEC, engine=DEFAULT_ENGINE,
     """
     capture_fn = capture_fn or capture_chunk
     transcribe_fn = transcribe_fn or transcribe
+    threading.Thread(target=preload_model, args=(engine,), daemon=True,
+                     name="stt-preload").start()
     done = 0
     failures = 0
     while True:
@@ -282,12 +309,18 @@ def iter_transcripts(url, chunk_sec=DEFAULT_CHUNK_SEC, engine=DEFAULT_ENGINE,
             except Exception:
                 pass  # giữ cấu hình hiện tại, không để config giết phiên
         chunk = clamp_chunk(chunk)
+        if done == 0 and failures == 0:
+            chunk = min(chunk, FIRST_CHUNK_SEC)
         eng = normalize_engine(eng)
         tmpdir = tempfile.mkdtemp(prefix="auto-cmt-chunk-")
         wav = os.path.join(tmpdir, "chunk.wav")
         try:
+            t0 = time.time()
             capture_fn(url, chunk, wav)
+            t1 = time.time()
             text = transcribe_fn(wav, eng)
+            log("chunk %ds: thu audio %.1fs, STT %.1fs, transcript %d ký tự"
+                % (chunk, t1 - t0, time.time() - t1, len((text or "").strip())))
         except PipelineUnavailable:
             raise  # thiếu công cụ: fail-fast, retry cũng không ích gì
         except Exception as exc:  # rớt mạng/live chập chờn: bỏ chunk, thử lại

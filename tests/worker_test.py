@@ -370,7 +370,7 @@ class SttPipelineTest(unittest.TestCase):
             "https://live.example/1", loops=2, capture_fn=capture,
             transcribe_fn=lambda wav, engine: seen.append(engine) or "x",
             config_provider=lambda: next(configs), sleep=lambda s: None))
-        self.assertEqual(seen, [15, "faster-whisper", 30, "phowhisper"])
+        self.assertEqual(seen, [8, "faster-whisper", 30, "phowhisper"])  # chunk đầu 8s cho transcript nhanh
 
     def test_phowhisper_thieu_transformers_tu_roi_ve_faster_whisper(self):
         def fake_find_spec(name):

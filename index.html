@@ -717,7 +717,8 @@ function updateLiveBits(){if(!DATA)return;const st=DATA[cur],isFb=cur==='fb';
   +'<div class="other">'+sessLine(isFb?DATA.tiktok:DATA.fb,isFb?'TikTok':'Facebook')+'</div>';
  const ds=$('dashState');ds.textContent=st.runState==='running'?'ĐANG CHẠY':st.runState==='paused'?'TẠM DỪNG':'ĐÃ DỪNG';
  ds.className='pill '+(st.runState==='running'?'run':st.runState==='stopped'?'stop':'wait');
- $('dashWorker').textContent=st.runState==='running'?(st.liveUrl?'Đang nghe host (auto) · '+(st.liveTitle||'phiên live'):'Đang chạy nhưng chưa có link live — bổ sung ở Bước 1.1'):st.runState==='paused'?'Đang tạm dừng — bấm Chạy để nghe tiếp':'Chưa chạy — bấm Chạy toàn bộ để bắt đầu nghe host';
+ const hbAge=st.workerLastSeenAt?Date.now()-st.workerLastSeenAt:Infinity, workerAlive=hbAge<90000;
+ $('dashWorker').textContent=st.runState==='running'?(workerAlive?'Đang nghe host (worker heartbeat '+Math.max(0,Math.round(hbAge/1000))+'s trước) · '+(st.liveTitle||'phiên live'):'⚠ Chưa có worker nghe host — heartbeat gần nhất '+(st.workerLastSeenAt?new Date(st.workerLastSeenAt).toLocaleString('vi-VN'):'chưa từng có')+'. Phiên đã chạy nhưng transcript chưa về được.'):st.runState==='paused'?'Đang tạm dừng — bấm Chạy để nghe tiếp':'Chưa chạy — bấm Chạy toàn bộ để bắt đầu nghe host';
  $('dashMode').textContent='Chế độ: '+(st.mode==='eaa_live'?(isFb?'EAA (gửi thật bằng token từng Page)':'gửi thật qua worker trình duyệt TikTok'):'dry-run mô phỏng')+' · kho '+st.bank.length+' câu · tỉ lệ kho '+st.bankRatio+'% / host '+(100-st.bankRatio)+'% · giãn '+st.spacingMin+'–'+st.spacingMax+'s · giới hạn '+st.hourlyLimit+'/giờ'
   +(st.coordination?' · Điều phối cùng live: '+st.coordination.activeParticipants+'/'+st.coordination.participants+' tài khoản đang chạy · giãn toàn cục '+st.coordination.globalSpacingSec+'s · trần toàn cục '+st.coordination.globalHourlyLimit+'/giờ (đã gửi '+st.coordination.sentHourGlobal+')'+(st.coordination.leases.length?' · '+(isFb?'Page':'Tài khoản TikTok')+' đang giữ: '+st.coordination.leases.map(x=>leaseTargetLabel(x)+' → '+x.ownerLabel+(x.mine?' (mình)':'')).join(', '):' · chưa giữ đích'):'');
  const tr=st.transcripts[0];
@@ -1211,7 +1212,7 @@ async function dispatchDueAuto(){if(!DATA||dispatchBusy)return;
  catch(e){/* lỗi mạng tạm thời: lượt sau tự thử lại, không bật modal chen ngang */}
  finally{dispatchBusy=false}}
 load().catch(()=>{});
-setInterval(()=>{if(DATA)load(true).catch(()=>{})},12000);
+setInterval(()=>{if(DATA)load(true).catch(()=>{})},4000);
 setInterval(dispatchDueAuto,5000);
 setInterval(()=>{if(!DATA)return;const nx=nextPending(DATA[cur]);
  if(nx&&$('dashCd'))$('dashCd').textContent=fmtCountdown((nx.scheduledAt||0)-Date.now());
