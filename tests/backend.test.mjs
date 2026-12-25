@@ -55,7 +55,7 @@ async function login(password = 'matkhau1', email = 'admin@test.vn') {
 const mkStream = (over = {}) => Object.assign(T.streamDef('facebook'), over);
 const mkPage = (over = {}) => ({
   id: 'p1', name: 'Page 1', token: T.encryptToken('EAAtoken1234'), enabled: true,
-  personaKnowledge: 'low', personaSpelling: 'natural', personaProfile: '', personaNotes: '', sentCount: 0, ...over,
+  personaKnowledge: 'low', personaSpelling: 'natural', personaProfile: '', personaNotes: '', sentCount: 0, personaVoice: 'sinh-vien', ...over,
 });
 const mkItem = (over = {}) => ({
   id: 'q' + Math.random().toString(36).slice(2), text: 'cj ơi.', source: 'host', pageId: 'p1',
@@ -82,7 +82,7 @@ test('normalize: mỗi Page một kiểu gõ cố định, teencode mọi commen
   assert.doesNotMatch(out1, /\p{Lu}/u, out1);
   assert.ok(out1.endsWith('.') && !out1.endsWith('..'));
   const voices = Array.from({ length: 16 }, (_, i) =>
-    T.pagePersonaStyle(mkPage({ id: 'page-' + i, graphId: String(100000000 + i) })));
+    T.pagePersonaStyle(mkPage({ id: 'page-' + i, graphId: String(100000000 + i), personaVoice: undefined })));
   assert.ok(new Set(voices.map(v => `${v.self}/${v.host}`)).size >= 4, 'xưng hô đa dạng giữa các Page');
   assert.ok(voices.some(v => v.self === 'chị' && v.host === 'em'), 'có Page xưng chị gọi host em');
 });
@@ -337,15 +337,14 @@ test('Gemini mock: transcript Hido Ludo sinh ai-host bám ý, đúng 2', async (
     assert.equal(opts.headers['x-goog-api-key'], 'AIza-test-gemini-key-1234567890abcd');
     const body = JSON.parse(opts.body);
     assert.match(body.contents[0].parts[0].text, /Hido Ludo/);
-    return geminiResponse([
-      'cj ơi Hido Ludo với Fuller khác nhau sao vậy cj.',
-      'chỉ định khác nhau là e chọn theo tình trạng nào vậy cj.',
-    ]);
+    return geminiResponse([calls === 1
+      ? 'cj ơi Hido Ludo với Fuller khác nhau sao vậy cj.'
+      : 'chỉ định khác nhau là e chọn theo tình trạng nào vậy cj.']);
   });
   const transcript = 'Hido Ludo thì em này là Fuller, em này là H.I., nó khác nhau hết và chỉ định khác nhau hết, Ludo sử dụng để bù đắp thể tích trên mô';
   const made = await T.genQueue(st, transcript, 'auto-stt', { count: 20 });
   T.setFetch(null);
-  assert.equal(calls, 1);
+  assert.equal(calls, 2); // sinh riêng theo từng Page để khóa xưng hô
   assert.equal(made.length, 2);
   assert.ok(made.every(m => m.generationSource === 'ai-host'));
   assert.match(made[0].text, /hido ludo|fuller/);
@@ -381,7 +380,7 @@ test('Gemini timeout/quota: fallback trích ý cụ thể, không generic', asyn
     assert.equal(made.length, 2, mode);
     assert.ok(made.every(m => m.generationSource === 'fallback-host'), mode);
     assert.ok(made.every(m => /Hido Ludo|Fuller|H\.I\.|Ludo|bù đắp|bu dap|chỉ định|chi dinh/i.test(m.text)), mode);
-    assert.equal(calls, mode === 'quota' ? 2 : 1, mode + ' retry có giới hạn');
+    assert.equal(calls, mode === 'quota' ? 4 : 2, mode + ' retry có giới hạn theo từng Page');
   }
 });
 test('chưa có Gemini key: transcript không ý cụ thể thì SKIP, không generic', async () => {
@@ -578,7 +577,7 @@ test('handler: tương thích action cũ (bank/settings/rules/preview/clearDone)
 test('audit1: pool host không cạn sau 40 chunk', async () => {
   const st = mkStream({ pages: [mkPage()], bankRatio: 0, spacingMin: 5, spacingMax: 5 });
   let total = 0;
-  for (let i = 0; i < 40; i++) total += (await T.genQueue(st, 'host nói giá ưu đãi hôm nay chốt đơn', 'auto-stt', { count: 1 })).length;
+  for (let i = 0; i < 40; i++) { total += (await T.genQueue(st, 'host nói giá ưu đãi hôm nay chốt đơn', 'auto-stt', { count: 1 })).length; st.queue.forEach(q => { q.status = 'sent'; q.sentAt = Date.now(); }); }
   assert.equal(total, 40);
 });
 test('audit2: burst quá giờ bị bỏ/giãn lại, mỗi lượt gửi 1', async () => {
@@ -653,6 +652,7 @@ test('gemini: pool host đủ đa dạng cho live dài (120 lượt không lặp
     const key = T.textKey(made[0].text);
     assert.ok(!seen.slice(-30).includes(key), 'không lặp trong 30 câu gần nhất: ' + made[0].text);
     seen.push(key);
+    st.queue.forEach(q => { q.status = 'sent'; q.sentAt = Date.now(); });
   }
   assert.ok(new Set(seen).size >= 60, 'đa dạng thật, không chỉ vài câu quay vòng: ' + new Set(seen).size);
 });
@@ -1428,9 +1428,8 @@ test('24/12 phong cách: prompt/validator đa dạng cấu trúc, xưng hô, tee
     recentComments: ['may combo nay nhieu v.'],
   });
   for (const phrase of ['mỗi comment khác nhau 100%', 'xưng “chị”, gọi host “em”',
-    'mày em thưa vs bị trổ đỏ', 'môi e bị khô, tróc vảy quanh năm',
-    'trước chị làm chỗ khác bị trổ xanh', 'khoảng 1 lần/lô',
-    'học sinh sinh viên hỏi giá', 'con trai mụn dậy thì', 'khách nam',
+    'KHÓA VAI XƯNG HÔ', 'khoảng 1 lần/lô',
+    'không trộn persona Page khác', 'mỗi Page giữ một cặp xưng hô cố định',
     'có giá cho hs sv k chị.']) assert.match(prompt, new RegExp(phrase.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')), phrase);
   const page = mkPage({ personaVoice: 'chi-35' });
   const good = T.validateAiComments({ comments: [
@@ -1497,7 +1496,7 @@ test('24/12 viết tắt: bổ sung từ hay dùng nhưng chỉ 1–3 tắt nh�
       count: 1, page: mkPage(),
     });
     assert.equal(bad.ok, false, comment);
-    assert.match(bad.error, /teencode quá dày/);
+    assert.match(bad.error, /teencode quá dày|lộn xưng hô/);
   }
 
   // Normalize/fallback không tự biến câu gần đúng chính tả thành bỏ dấu toàn câu.
@@ -1847,4 +1846,44 @@ test('resetSession: xóa comment chờ/transcript/log cũ, giữ Page/kho/phiên
   const bad = await call({ action: 'resetSession', stream: 'fb' }, { cookie: cookie2 });
   assert.equal(bad.code, 400);
   assert.match(bad.json.error, /Chưa set phiên live/);
+});
+test('25/12 xưng hô: khóa cặp cố định từng Page, chặn lộn vai hỏi/trả lời', () => {
+  const chi35 = mkPage({ personaVoice: 'chi-35' }); // xưng chị, gọi host em
+  const good = T.validateAiComments({ comments: ['mày chị thưa vs trổ đỏ, combo này em sửa đc k.'] },
+    { text: 'Phun xăm mày combo sửa mày trổ đỏ.', count: 1, page: chi35 });
+  assert.equal(good.ok, true, JSON.stringify(good));
+  assert.match(good.comments[0], /mày chị/); // normalize không đảo thành mày em
+  for (const badText of [
+    'em ơi chị báo giá combo giúp em nha.', // tự trả lời như host
+    'mày em thưa, chị sửa combo này đc k anh.', // đại từ ngoài cặp
+    'chị yên tâm, bên chị cam kết combo này đẹp nha em.', // giọng shop
+    'combo này em inbox cho chị nha.', // CTA như host
+  ]) {
+    const bad = T.validateAiComments({ comments: [badText] },
+      { text: 'Phun xăm mày combo ưu đãi hôm nay.', count: 1, page: chi35 });
+    assert.equal(bad.ok, false, badText);
+    assert.match(bad.error, /lộn|cam kết/, badText);
+  }
+  const prompt = T.buildGeminiPrompt({ text: 'Combo phun xăm mày ưu đãi.', count: 1, page: chi35 });
+  assert.match(prompt, /KHÓA VAI XƯNG HÔ/);
+  assert.match(prompt, /xưng “chị”, gọi host “em”/);
+});
+test('25/12 hàng đợi: tối đa 5 chờ, quá 3 phút tự hủy, đủ chỗ mới sinh', async () => {
+  assert.equal(T.MAX_PENDING, 5);
+  const nowMs = Date.now();
+  const st = mkStream({ queue: Array.from({ length: 7 }, (_, i) => mkItem({
+    id: 'q' + i, createdAt: nowMs - i * 1000, scheduledAt: nowMs + 60000 })) });
+  T.pruneStream(st, nowMs);
+  assert.equal(st.queue.filter(q => q.status === 'pending').length, 5);
+  const old = mkStream({ queue: [mkItem({ createdAt: nowMs - 4 * 60e3, scheduledAt: nowMs + 60000 })] });
+  T.pruneStream(old, nowMs);
+  assert.equal(old.queue[0].status, 'cancelled');
+  assert.match(old.queue[0].error, /quá 3 phút/);
+  const full = mkStream({ runState: 'running', bankRatio: 0,
+    pages: [mkPage({ token: 'x' })],
+    queue: Array.from({ length: 5 }, (_, i) => mkItem({
+      id: 'f' + i, createdAt: nowMs, scheduledAt: nowMs + 60000 })) });
+  const made = await T.genQueue(full, 'Phun xăm mày combo hôm nay ưu đãi, bao lâu bong vậy.', 'host');
+  assert.equal(made.length, 0);
+  assert.equal(full.queue.filter(q => q.status === 'pending').length, 5);
 });

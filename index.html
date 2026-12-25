@@ -731,7 +731,9 @@ function updateLiveBits(){if(!DATA)return;const st=DATA[cur],isFb=cur==='fb';
  const nx=nextPending(st);
  $('dashNext').textContent=nx?(nx.pageName||'chưa gán Page')+' · '+(nx.source==='bank'?'Kho':'Theo host')+' · “'+nx.text+'”':'Không có comment chờ gửi.';
  $('dashCd').textContent=nx?fmtCountdown((nx.scheduledAt||0)-Date.now()):'—';
- $('dashQueue').textContent='Chờ gửi: '+st.queue.filter(q=>q.status==='pending').length+' · Đã gửi: '+st.queue.filter(q=>q.status==='sent').length+(st.logs[0]?' · Log mới nhất: '+st.logs[0].message:'');
+ const pendQ=st.queue.filter(q=>q.status==='pending').sort((a,b)=>(a.createdAt||0)-(b.createdAt||0));
+ const oldestAge=pendQ.length?Math.max(0,Math.round((Date.now()-(pendQ[0].createdAt||Date.now()))/1000)):0;
+ $('dashQueue').textContent='Chờ gửi: '+pendQ.length+'/5'+(pendQ.length?' · comment chờ lâu nhất '+oldestAge+'s (tự hủy sau 180s)':'')+' · Đã gửi: '+st.queue.filter(q=>q.status==='sent').length+(st.logs[0]?' · Log mới nhất: '+st.logs[0].message:'');
  $('stats').innerHTML=statsHtml(st);
  $('btnRun').disabled=st.runState==='running';$('btnPause').disabled=st.runState!=='running';$('btnStop').disabled=st.runState==='stopped';$('btnReset').disabled=!st.liveUrl}
 function render(opts){opts=opts||{};if(!DATA)return;

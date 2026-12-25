@@ -36,12 +36,13 @@ const MAX_ATTEMPTS = 3;
 const CLAIM_LEASE_MS = 5 * 60e3;      // dispatching quá hạn này coi như crash -> thu hồi
 const WORKER_LEASE_MS = 2 * 60e3;     // lease cho worker TikTok pull
 const RATIO_WINDOW = 20;
-const OVERDUE_MS = 5 * 60e3; // pending quá hạn này -> bỏ, không burst gửi dồn
+const OVERDUE_MS = 60e3; // tới giờ gửi quá 60s chưa gửi được -> hủy, tránh comment cũ lệch ngữ cảnh
+const QUEUE_TTL_MS = 3 * 60e3; // comment chờ tối đa 3 phút từ lúc sinh
 const GRAPH_TIMEOUT_MS = 10000;
 const MAX_PAGES = 200;              // quy mô dự kiến ~80 Page, chừa trần an toàn
 const MAX_BANK = 5000;
-const MAX_PENDING = 120;            // backlog tối đa: sinh nhanh hơn gửi thì dừng sinh, tránh comment cũ/lạc ngữ cảnh
-const BACKLOG_HORIZON_MS = 12 * 60e3;
+const MAX_PENDING = 5;              // chị chốt: hàng đợi giữ tối đa 5 comment chờ
+const BACKLOG_HORIZON_MS = 3 * 60e3;
 const COORD_PAGE_LEASE_MS = 10 * 60e3; // giữ Page đích cho 1 tài khoản trên 1 live; hết hạn tự nhả
 const COORD_TRANSCRIPT_WINDOW_MS = 90e3; // cùng transcript/worker lặp trong cửa sổ này chỉ sinh 1 lần/tài khoản
 const COORD_CONTENT_WINDOW_MS = 30 * 60e3; // chống trùng nội dung giữa các tài khoản cùng live // không hẹn comment xa hơn 12 phút (host đã đổi chủ đề)              // tỉ lệ kho/host tính trên cửa sổ gần nhất, không cộng dồn vĩnh viễn
@@ -259,13 +260,21 @@ function pruneStream(st, at = now()) {
       q.error = 'Claim hết hạn, kết quả gửi không rõ — kiểm tra live trước khi gửi lại tay';
       log(st, 'warn', `Comment kẹt dispatching chuyển failed (không tự gửi lại): “${q.text}”`);
     }
+    if (q.status === 'pending' && q.createdAt && q.createdAt < at - QUEUE_TTL_MS) {
+      q.status = 'cancelled'; q.failedAt = at; q.error = 'Comment chờ quá 3 phút, tự hủy để không lệch ngữ cảnh host';
+    }
     if (q.status === 'pending' && Math.max(q.scheduledAt || 0, q.retryAt || 0)
         && Math.max(q.scheduledAt || 0, q.retryAt || 0) < at - OVERDUE_MS) {
-      q.status = 'cancelled'; q.failedAt = at; q.error = 'Quá hạn chờ >5 phút, bỏ để không gửi dồn';
+      q.status = 'cancelled'; q.failedAt = at; q.error = 'Quá giờ gửi hơn 60 giây, tự hủy để không gửi comment cũ';
     }
     if (q.status === 'pending' && q.scheduledAt && q.scheduledAt < at - 24 * 3600e3) {
       q.status = 'failed'; q.failedAt = at; q.error = q.error || 'Hết hạn chờ (>24h)';
     }
+  }
+  const pendingSorted = st.queue.filter(q => q.status === 'pending')
+    .sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
+  for (const q of pendingSorted.slice(0, Math.max(0, pendingSorted.length - MAX_PENDING))) {
+    q.status = 'cancelled'; q.failedAt = at; q.error = 'Hàng đợi vượt tối đa 5 comment chờ, hủy comment cũ nhất';
   }
   const live = st.queue.filter(q => q.status === 'pending' || q.status === 'dispatching');
   const terminal = st.queue.filter(q => q.status !== 'pending' && q.status !== 'dispatching')
@@ -844,6 +853,43 @@ function pagePersonaStyle(page) {
     ? page.personaTypingStyle : voice.typing;
   return { ...voice, typing, hash };
 }
+const PRONOUN_CANON = { em:'em', e:'em', 'chị':'chị', c:'chị', cj:'chị', anh:'anh', a:'anh',
+  'mình':'mình', mk:'mình', m:'mình', 'bạn':'bạn', b:'bạn', shop:'shop' };
+const pronounCanon = v => PRONOUN_CANON[String(v || '').toLowerCase()] || String(v || '').toLowerCase();
+const pronounVariants = canon => Object.keys(PRONOUN_CANON).filter(k => PRONOUN_CANON[k] === canon);
+// Mỗi Page một cặp xưng hô cố định: khách (self) hỏi host (host).
+// Chặn comment lẫn đại từ ngoài cặp, tự trả lời như host/shop, hoặc đổi vai
+// giữa câu (vd Page xưng chị/gọi host em nhưng viết "em ơi chị báo giá giúp em").
+function pronounRoleError(text, page) {
+  if (!page) return null;
+  const style = pagePersonaStyle(page);
+  const self = pronounCanon(style.self), host = pronounCanon(style.host);
+  const raw = String(text || '').toLowerCase();
+  const tokens = raw.replace(/[^\p{L}\p{N}\s]/gu, ' ').split(/\s+/).filter(Boolean);
+  const found = [...new Set(tokens.map(t => PRONOUN_CANON[t]).filter(Boolean))];
+  const outside = found.filter(x => x !== self && x !== host);
+  if (outside.length)
+    return `comment lộn xưng hô: Page xưng “${style.self}” gọi host “${style.host}” nhưng có “${outside.join(', ')}”`;
+  const S = `(?:${pronounVariants(self).map(escRe).join('|')})`;
+  const H = `(?:${pronounVariants(host).map(escRe).join('|')})`;
+  const key = ` ${raw.replace(/[^\p{L}\p{N}\s]/gu, ' ').replace(/\s+/g, ' ')} `;
+  const hostVoice = [
+    new RegExp(`^\\s*${S}\\s+ơi\\b`, 'iu'), // tự gọi mình như gọi host
+    new RegExp(`\\b${S}\\s+(?:báo|tư vấn|giải thích|nói lại|hướng dẫn|gửi|hỗ trợ)\\b[^.]{0,30}\\bgiúp\\s+${H}\\b`, 'iu'),
+    new RegExp(`\\b${S}\\s+(?:sẽ\\s+)?(?:tư vấn|báo giá|gửi|hỗ trợ|inbox|nhắn)\\b`, 'iu'),
+    new RegExp(`\\b${H}\\s+(?:yên tâm|cứ yên tâm|để lại|inbox|ib|nhắn tin|comment|chốt|đăng ký)\\b`, 'iu'),
+    new RegExp(`\\b(?:inbox|ib|nhắn|comment)\\s+(?:cho\\s+)?${S}\\b`, 'iu'),
+    new RegExp(`\\bcảm ơn\\s+${S}\\b`, 'iu'),
+    /\bbên\s+(?:mình|mk|m|shop)\b/iu,
+    /\b(?:deal|ưu đãi|giá này)\s+(?:này\s+)?chỉ còn\b/iu,
+    /\bchỉ còn trong live\b/iu,
+  ];
+  // "bên em/chị" chỉ đúng khi đó là phía host; phía khách tự xưng là lộn vai shop.
+  if (new RegExp(`\\bbên\\s+${S}\\b`, 'iu').test(key)) return 'comment lộn vai: khách tự nói như phía shop/host';
+  if (hostVoice.some(re => re.test(key)))
+    return `comment lộn vai người hỏi/người trả lời: Page xưng “${style.self}” gọi host “${style.host}”`;
+  return null;
+}
 const TEENCODE_MARKER_RE = /(?<![\p{L}\p{M}])(?:e|c|cj|a|mk|m|ko|k|kh|khog|đc|dc|vs|v|z|lm|trc|gòi|goi|hnay|bn|bnhieu|lun|nhiu|ib|tv|dv|km|hs|sv|r|h|thui|ak)(?![\p{L}\p{M}])/iu;
 const hasTeencode = text => TEENCODE_MARKER_RE.test(String(text || ''));
 const ABBREVIATION_TOKENS = new Set([
@@ -907,7 +953,7 @@ function applyPageVoice(s, page, { full = false } = {}) {
   out = out.replaceAll('\uE000', self).replaceAll('\uE001', host);
   return out;
 }
-function normalize(t, st, page) {
+function normalize(t, st, page, { templateVoice = false } = {}) {
   let s = String(t || '').trim().replace(/\s+/g, ' ');
   const letters = s.replace(/[^\p{L}]/gu, '');
   if (letters.length > 3 && letters === letters.toUpperCase()) s = s.toLowerCase();
@@ -920,7 +966,9 @@ function normalize(t, st, page) {
     const style = pagePersonaStyle(page);
     // Comment AI đã có từ 2 viết tắt thì giữ xưng hô dạng đầy đủ, tránh
     // normalize tự cộng thêm e/c/cj làm câu thành teencode dày.
-    s = applyPageVoice(s, page, { full: teencodeDensity(s).abbreviationCount >= 2 });
+    // Chỉ template fallback (viết sẵn em=khách, chị=host) mới đổi giọng.
+    // AI/bank đã theo cặp xưng hô của Page: đổi nữa sẽ đảo vai em/chị.
+    if (templateVoice) s = applyPageVoice(s, page, { full: teencodeDensity(s).abbreviationCount >= 2 });
     const contentHash = stableHash(`${style.hash}|${textKey(s)}`);
     // Kiểu gõ cố định theo Page nhưng tiết chế để không nhìn giả:
     // light gần đúng chính tả/có ạ, medium tắt nhẹ, heavy chỉ thỉnh thoảng
@@ -1007,7 +1055,11 @@ const TOPICS = [
     'em sinh viên thì giá này còn bớt được không chị', 'mẹ em muốn làm thì combo tính sao vậy chị',
     'anh hỏi cho vợ, giá hôm nay giữ tới mấy giờ vậy shop', 'em 35t rồi, ưu đãi này em áp dụng được không chị',
     'giá này có gồm dặm lại không chị', 'em đặt lịch trước thì có giữ giá live không chị',
-    'mua hai người đi chung có giảm thêm không chị', 'combo này chia ra mỗi buổi nhiêu vậy chị']],
+    'mua hai người đi chung có giảm thêm không chị', 'combo này chia ra mỗi buổi nhiêu vậy chị',
+    'em mới vào chưa nghe giá, chị nhắc lại giúp em với ạ', 'ưu đãi này còn mấy suất vậy chị',
+    'em đặt lịch tuần sau còn giữ giá live không chị', 'giá này có phát sinh thêm phí gì không chị',
+    'em muốn làm thử một buổi trước có giá riêng không chị', 'combo tặng kèm còn áp dụng hôm nay không chị',
+    'em ở tỉnh xa lên làm có hỗ trợ lịch cuối tuần không chị', 'ưu đãi này khách cũ quay lại có được không chị']],
   [['khô','cấp ẩm','bong','nứt','thiếu ẩm'], [
     'da em khô bong nhẹ bôi có châm chích không ạ', 'bôi mỗi lần ít thôi hay nhiều mới đỡ khô ạ',
     'da khô dùng mấy hôm thì mềm lại vậy chị', 'mùa này da em khô lắm dùng có đỡ không chị',
@@ -1341,13 +1393,13 @@ function hostComments(text, page, recentKeys = new Set(), recentTranscripts = []
   }
   // Biến thể tổ hợp mở đầu/kết thúc: pool đủ lớn cho live 3-4 tiếng, không cạn sau ~10 câu
   const bases = [...pool];
+  const selfForm = { e: 'em', c: 'chị', cj: 'chị', a: 'anh', mk: 'mình' }[style.self] || style.self;
   const openings = [
-    'em sinh viên nè, ', 'em mới đi làm, ', 'em 35t rồi, ', 'em hỏi cho mẹ, ',
-    'anh hỏi cho vợ, ', 'da em nhạy cảm, ', 'em sợ đau lắm, ', 'em muốn tự nhiên thôi, ',
-    'em bận ít thời gian, ', 'em mới làm lần đầu, ', 'em ở tỉnh xa, ',
-    'em da hay đỏ, ', 'em muốn làm nhẹ nhàng, ', 'em hỏi cho em gái, ',
-    'em 40t rồi, ', 'em mới sinh xong, ', 'anh hỏi cho mẹ, ', 'em ngân sách ít, ',
-    'em sợ sưng, ', 'em muốn tự nhiên không cần kẻ, ',
+    `${selfForm} mới vào live, `, `${selfForm} sợ đau lắm, `, `${selfForm} muốn tự nhiên thôi, `,
+    `${selfForm} bận ít thời gian, `, `${selfForm} mới làm lần đầu, `, `${selfForm} ở tỉnh xa, `,
+    `${selfForm} ngân sách ít, `, `${selfForm} sợ sưng, `, 'mới xem live này, ',
+    'đang phân vân nè, ', 'nghe host nói nãy giờ, ', 'thấy ưu đãi này, ',
+    'da nhạy cảm, ', 'muốn làm nhẹ nhàng, ', 'sợ đậm quá, ', 'muốn tự nhiên không cần kẻ, ',
   ];
   bases.forEach((b, i) => {
     if (!/^chị(\s|$)/.test(b)) pool.push('chị ơi ' + b);
@@ -1356,6 +1408,8 @@ function hostComments(text, page, recentKeys = new Set(), recentTranscripts = []
     if (!/^(dạ|chị)(\s|$)/.test(b)) pool.push('dạ ' + b);
     if (!/^(em|anh|da em|môi em|mày em|con trai|trước em)/iu.test(b)) {
       for (const offset of [0, 2, 5, 8, 11, 14, 17]) pool.push(openings[(i + offset) % openings.length] + b);
+    pool.push(b + ' host nói rõ hơn chút được không ạ');
+    pool.push(b + ' nghe vậy cũng yên tâm hơn nè');
     }
   });
   const seenIntent = new Set();
@@ -1366,7 +1420,8 @@ function hostComments(text, page, recentKeys = new Set(), recentTranscripts = []
     seenIntent.add(intent);
     return true;
   });
-  const normalizedPool = [...new Set(pool.map(v => normalize(v, null, page)))];
+  const normalizedPool = [...new Set(pool.map(v => normalize(v, null, page, { templateVoice: true })))]
+    .filter(v => !pronounRoleError(v, page));
   if (HOST_POOL_CACHE.size >= 24) HOST_POOL_CACHE.delete(HOST_POOL_CACHE.keys().next().value);
   HOST_POOL_CACHE.set(cacheKey, normalizedPool);
   const fresh = normalizedPool.filter(v => !recentKeys.has(textKey(v)));
@@ -1430,7 +1485,11 @@ function validateAiComments(raw, { text, count, recentKeys = new Set(), recentCo
     if (/(?:cam kết|chính hãng\s*100%|\d+\s*(?:%|k|nghìn|triệu|đồng))/iu.test(original)
       && !/(?:cam kết|chính hãng|\d)/iu.test(String(effectiveText || '')))
       return { ok: false, error: 'comment bịa giá/cam kết ngoài transcript' };
+    const roleError = pronounRoleError(original, page);
+    if (roleError) return { ok: false, error: roleError };
     const normalized = normalize(original, st, page);
+    const normalizedRoleError = pronounRoleError(normalized, page);
+    if (normalizedRoleError) return { ok: false, error: normalizedRoleError };
     const forceLowercase = page?.personaSpelling !== 'correct'
       && (page?.personaSpelling === 'natural' || st?.lowercaseStart !== false);
     if (forceLowercase && /\p{Lu}/u.test(normalized))
@@ -1480,11 +1539,11 @@ function buildGeminiPrompt({ text, count, recentTranscripts = [], recentComments
     'Phong cách: ngắn, tự nhiên như khách thật gõ nhanh, thân thiện chân thành, không mỉa mai, không khen rỗng. Thường không dùng teencode quá nhiều vì nhìn giả: mỗi comment chỉ khoảng 1–3 viết tắt/teencode nhẹ tùy độ dài và kiểu gõ Page, phần còn lại viết gần đúng chính tả, dễ đọc; không viết tắt mọi từ, không bỏ dấu toàn câu theo mặc định, không dùng chuỗi khó đọc kiểu “lm s hêts”. Page tắt vừa cũng chỉ thỉnh thoảng tắt hơn, không phải mọi comment. Giữ kiểu gõ cố định của Page, kết thúc bằng dấu chấm.',
     `Viết tắt đời thường được chọn đúng ngữ cảnh: ${COMMON_ABBREVIATIONS.join('; ')}. Chỉ chọn vài từ hợp câu, không nhồi danh sách này vào một comment.`,
     'Không lặp cấu trúc câu hay mẫu câu với comment gần đây; mỗi comment khác nhau 100% về cách mở/cách hỏi. Không biến mọi câu thành “… là sao cj.” Cùng hỏi giá cũng phải đổi kiểu, ví dụ “mày combo nay nhiu v.”, “giá combo môi hôm nay bao nhiêu vậy chị.”, “có giá cho hs sv k chị.”',
-    'Xưng hô theo giọng cố định của Page, đa dạng giữa các Page: có Page xưng “chị” gọi host “em”, không phải comment nào cũng “e” nói với “chị”.',
+    'KHÓA VAI XƯNG HÔ: mỗi comment chỉ dùng đúng cặp xưng hô cố định của Page đang gửi trong Persona Page bên dưới (khách tự xưng một cách, gọi host một cách). Không dùng đại từ ngoài cặp đó, không đổi vai giữa câu, không tự trả lời/tư vấn/báo giá như host hay shop. Khách chỉ hỏi host hoặc kể trải nghiệm của khách. Ví dụ trong prompt chỉ là mẫu cấu trúc, phải đổi xưng hô theo đúng cặp của Page.',
     'Khi phù hợp, mở bằng tình trạng cá nhân cụ thể của người hỏi và gắn 1 nỗi lo/mong muốn thật, không hỏi chung chung: “mày em thưa vs bị trổ đỏ”, “môi e bị khô, tróc vảy quanh năm”, “da em hay lên mụn ẩn”; sợ đậm quá/sưng/đau, muốn tự nhiên không cần kẻ, muốn màu đỏ cam đất nhẹ. Chỉ dùng tình trạng khớp dịch vụ/ngữ cảnh host, không bịa bệnh/trạng thái ngoài ngữ cảnh.',
     'Hỏi đúng 1 ý theo vòng đời dịch vụ: làm được không, bao lâu bong/lên màu/làm lại, sau làm kiêng gì, cảm giác sau làm, chuẩn bị gì trước, deal giữ bao lâu, chăm sóc sau thế nào, dặm lại có mất phí không, bảo hành không, giá/combo/ưu đãi, đặt lịch sao, xin review người từng làm.',
-    'Chen comment trải nghiệm xen kẽ comment hỏi để không toàn câu hỏi, ví dụ “trước chị làm chỗ khác bị trổ xanh, qua đây sửa đc luôn á.”, “e mới làm mấy hôm, đang bong nhẹ mà nhìn form mê rồi nè.” Trải nghiệm phải bám dịch vụ/ngữ cảnh, không bịa cam kết hay kết quả y khoa chắc chắn.',
-    'Đa dạng giọng người hỏi giữa các Page/lô: học sinh sinh viên hỏi giá, chị gái 35t, U40 muốn căng bóng, dắt mẹ đi làm, con trai mụn dậy thì, khách nam; mỗi comment như một người khác nhau nhưng vẫn giữ kiểu gõ cố định của Page đang gửi.',
+    'Chen comment trải nghiệm xen kẽ comment hỏi để không toàn câu hỏi; trải nghiệm xưng đúng vai khách của Page, không mượn xưng hô của ví dụ. Trải nghiệm phải bám dịch vụ/ngữ cảnh, không bịa cam kết hay kết quả y khoa chắc chắn.',
+    'Giọng người hỏi bám đúng persona Page đang gửi, không trộn persona Page khác vào cùng comment; đa dạng chỉ đến từ các Page khác nhau, mỗi Page giữ một cặp xưng hô cố định.',
     'Thỉnh thoảng mới hỏi da đẹp như host sao được, khoảng 1 lần/lô. Một chủ đề đã có 2–3 comment gần đây thì chen góc dịch vụ khác, không hỏi vòng vòng cùng một ý.',
     correctSpelling
       ? 'Persona đúng dấu: được viết hoa tên riêng/dịch vụ đúng chính tả.'
@@ -1632,7 +1691,7 @@ async function testGemini(st, { text = '', page = null } = {}) {
   const sample = String(text || '').trim().slice(0, 1200)
     || 'Chị nói Restylen được tặng kèm hay Tam là tên dịch vụ vậy, đoạn tặng kèm em chưa nghe rõ, chị nhắc lại giúp em với ạ.';
   const testPage = page || st.pages.find(p => p.enabled) || {
-    personaKnowledge: 'low', personaSpelling: 'natural', personaProfile: '', personaNotes: '',
+    personaKnowledge: 'low', personaSpelling: 'natural', personaProfile: '', personaNotes: '', personaVoice: 'sinh-vien',
   };
   let availableModels = [];
   let listError = '';
@@ -1676,7 +1735,7 @@ async function generateHostComments(st, { text, count, recentTranscripts = [], r
     for (const raw of hostComments(text, page, recentKeys, recentTranscripts)) {
       const c = normalize(raw, st, page);
       const key = textKey(c);
-      if (!key || seenCandidate.has(key) || isCtaNonsenseComment(c) || recentKeys.has(key)) continue;
+      if (!key || seenCandidate.has(key) || isCtaNonsenseComment(c) || pronounRoleError(c, page) || recentKeys.has(key)) continue;
       seenCandidate.add(key);
       candidates.push({ text: c, score: similarityToRecent(c) });
     }
@@ -1744,14 +1803,17 @@ async function genQueue(st, text, source, opts = {}) {
   }
   const ceiling = opts.count ?? (source === 'auto-stt' ? st.autoCommentsPerChunk : st.commentsPerTranscript);
   const count = transcriptCommentCount(text, ceiling, opts.recentTranscripts || []);
+  pruneStream(st);
   const pendingNow = st.queue.filter(q => q.status === 'pending' || q.status === 'dispatching');
   const horizon = Math.max(0, ...pendingNow.map(q => q.scheduledAt || 0));
-  if (pendingNow.length >= MAX_PENDING || horizon > now() + BACKLOG_HORIZON_MS) {
+  // Chỉ sinh khi hàng đợi sắp trống: còn chỗ cho trọn lô mới trong trần 5
+  // và comment cuối không hẹn xa quá 3 phút (transcript còn mới).
+  if (pendingNow.length + count > MAX_PENDING || horizon > now() + BACKLOG_HORIZON_MS) {
     // Sinh (1 chunk/15-30s) nhanh hơn gửi (giãn 45-90s) thì backlog phình vô hạn,
     // comment hẹn 1 tiếng sau mới gửi sẽ lạc chủ đề host. Dừng sinh tới khi hàng chờ rút.
     if (!st.lastBacklogLogAt || now() - st.lastBacklogLogAt > 60e3) {
       st.lastBacklogLogAt = now();
-      log(st, 'warn', `Hàng chờ đã đủ (${pendingNow.length} pending, hẹn tới ${horizon ? new Date(horizon).toLocaleTimeString('vi-VN') : '—'}) — tạm dừng sinh comment mới`);
+      log(st, 'warn', `Hàng chờ ${pendingNow.length}/${MAX_PENDING}, hẹn tới ${horizon ? new Date(horizon).toLocaleTimeString('vi-VN') : '—'} — chưa sinh comment mới để tránh comment cũ`);
     }
     return [];
   }
@@ -1770,7 +1832,7 @@ async function genQueue(st, text, source, opts = {}) {
     const ownLeased = pages.filter(page => activeLease(ctx, pageCoordKey(page, ctx.platform))?.ownerId === ctx.ownerId);
     if (ownLeased.length) pages = ownLeased;
   }
-  const recentWindow = Math.min(240, Math.max(30, pages.length * 2));
+  const recentWindow = Math.min(240, Math.max(60, pages.length * 2));
   if (ctx && allPages.length && !pages.length) {
     log(st, 'warn', `Điều phối cùng live: mọi ${st.platform === 'tiktok' ? 'tài khoản TikTok' : 'Page'} đang được tài khoản khác giữ — SKIP sinh để không trùng đích`);
     return [];
@@ -1779,7 +1841,6 @@ async function genQueue(st, text, source, opts = {}) {
   const recentTexts = ctx ? coordinationRecentTexts(ctx) : st.queue.slice(-recentWindow).map(q => q.text);
   const recentKeys = new Set(recentTexts.map(q => textKey(q)));
   const made = [];
-  let hostGeneration = null;
   const lo = Math.min(st.spacingMin || 45, st.spacingMax || 90);
   const hi = Math.max(st.spacingMin || 45, st.spacingMax || 90);
   for (let n = 0; n < count; n++) {
@@ -1800,6 +1861,7 @@ async function genQueue(st, text, source, opts = {}) {
     if (!hostAnalysis.hasCta && shouldUseBank(st)) {
       const avail = st.bank.filter(b => b.enabled && !b.used
         && !isCtaNonsenseComment(b.text)
+        && !pronounRoleError(normalize(b.text, st, page), page)
         && !recentTexts.some(old => isNearDuplicateText(normalize(b.text, st, page), old)));
       if (avail.length) {
         const b = avail[Math.floor(Math.random() * avail.length)];
@@ -1808,19 +1870,18 @@ async function genQueue(st, text, source, opts = {}) {
       }
     }
     if (!txt) {
-      if (!hostGeneration) {
-        hostGeneration = await generateHostComments(st, {
-          text, count, recentTranscripts: opts.recentTranscripts || [], recentKeys, recentTexts, page,
-        });
-        hostGeneration.used = 0;
-        if (hostGeneration.fallbackReason)
-          log(st, 'warn', `Gemini fallback-host: ${hostGeneration.fallbackReason}`);
-      }
-      const pick = hostGeneration.comments[hostGeneration.used++];
+      // Sinh riêng cho đúng Page sẽ gửi comment này. Sinh một lô theo persona
+      // Page đầu rồi gán Page khác là nguyên nhân lộn cặp xưng hô.
+      const hostGeneration = await generateHostComments(st, {
+        text, count: 1, recentTranscripts: opts.recentTranscripts || [], recentKeys, recentTexts, page,
+      });
+      if (hostGeneration.fallbackReason)
+        log(st, 'warn', `Gemini fallback-host: ${hostGeneration.fallbackReason}`);
+      const pick = hostGeneration.comments[0];
       if (!pick) continue; // không bám được ý cụ thể thì SKIP, không generic
       txt = normalize(pick, st, page); src = 'host'; generationSource = hostGeneration.source;
     }
-    if (isCtaNonsenseComment(txt) || recentTexts.some(old => isNearDuplicateText(txt, old))) continue;
+    if (isCtaNonsenseComment(txt) || pronounRoleError(txt, page) || recentTexts.some(old => isNearDuplicateText(txt, old))) continue;
     recentTexts.push(txt); recentKeys.add(textKey(txt));
     const rawGap = lo + Math.floor(Math.random() * (hi - lo + 1));
     const gap = Math.max(5, Math.round(rawGap / (st.speed > 0 ? st.speed : 1)));
@@ -1893,6 +1954,16 @@ async function dispatch(st, item, opts = {}) {
   if (item.pageId && (!assignedPage || !assignedPage.enabled)) {
     item.status = 'cancelled'; item.failedAt = now();
     item.error = assignedPage ? 'Page đã tắt trước khi gửi' : 'Page đã bị xoá trước khi gửi';
+    return { cancelled: true, error: item.error };
+  }
+  if (item.createdAt && item.createdAt < now() - QUEUE_TTL_MS) {
+    item.status = 'cancelled'; item.failedAt = now();
+    item.error = 'Comment chờ quá 3 phút, tự hủy để không lệch ngữ cảnh host';
+    return { cancelled: true, error: item.error };
+  }
+  if (assignedPage && pronounRoleError(item.text, assignedPage)) {
+    item.status = 'cancelled'; item.failedAt = now();
+    item.error = pronounRoleError(item.text, assignedPage);
     return { cancelled: true, error: item.error };
   }
   if (ctx && assignedPage) {
@@ -3406,10 +3477,10 @@ async function runHandler(req, res, parsedBody) {
       // Page/token/kho/cấu hình/phiên live, chạy lại CC từ đoạn mới nhất.
       // Comment đã đăng công khai trên Facebook không bị xóa.
       if (!st.liveUrl) return send(400, { error: 'Chưa set phiên live — dán link livestream ở Bước 1.1 trước khi Đặt lại' });
-      const clearedPending = st.queue.filter(q => q.status === 'pending').length;
+      const clearedPending = st.queue.filter(q => q.status !== 'sent').length;
       const clearedTranscripts = st.transcripts.length;
       const clearedLogs = st.logs.length;
-      st.queue = st.queue.filter(q => q.status !== 'pending');
+      st.queue = st.queue.filter(q => q.status === 'sent');
       st.transcripts = [];
       st.logs = [];
       st.recentChunkIds = [];
@@ -3579,11 +3650,11 @@ export const _test = {
   encryptToken, decryptToken, isEncrypted, hashPassword, verifyPassword, legacyHash,
   makeSession, parseSession, streamDef, ws, pubStream, pruneStream, shouldUseBank,
   ratioWindow, nextScheduledAt, textKey, normalizeState, ACCOUNTS, isSkippableTranscript, verifyFbToken, hasPhrase, isStateConflict, strongEtag, addBankLines, dupGraphId, MAX_PAGES, MAX_PENDING,
-  clampCommentLimit, transcriptCommentCount, extractHostEntities, hostSpecificComments,
+  clampCommentLimit, transcriptCommentCount, QUEUE_TTL_MS, extractHostEntities, hostSpecificComments,
   analyzeHostTranscript, isCtaOnlyTranscript, isCtaNonsenseComment,
   MIN_COMMENTS_PER_TRANSCRIPT, MAX_COMMENTS_PER_TRANSCRIPT,
   geminiKeyInfo, validGeminiModel, markSaved, buildGeminiPrompt, validateAiComments,
-  generateAiHostComments, generateHostComments, DEFAULT_GEMINI_MODEL, pagePersonaStyle, hasTeencode, teencodeDensity, COMMON_ABBREVIATIONS, commentStructureKey, commentAspect, isNearDuplicateStructure, isNearDuplicateText,
+  generateAiHostComments, generateHostComments, pronounRoleError, DEFAULT_GEMINI_MODEL, pagePersonaStyle, hasTeencode, teencodeDensity, COMMON_ABBREVIATIONS, commentStructureKey, commentAspect, isNearDuplicateStructure, isNearDuplicateText,
   listGeminiModels, geminiFlashCandidates, testGemini,
   coordinationContext, coordinationStatus, coordinationLimits, activeLease,
   reserveCoordinationPage, releaseCoordinationLease, releaseCoordinationForAccount, pruneCoordination,
