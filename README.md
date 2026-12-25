@@ -14,7 +14,7 @@ comment cố định, gửi bằng token EAA từng Page (Facebook) / worker tr�
 - `requirements.txt`, `vercel.json`, `package.json`
 
 ## Biến môi trường (Vercel)
-Xem `.env.example`: ADMIN_EMAIL, USER2_EMAIL, AUTH_SECRET, TOKEN_KEY,
+Xem `.env.example`: ADMIN_EMAIL, ADMIN_EMAILS (admin bổ sung, phân tách dấu phẩy), USER2_EMAIL, AUTH_SECRET, TOKEN_KEY,
 SETUP_CODE, WORKER_KEY, CRON_SECRET, DATABASE_URL, BLOB_READ_WRITE_TOKEN, GEMINI_API_KEY, RESEND_API_KEY, ADMIN_OTP_FROM
 (tuỳ chọn), GEMINI_MODEL (mặc định gemini-3.5-flash-lite).
 Thiếu AUTH_SECRET/TOKEN_KEY server trả 503; đặt mật khẩu lần đầu cần SETUP_CODE.

@@ -4,7 +4,13 @@ export const maxDuration = 60;
 const FILE = 'state-auto-cmt.json';
 const envValue = name => String(process.env[name] || '').trim().replace(/^(['"])(.*)\1$/, '$2').trim();
 const ACCOUNTS = {};
-if (envValue('ADMIN_EMAIL')) ACCOUNTS[envValue('ADMIN_EMAIL').toLowerCase()] = 'admin';
+// Nhiều admin hệ thống: ADMIN_EMAIL (cũ, 1 email) + ADMIN_EMAILS (danh sách
+// phân tách bằng dấu phẩy/chấm phẩy/khoảng trắng). Cả hai đều chốt quyền admin.
+function adminEmails() {
+  const raw = `${envValue('ADMIN_EMAIL')},${envValue('ADMIN_EMAILS')}`;
+  return [...new Set(raw.split(/[,;\s]+/).map(x => x.trim().toLowerCase()).filter(Boolean))];
+}
+for (const email of adminEmails()) ACCOUNTS[email] = 'admin';
 if (envValue('USER2_EMAIL')) ACCOUNTS[envValue('USER2_EMAIL').toLowerCase()] = 'user';
 const id = () => crypto.randomUUID();
 function maskEmail(email) { const [name, domain] = String(email || '').split('@'); return domain ? `${(name || '').slice(0, 1)}***@${domain}` : '***'; }
@@ -13,10 +19,9 @@ function effectiveAccounts(s) {
   for (const [email, user] of Object.entries(s?.users || {})) {
     if (user?.role === 'admin' || user?.role === 'user') out[email.toLowerCase()] = user.role;
   }
-  // ADMIN_EMAIL là nguồn chốt quyền admin: role cũ trong DB (vd mặc định
-  // 'user' lúc migration) không được hạ quyền tài khoản admin của hệ thống.
-  const adminEmail = envValue('ADMIN_EMAIL').toLowerCase();
-  if (adminEmail) out[adminEmail] = 'admin';
+  // ADMIN_EMAIL/ADMIN_EMAILS là nguồn chốt quyền admin: role cũ trong DB
+  // (vd mặc định 'user' lúc migration) không được hạ quyền admin hệ thống.
+  for (const email of adminEmails()) out[email] = 'admin';
   return out;
 }
 function accountRole(s, email) { return effectiveAccounts(s)[String(email || '').toLowerCase()] || null; }
@@ -306,9 +311,10 @@ function normalizeState(s) {
   if (!s.coordination || typeof s.coordination !== 'object') { s.coordination = { leases: {}, transcripts: {}, revision: 0 }; }
   s.coordination.leases ||= {}; s.coordination.transcripts ||= {}; s.coordination.revision ||= 0;
   let changed = pruneCoordination(s);
-  const adminEmail = envValue('ADMIN_EMAIL').toLowerCase();
-  if (adminEmail && s.users[adminEmail] && s.users[adminEmail].role !== 'admin') {
-    s.users[adminEmail].role = 'admin'; changed = true;
+  for (const adminEmail of adminEmails()) {
+    if (s.users[adminEmail] && s.users[adminEmail].role !== 'admin') {
+      s.users[adminEmail].role = 'admin'; changed = true;
+    }
   }
   for (const email of Object.keys(s.data)) {
     for (const key of ['fb', 'tiktok']) {
@@ -2237,12 +2243,15 @@ const ADMIN_OTP_MAX_ATTEMPTS = 5;
 const otpHash = (email, challengeId, otp, exp, purpose = 'admin-login') =>
   crypto.createHmac('sha256', authSecret()).update(`${purpose}|${email}|${challengeId}|${otp}|${exp}`).digest('hex');
 function mailConfigured() {
-  return !!(mailSenderOverride || (envValue('RESEND_API_KEY') && envValue('ADMIN_OTP_FROM')));
+  return !!(mailSenderOverride
+    || (envValue('BREVO_API_KEY') && envValue('BREVO_OTP_FROM'))
+    || (envValue('RESEND_API_KEY') && envValue('ADMIN_OTP_FROM')));
 }
 function safeMailError(e) {
   const raw = String(e?.safeDetail || e?.message || e || 'Mail delivery failed');
   return raw
     .replace(/re_[A-Za-z0-9_-]+/g, '<redacted>')
+    .replace(/xkeysib-[A-Za-z0-9_-]+/g, '<redacted>')
     .replace(/Bearer\s+\S+/gi, 'Bearer <redacted>')
     .replace(/\b\d{6}\b/g, '<otp>')
     .replace(/[\r\n]+/g, ' ')
@@ -2250,36 +2259,49 @@ function safeMailError(e) {
 }
 async function sendAdminOtpEmail(email, otp, purpose = 'admin-login') {
   if (mailSenderOverride) return mailSenderOverride(email, otp, purpose);
-  let r;
-  try {
-    r = await doFetch('https://api.resend.com/emails', {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${envValue('RESEND_API_KEY')}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        from: envValue('ADMIN_OTP_FROM'),
-        to: [email],
-        subject: purpose === 'password-reset' ? 'Mã đặt lại mật khẩu' : 'Mã xác thực đăng nhập',
-        text: purpose === 'password-reset' ? `Mã đặt lại mật khẩu của bạn là ${otp}. Mã hết hạn sau 5 phút và chỉ dùng một lần. Nếu bạn không yêu cầu, hãy bỏ qua email này.` : `Mã xác thực của bạn là ${otp}. Mã hết hạn sau 5 phút. Nếu bạn không đăng nhập, hãy đổi mật khẩu ngay.`,
-      }),
-      signal: AbortSignal.timeout(10000),
-    });
-  } catch (e) {
-    const err = Error('Không gửi được email OTP');
-    err.safeDetail = `provider=resend; network=${e?.cause?.code || e?.name || 'fetch_failed'}`;
-    throw err;
-  }
-  if (!r.ok) {
-    let provider = '';
+  const subject = purpose === 'password-reset' ? 'Mã đặt lại mật khẩu' : 'Mã xác thực đăng nhập';
+  const text = purpose === 'password-reset'
+    ? `Mã đặt lại mật khẩu của bạn là ${otp}. Mã hết hạn sau 5 phút và chỉ dùng một lần. Nếu bạn không yêu cầu, hãy bỏ qua email này.`
+    : `Mã xác thực của bạn là ${otp}. Mã hết hạn sau 5 phút. Nếu bạn không đăng nhập, hãy đổi mật khẩu ngay.`;
+  // Brevo xác thực 1 email gửi (không cần domain) nên gửi được tới mọi admin;
+  // Resend onboarding@resend.dev chỉ gửi về email chủ tài khoản Resend.
+  const providers = [];
+  if (envValue('BREVO_API_KEY') && envValue('BREVO_OTP_FROM')) providers.push({
+    name: 'brevo', url: 'https://api.brevo.com/v3/smtp/email',
+    headers: { 'api-key': envValue('BREVO_API_KEY'), 'Content-Type': 'application/json', accept: 'application/json' },
+    body: { sender: { email: envValue('BREVO_OTP_FROM'), name: 'Auto Comment Livestream' }, to: [{ email }], subject, textContent: text },
+  });
+  if (envValue('RESEND_API_KEY') && envValue('ADMIN_OTP_FROM')) providers.push({
+    name: 'resend', url: 'https://api.resend.com/emails',
+    headers: { Authorization: `Bearer ${envValue('RESEND_API_KEY')}`, 'Content-Type': 'application/json' },
+    body: { from: envValue('ADMIN_OTP_FROM'), to: [email], subject, text },
+  });
+  let lastErr = null;
+  for (const provider of providers) {
+    let r;
+    try {
+      r = await doFetch(provider.url, {
+        method: 'POST', headers: provider.headers,
+        body: JSON.stringify(provider.body),
+        signal: AbortSignal.timeout(10000),
+      });
+    } catch (e) {
+      lastErr = Error('Không gửi được email OTP');
+      lastErr.safeDetail = `provider=${provider.name}; network=${e?.cause?.code || e?.name || 'fetch_failed'}`;
+      continue;
+    }
+    if (r.ok) return;
+    let detail = '';
     try {
       const body = await r.json();
-      provider = [body?.name, body?.message].filter(Boolean).join(': ');
+      detail = [body?.name, body?.code, body?.message].filter(Boolean).join(': ');
     } catch {
-      try { provider = await r.text(); } catch { /* body không đọc được */ }
+      try { detail = await r.text(); } catch { /* body không đọc được */ }
     }
-    const err = Error('Không gửi được email OTP');
-    err.safeDetail = safeMailError(`provider=resend; status=${r.status}; ${provider || 'request_rejected'}`);
-    throw err;
+    lastErr = Error('Không gửi được email OTP');
+    lastErr.safeDetail = safeMailError(`provider=${provider.name}; status=${r.status}; ${detail || 'request_rejected'}`);
   }
+  throw lastErr || Error('Chưa cấu hình dịch vụ gửi email OTP');
 }
 function passwordAttemptState(s, key) {
   const att = s.loginAttempts[key];
@@ -3439,6 +3461,6 @@ export const _test = {
   registerCoordinationTranscript, coordOwnerId, coordOwnerLabel,
   setStore(store) { storeOverride = store; },
   setMailSender(fn) { mailSenderOverride = fn; },
-  adminOverview, mailConfigured, accountRole, safeMailError,
+  adminOverview, mailConfigured, accountRole, adminEmails, safeMailError, sendAdminOtpEmail,
   setFetch(fn) { fetchOverride = fn; },
 };

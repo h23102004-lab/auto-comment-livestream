@@ -1680,3 +1680,51 @@ test('ADMIN_EMAIL không bị role user cũ trong DB hạ quyền; lỗi mail au
     T.setMailSender(async (_email, otp) => { lastOtp = otp; });
   }
 });
+
+test('ADMIN_EMAILS cấp thêm admin: OTP email vào được khu quản trị, admin cũ giữ nguyên', async () => {
+  process.env.ADMIN_EMAILS = 'admin2@test.vn, Admin3@test.vn';
+  try {
+    assert.deepEqual(T.adminEmails(), ['admin@test.vn', 'admin2@test.vn', 'admin3@test.vn']);
+    assert.equal(T.accountRole({ users: { 'admin2@test.vn': { role: 'user' } } }, 'admin2@test.vn'), 'admin');
+    assert.equal(T.accountRole({ users: {} }, 'admin@test.vn'), 'admin');
+    freshStore({ users: {}, data: {} });
+    let r = await call({ action: 'emailOtpLoginRequest', email: 'admin2@test.vn' });
+    assert.equal(r.code, 200, JSON.stringify(r.json));
+    const otp = lastOtp;
+    assert.match(otp, /^\d{6}$/);
+    r = await call({ action: 'adminOtpVerify', email: 'admin2@test.vn', challengeId: r.json.challengeId, otp });
+    assert.equal(r.code, 200, JSON.stringify(r.json));
+    const cookie = r.headers['Set-Cookie'].split(';')[0];
+    r = await call(undefined, { cookie, method: 'GET' });
+    assert.equal(r.json.authed, true);
+    assert.equal(r.json.role, 'admin');
+    assert.equal(r.json.otpVerified, true);
+    r = await call({ action: 'adminOverview' }, { cookie });
+    assert.equal(r.code, 200, JSON.stringify(r.json));
+  } finally {
+    delete process.env.ADMIN_EMAILS;
+  }
+});
+
+test('OTP email ưu tiên Brevo khi cấu hình, gửi được tới admin ngoài chủ Resend', async () => {
+  process.env.BREVO_API_KEY = 'xkeysib-testkey';
+  process.env.BREVO_OTP_FROM = 'sender@test.vn';
+  const calls = [];
+  T.setMailSender(null);
+  T.setFetch(async (url, opts) => { calls.push({ url, opts }); return { ok: true, status: 201, json: async () => ({}) }; });
+  try {
+    assert.equal(T.mailConfigured(), true);
+    await T.sendAdminOtpEmail('admin2@test.vn', '123456');
+    assert.equal(calls.length, 1);
+    assert.match(calls[0].url, /api\.brevo\.com/);
+    const body = JSON.parse(calls[0].opts.body);
+    assert.equal(body.sender.email, 'sender@test.vn');
+    assert.equal(body.to[0].email, 'admin2@test.vn');
+    assert.match(body.textContent, /123456/);
+  } finally {
+    delete process.env.BREVO_API_KEY;
+    delete process.env.BREVO_OTP_FROM;
+    T.setFetch(null);
+    T.setMailSender(async (_email, otp) => { lastOtp = otp; });
+  }
+});
