@@ -9,7 +9,7 @@ comment cố định, gửi bằng token EAA từng Page (Facebook) / worker tr�
 - `api/app.js` — backend Vercel: auth, kho, hàng đợi giãn 45–90s chống burst/trùng, dispatch EAA, worker endpoints
 - `api/db.js` — Postgres (Neon): schema tách bảng accounts/streams/pages/bank/queue/transcripts/logs/rules, transaction theo version từng row
 - `worker.py` — worker local: đẩy transcript, poll/ack job TikTok, heartbeat/config
-- `stt_pipeline.py` — thu audio (yt-dlp native downloader, giới hạn đoạn tải) + STT faster-whisper/PhoWhisper
+- `stt_pipeline.py` — transcript ưu tiên CC/caption track Facebook (wvtt trong DASH manifest), STT faster-whisper/PhoWhisper làm dự phòng khi live không có CC
 - `tests/` — backend.test.mjs, worker_test.py
 - `requirements.txt`, `vercel.json`, `package.json`
 

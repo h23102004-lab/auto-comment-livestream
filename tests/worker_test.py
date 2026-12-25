@@ -370,7 +370,7 @@ class SttPipelineTest(unittest.TestCase):
             "https://live.example/1", loops=2, capture_fn=capture,
             transcribe_fn=lambda wav, engine: seen.append(engine) or "x",
             config_provider=lambda: next(configs), sleep=lambda s: None))
-        self.assertEqual(seen, [8, "faster-whisper", 30, "phowhisper"])  # chunk đầu 8s cho transcript nhanh
+        self.assertEqual(seen, [15, "faster-whisper", 30, "phowhisper"])  # chunk STT đầu 15s cho đúng hơn
 
     def test_phowhisper_thieu_transformers_tu_roi_ve_faster_whisper(self):
         def fake_find_spec(name):
@@ -406,6 +406,60 @@ class SttPipelineTest(unittest.TestCase):
                                             runner=runner)
         self.assertNotIn("--no-check-certificates", commands[0])
         self.assertIn("--no-check-certificates", commands[1])
+
+    def test_cc_facebook_parse_wvtt_va_manifest(self):
+        import struct as _struct
+        payload = "  triệt lông nano đầu lạnh ".encode("utf-8")
+        payl = _struct.pack(">I", len(payload) + 8) + b"payl" + payload
+        vttc = _struct.pack(">I", len(payl) + 8) + b"vttc" + payl
+        self.assertEqual(stt_pipeline.parse_wvtt_payloads(vttc),
+                         ["triệt lông nano đầu lạnh"])
+        mpd = (b'<MPD xmlns="urn:mpeg:dash:schema:mpd:2011"><Period>'
+               b'<AdaptationSet mimeType="application/mp4">'
+               b'<Representation id="text-default" codecs="wvtt">'
+               b'<SegmentTemplate media="../text-default/x-$Time$.m4t">'
+               b'<SegmentTimeline><S t="1000" d="4166"/>'
+               b'<S t="5166" d="4166"/></SegmentTimeline>'
+               b'</SegmentTemplate></Representation></AdaptationSet>'
+               b'</Period></MPD>')
+        media, segments = stt_pipeline.parse_caption_manifest(
+            mpd, "https://cdn.example/a/b/manifest.mpd")
+        self.assertTrue(media.endswith("/text-default/x-$Time$.m4t"))
+        self.assertEqual(segments, [(1000, 4.166), (5166, 4.166)])
+
+    def test_iter_transcripts_uu_tien_cc_khong_chay_stt(self):
+        class FakeCC:
+            available = None
+
+            def poll(self):
+                self.available = True
+                return [("triệt lông nano đầu lạnh", 4.166),
+                        ("không đau không đỏ rát", 4.166),
+                        ("chị yên tâm giúp em ha", 4.166)]
+
+        texts = list(stt_pipeline.iter_transcripts(
+            "https://facebook.example/live", loops=1, caption_source=FakeCC(),
+            capture_fn=lambda *a: self.fail("không được thu audio khi có CC"),
+            transcribe_fn=lambda *a: self.fail("không được chạy STT khi có CC"),
+            sleep=lambda s: None))
+        self.assertEqual(
+            texts,
+            ["triệt lông nano đầu lạnh không đau không đỏ rát chị yên tâm giúp em ha"])
+
+    def test_iter_transcripts_khong_cc_roi_ve_stt(self):
+        class NoCC:
+            available = None
+
+            def poll(self):
+                self.available = False
+                return []
+
+        texts = list(stt_pipeline.iter_transcripts(
+            "https://live.example/1", loops=1, caption_source=NoCC(),
+            capture_fn=lambda url, seconds, out: None,
+            transcribe_fn=lambda wav, engine: "host nói ưu đãi",
+            sleep=lambda s: None))
+        self.assertEqual(texts, ["host nói ưu đãi"])
 
     def test_parse_transcript_line(self):
         self.assertEqual(stt_pipeline.parse_transcript_line("TRANSCRIPT: abc"),

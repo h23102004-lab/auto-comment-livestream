@@ -16,21 +16,37 @@ URL stream trực tiếp do yt-dlp trả về có thể chứa token truy cập:
 không log URL đó hay command line chứa nó. Mọi thông báo lỗi ở đây đều đã
 được làm sạch (không kèm URL/command).
 """
+import html
 import importlib.util
 import os
+import re
 import shutil
+import ssl
+import struct
 import subprocess
 import sys
 import tempfile
 import threading
 import time
+import unicodedata
+import urllib.parse
+import urllib.request
+import xml.etree.ElementTree as ET
 
 ENGINES = ("phowhisper", "faster-whisper")
 # faster-whisper là mặc định chạy được ngay với requirements.txt;
 # PhoWhisper cần thêm transformers hoặc bản CTranslate2 riêng.
 DEFAULT_ENGINE = "faster-whisper"
 DEFAULT_CHUNK_SEC = 20
-FIRST_CHUNK_SEC = 8  # transcript đầu tiên về nhanh, các chunk sau theo cấu hình
+FIRST_CHUNK_SEC = 15  # STT dự phòng: đoạn đầu đủ dài để nghe đúng hơn
+CC_POLL_SEC = 2.0
+CC_SILENCE_FALLBACK_SEC = 75.0
+STT_INITIAL_PROMPT = (
+    "Livestream Seoul Center tư vấn thẩm mỹ: triệt lông nano đầu lạnh, "
+    "phun xăm, phun mày, phun môi, Rejuran Healer, body hoàng gia, "
+    "deal hời, giá tốt, ưu đãi 899K, comment, inbox, livestream, "
+    "chị yêu, tình yêu, lăn tăn, thắc mắc, tư vấn, hỗ trợ.")
+
 _CAPTURE_OFFSETS = {}  # url -> giây đã thu (VOD không lặp đoạn đầu)
 
 
@@ -179,7 +195,145 @@ def capture_chunk(url, seconds, out_path, runner=subprocess.run,
             pass
 
 
-# --- STT ---------------------------------------------------------------------
+
+# --- CC/caption track Facebook (nguồn chính khi live có CC) -----------------
+# Facebook live ASR captions nằm trong DASH manifest dạng Representation
+# wvtt (text-default), yt-dlp --list-subs không liệt kê. Segment .m4t chứa
+# box vttc/payl là text UTF-8. Ưu tiên nguồn này vì đúng tiếng Việt hơn
+# faster-whisper small rõ rệt (kiểm chứng live Seoul Center 25/12/2026).
+
+def normalize_transcript_text(text):
+    text = unicodedata.normalize("NFC", html.unescape(str(text or "")))
+    text = re.sub(r"<[^>]+>", " ", text)
+    text = re.sub(r"\s+", " ", text).strip(" \t\r\n\x00")
+    text = re.sub(r"\s+([,.!?;:])", r"\1", text)
+    return text
+
+
+def parse_wvtt_payloads(data):
+    """Bóc text từ các box payl trong segment WebVTT-in-MP4 (.m4t)."""
+    out = []
+    i = 0
+    while True:
+        j = data.find(b"payl", i)
+        if j < 4:
+            break
+        size = struct.unpack(">I", data[j - 4:j])[0]
+        if size < 8 or j - 4 + size > len(data):
+            break
+        raw = data[j + 4:j - 4 + size]
+        text = normalize_transcript_text(raw.decode("utf-8", "ignore"))
+        if text:
+            out.append(text)
+        i = j + 4
+    return out
+
+
+def _fetch_bytes(url, timeout=30):
+    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+    ctx = None
+    if os.environ.get("YTDLP_NO_CHECK_CERT", "").strip().lower() in ("1", "true", "yes"):
+        ctx = ssl._create_unverified_context()
+    with urllib.request.urlopen(req, timeout=timeout, context=ctx) as resp:
+        return resp.read()
+
+
+def parse_caption_manifest(mpd_bytes, manifest_url):
+    """Trả (media_template_url, [(segment_time, duration_sec), ...]) hoặc None."""
+    try:
+        root = ET.fromstring(mpd_bytes)
+    except ET.ParseError:
+        return None
+    for rep in root.iter():
+        if not rep.tag.endswith("Representation"):
+            continue
+        if rep.get("codecs") != "wvtt" and not str(rep.get("id", "")).startswith("text"):
+            continue
+        template = None
+        segments = []
+        for node in rep.iter():
+            if node.tag.endswith("SegmentTemplate"):
+                template = node
+            elif node.tag.endswith("S") and node.get("t") is not None:
+                t = int(node.get("t"))
+                d = int(node.get("d") or 4166)
+                repeat = int(node.get("r") or 0)
+                for k in range(repeat + 1):
+                    segments.append((t + k * d, d / 1000.0))
+        if template is not None and template.get("media") and segments:
+            media = urllib.parse.urljoin(manifest_url, template.get("media"))
+            return media, segments
+    return None
+
+
+class FacebookCaptionSource:
+    """Poll CC segment mới từ DASH manifest của Facebook live."""
+
+    def __init__(self, url, fetch_bytes=None, stream_url_fn=None):
+        self.url = url
+        self.fetch_bytes = fetch_bytes or _fetch_bytes
+        self.stream_url_fn = stream_url_fn or get_stream_url
+        self.manifest_url = None
+        self.seen = set()
+        self.started = False
+        self.available = None  # None=chưa probe, True/False sau probe
+
+    def _manifest(self):
+        if not self.manifest_url:
+            self.manifest_url = self.stream_url_fn(self.url)
+        return self.manifest_url
+
+    def poll(self):
+        """Trả [(text, duration_sec)] segment CC mới; [] nếu chưa có/không có CC."""
+        try:
+            manifest_url = self._manifest()
+            parsed = parse_caption_manifest(
+                self.fetch_bytes(manifest_url), manifest_url)
+        except Exception:
+            self.manifest_url = None  # manifest hết hạn: lấy lại lần sau
+            if self.available is None:
+                self.available = False
+            return []
+        if not parsed:
+            self.available = False
+            return []
+        self.available = True
+        media_template, segments = parsed
+        fresh = [(t, d) for t, d in segments if t not in self.seen]
+        if not self.started:
+            # Cửa sổ manifest chứa ~20s gần nhất: chỉ lấy 3 segment cuối
+            # (~12,5s) làm transcript đầu, tránh comment theo nội dung cũ.
+            for t, _d in fresh[:-3]:
+                self.seen.add(t)
+            fresh = fresh[-3:]
+            self.started = True
+        out = []
+        for t, duration in fresh:
+            self.seen.add(t)
+            try:
+                data = self.fetch_bytes(
+                    media_template.replace("$Time$", str(t)))
+            except Exception:
+                continue
+            texts = parse_wvtt_payloads(data)
+            if texts:
+                out.extend((text, duration) for text in texts)
+            else:
+                out.append(("", duration))
+        return out
+
+
+def _join_caption_parts(parts):
+    """Ghép segment CC, bỏ đoạn lặp nguyên văn liên tiếp."""
+    out = []
+    for part in parts:
+        part = normalize_transcript_text(part)
+        if part and (not out or out[-1] != part):
+            out.append(part)
+    return normalize_transcript_text(" ".join(out))
+
+
+# --- STT dự phòng ------------------------------------------------------------
 # Cache model theo (engine, model) để phiên 3-4 tiếng không nạp lại mỗi chunk.
 _MODEL_CACHE = {}
 
@@ -201,11 +355,28 @@ def _faster_whisper_model(model_name):
 
 def _faster_whisper_transcribe(wav_path, model_name):
     model = _faster_whisper_model(model_name)
+    try:
+        beam = max(1, min(8, int(os.environ.get("WHISPER_BEAM", "5"))))
+    except ValueError:
+        beam = 5
     segments, _info = model.transcribe(
-        wav_path, language="vi", vad_filter=True, beam_size=1, best_of=1,
-        temperature=0, condition_on_previous_text=False,
-        vad_parameters={"min_silence_duration_ms": 300})
-    return " ".join(seg.text for seg in segments).strip()
+        wav_path, language="vi", vad_filter=True, beam_size=beam,
+        best_of=beam, temperature=0, condition_on_previous_text=False,
+        initial_prompt=os.environ.get("STT_INITIAL_PROMPT", STT_INITIAL_PROMPT),
+        vad_parameters={"threshold": 0.45, "min_silence_duration_ms": 500,
+                        "speech_pad_ms": 200})
+    parts = []
+    for seg in segments:
+        # Lọc đoạn nhạc/im lặng bịa chữ: no-speech cao, logprob thấp,
+        # hoặc lặp vòng (compression ratio cao).
+        if getattr(seg, "no_speech_prob", 0) > 0.65:
+            continue
+        if getattr(seg, "avg_logprob", 0) < -1.0:
+            continue
+        if getattr(seg, "compression_ratio", 0) > 2.4:
+            continue
+        parts.append(seg.text)
+    return normalize_transcript_text(" ".join(parts))
 
 
 def _phowhisper_transcribe(wav_path, model_name):
@@ -231,8 +402,8 @@ def _phowhisper_transcribe(wav_path, model_name):
                 "chạy qua faster-whisper; hoặc đổi engine sang faster-whisper.")
     result = pipe(wav_path)
     if isinstance(result, dict):
-        return str(result.get("text", "")).strip()
-    return str(result or "").strip()
+        return normalize_transcript_text(result.get("text", ""))
+    return normalize_transcript_text(result or "")
 
 
 def preload_model(engine=DEFAULT_ENGINE, model=None):
@@ -276,54 +447,115 @@ def iter_transcript_lines(lines):
             yield text
 
 
+def _stt_once(url, chunk, eng, capture_fn, transcribe_fn, log):
+    tmpdir = tempfile.mkdtemp(prefix="auto-cmt-chunk-")
+    wav = os.path.join(tmpdir, "chunk.wav")
+    try:
+        t0 = time.time()
+        capture_fn(url, chunk, wav)
+        t1 = time.time()
+        text = transcribe_fn(wav, eng)
+        log("STT dự phòng chunk %ds: thu audio %.1fs, STT %.1fs, transcript %d ký tự"
+            % (chunk, t1 - t0, time.time() - t1, len((text or "").strip())))
+        return normalize_transcript_text(text)
+    finally:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+
 def iter_transcripts(url, chunk_sec=DEFAULT_CHUNK_SEC, engine=DEFAULT_ENGINE,
                      loops=0, deadline=None, config_provider=None,
-                     capture_fn=None, transcribe_fn=None,
+                     capture_fn=None, transcribe_fn=None, caption_source=None,
                      sleep=time.sleep, log=lambda msg: None,
                      backoff_base=2.0, backoff_max=60.0, max_failures=5):
-    """Generator transcript từ livestream, không crash vì 1 chunk lỗi.
+    """Generator transcript: CC Facebook là nguồn chính, STT là dự phòng.
 
+    - Live có caption track wvtt trong DASH manifest: poll segment CC
+      4,166s, gom đủ chunk_sec (hoặc đủ dài) rồi yield. Đúng tiếng Việt
+      hơn STT và không tốn CPU nhận diện.
+    - Live không có CC: thu audio + STT như trước.
+    - Có CC nhưng im lặng quá CC_SILENCE_FALLBACK_SEC: chạy 1 chunk STT
+      dự phòng rồi quay lại CC.
     loops=0 nghĩa là chạy tới deadline (epoch giây) hoặc vô hạn.
-    config_provider() -> (chunk_sec, engine) được gọi trước mỗi chunk để
-    cấu hình mới từ API (workerConfig) áp dụng ngay cho chunk kế tiếp.
-    Lỗi thu/STT: nghỉ exponential backoff rồi thử lại, nhưng lỗi liên tiếp
-    quá max_failures lần (live đã kết thúc/bị chặn) thì dừng hẳn bằng
-    CaptureError thay vì retry vô hạn không transcript (test live 23/12:
-    yt-dlp báo No video found, worker treo 6 phút không báo gì).
+    config_provider() -> (chunk_sec, engine) áp dụng cho chunk kế tiếp.
     """
+    real_capture = capture_fn is None
     capture_fn = capture_fn or capture_chunk
     transcribe_fn = transcribe_fn or transcribe
-    threading.Thread(target=preload_model, args=(engine,), daemon=True,
-                     name="stt-preload").start()
+    source_mode = os.environ.get("TRANSCRIPT_SOURCE", "auto").strip().lower()
+    if caption_source is None and real_capture and source_mode != "stt":
+        caption_source = FacebookCaptionSource(url)
     done = 0
     failures = 0
-    while True:
-        if loops and done >= loops:
-            return
-        if deadline is not None and time.time() >= deadline:
-            return
+    previous = ""
+    cc_buffer = []
+    cc_duration = 0.0
+    cc_last_text_at = time.time()
+    cc_announced = False
+    stt_preloaded = False
+
+    def current_config():
         chunk, eng = chunk_sec, engine
         if config_provider is not None:
             try:
                 chunk, eng = config_provider()
             except Exception:
-                pass  # giữ cấu hình hiện tại, không để config giết phiên
-        chunk = clamp_chunk(chunk)
-        if done == 0 and failures == 0:
-            chunk = min(chunk, FIRST_CHUNK_SEC)
-        eng = normalize_engine(eng)
-        tmpdir = tempfile.mkdtemp(prefix="auto-cmt-chunk-")
-        wav = os.path.join(tmpdir, "chunk.wav")
+                pass
+        return clamp_chunk(chunk), normalize_engine(eng)
+
+    while True:
+        if loops and done >= loops:
+            return
+        if deadline is not None and time.time() >= deadline:
+            return
+        chunk, eng = current_config()
+
+        # --- Nguồn chính: CC Facebook ---
+        if caption_source is not None:
+            fresh = caption_source.poll()
+            if caption_source.available:
+                if not cc_announced:
+                    log("Nguồn transcript: CC Facebook (caption track), STT dự phòng")
+                    cc_announced = True
+                for text, duration in fresh:
+                    cc_duration += duration
+                    if text:
+                        cc_buffer.append(text)
+                        cc_last_text_at = time.time()
+                joined = _join_caption_parts(cc_buffer)
+                if joined and (cc_duration >= min(chunk, 15)
+                               or (cc_duration >= 12 and len(joined) >= 240)):
+                    log("CC Facebook: gom %.1fs phụ đề, transcript %d ký tự"
+                        % (cc_duration, len(joined)))
+                    cc_buffer, cc_duration = [], 0.0
+                    done += 1
+                    if joined != previous:
+                        previous = joined
+                        yield joined
+                    continue
+                if time.time() - cc_last_text_at < CC_SILENCE_FALLBACK_SEC:
+                    sleep(CC_POLL_SEC)
+                    continue
+                # CC im lặng quá lâu: một chunk STT dự phòng, rồi về CC.
+                log("CC Facebook im lặng %.0fs, chạy STT dự phòng một đoạn"
+                    % CC_SILENCE_FALLBACK_SEC)
+                cc_last_text_at = time.time()
+                cc_buffer, cc_duration = [], 0.0
+            else:
+                log("Live không có CC/caption track, dùng STT dự phòng")
+                caption_source = None
+
+        # --- Dự phòng: thu audio + STT ---
+        if not stt_preloaded:
+            threading.Thread(target=preload_model, args=(eng,), daemon=True,
+                             name="stt-preload").start()
+            stt_preloaded = True
+        if done == 0 and failures == 0 and caption_source is None:
+            chunk = FIRST_CHUNK_SEC
         try:
-            t0 = time.time()
-            capture_fn(url, chunk, wav)
-            t1 = time.time()
-            text = transcribe_fn(wav, eng)
-            log("chunk %ds: thu audio %.1fs, STT %.1fs, transcript %d ký tự"
-                % (chunk, t1 - t0, time.time() - t1, len((text or "").strip())))
+            text = _stt_once(url, chunk, eng, capture_fn, transcribe_fn, log)
         except PipelineUnavailable:
-            raise  # thiếu công cụ: fail-fast, retry cũng không ích gì
-        except Exception as exc:  # rớt mạng/live chập chờn: bỏ chunk, thử lại
+            raise
+        except Exception as exc:
             failures += 1
             if max_failures and failures >= max_failures:
                 raise CaptureError(
@@ -335,10 +567,9 @@ def iter_transcripts(url, chunk_sec=DEFAULT_CHUNK_SEC, engine=DEFAULT_ENGINE,
                 % (failures, max_failures, type(exc).__name__, exc, delay))
             sleep(delay)
             continue
-        finally:
-            shutil.rmtree(tmpdir, ignore_errors=True)
         failures = 0
         done += 1
-        text = (text or "").strip()
-        if text:
+        # Capture tail chồng lấn khiến STT lặp nguyên đoạn: bỏ bản lặp dài.
+        if text and not (len(text) > 40 and text == previous):
+            previous = text
             yield text
