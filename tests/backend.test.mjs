@@ -60,7 +60,7 @@ const mkPage = (over = {}) => ({
 const mkItem = (over = {}) => ({
   id: 'q' + Math.random().toString(36).slice(2), text: 'cj ơi.', source: 'host', pageId: 'p1',
   pageName: 'Page 1', status: 'pending', approved: true, createdAt: Date.now(),
-  scheduledAt: Date.now() - 1000, attempts: 0, externalId: '', error: '', ...over,
+  scheduledAt: Date.now() - 1000, attempts: 0, externalId: '', error: '', qc: { score: 90, threshold: 70, pass: true, reasons: ['fixture đạt QC'] }, ...over,
 });
 
 /* ----- 3. teencode ranh giới từ ----- */
@@ -1903,4 +1903,39 @@ test('25/12 tạm dừng: vẫn lưu CC mới nhất, không sinh/gửi; chạy 
   st = store.state.data['admin@test.vn'].fb;
   assert.equal(st.queue.find(q => q.id === 'old-pending').status, 'cancelled');
   assert.ok(st.resetAt > 0);
+});
+test('QC comment: câu vô nghĩa “hoặc vs dạ khác nhau” bị chặn, câu cụ thể đạt', async () => {
+  const page = mkPage({ id: 'qc-page', graphId: '1489669244239999', personaVoice: 'tung-lam' });
+  const bad = T.qcComment('hoặc vs dạ khác nhau sao v b.', {
+    transcript: 'Hoặc là mình chọn combo phun xăm mày, dạ chị nghe em nói hai gói khác nhau',
+    page, recentComments: [],
+  });
+  assert.equal(bad.pass, false);
+  assert.ok(bad.score < T.QC_THRESHOLD, JSON.stringify(bad));
+  assert.match(bad.reasons.join('; '), /so sánh mơ hồ|thiếu chủ thể/);
+  const good = T.qcComment('mk sợ đau nên phun xăm mày có bị sưng hay kiêng gì k b.', {
+    transcript: 'Phun xăm mày combo hôm nay, làm xong có sưng và kiêng gì không',
+    page, recentComments: [],
+  });
+  assert.equal(good.pass, true, JSON.stringify(good));
+  assert.ok(good.score >= T.QC_THRESHOLD);
+  // Pending cũ vô nghĩa bị QC chặn ngay trước dispatch, không gọi Graph.
+  const st = mkStream({ mode: 'eaa_live', liveObjectId: '123456789', pages: [page] });
+  const item = mkItem({ pageId: page.id, pageName: 'Trịnh Tú Uyên', text: 'hoặc vs dạ khác nhau sao v b.', transcript: 'combo phun xăm mày khác nhau' });
+  delete item.qc;
+  st.queue = [item];
+  let called = 0; T.setFetch(async () => { called++; return { ok: true, json: async () => ({ id: 'x' }) }; });
+  const r = await T.dispatch(st, item, { save: async () => {} });
+  T.setFetch(null);
+  assert.equal(r.cancelled, true); assert.equal(called, 0);
+  assert.equal(item.status, 'cancelled'); assert.equal(item.qc.pass, false);
+  assert.match(item.error, /QC \d+\/70 chặn/);
+});
+test('QC comment: genQueue chỉ đưa comment đạt QC vào pending kèm điểm/lý do', async () => {
+  const st = mkStream({ bankRatio: 0, spacingMin: 120, spacingMax: 120, pages: [mkPage()] });
+  const made = await T.genQueue(st, 'Phun xăm mày combo hôm nay ưu đãi, làm xong bao lâu bong và kiêng gì vậy', 'host', { count: 1 });
+  assert.equal(made.length, 1);
+  assert.equal(made[0].qc.pass, true);
+  assert.ok(made[0].qc.score >= T.QC_THRESHOLD);
+  assert.ok(made[0].qc.reasons.length > 0);
 });

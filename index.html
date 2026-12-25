@@ -588,7 +588,7 @@ function renderAdmin(){
  const accounts=adminData.accounts.map(x=>`<tr><td>${esc(x.maskedEmail)}</td><td>${esc(x.role)}</td><td>${x.disabled?'Đã khóa':'Đang mở'}</td><td>${x.hasPassword?'Đã đặt':'Chưa đặt'}</td><td><button class="alt sm" onclick="adminAccount='${esc(x.email)}';renderAdmin()">Chọn</button></td></tr>`).join('');
  const pages=st.pages.map(pg=>`<tr data-save-form><td><input id="ap-name-${pg.id}" value="${esc(pg.name)}" data-save-field></td><td>${esc(pg.graphId||pg.username||'')}</td><td>${pg.hasToken?'••••'+esc(pg.tokenLast4||''):'Chưa có'}</td><td>${esc(pg.verificationStatus||'')}<span class="rowstatus" data-save-status>✓ Đã lưu${pg.updatedAt?' lúc '+fmtSavedAt(pg.updatedAt):''} · ${pg.enabled?'Mở':'Tắt'}</span></td><td><input id="ap-persona-${pg.id}" value="${esc(pg.personaProfile||'')}" placeholder="Persona" data-save-field></td><td><input id="ap-token-${pg.id}" type="password" placeholder="Token mới nếu thay" data-save-field></td><td><button class="alt sm" data-save-button onclick="adminSavePage('${pg.id}')">Lưu</button> <button class="alt sm" onclick="adminAct({action:'adminPageAction',targetEmail:adminAccount,stream:adminStream,op:'update',id:'${pg.id}',enabled:${pg.enabled?'false':'true'}},'Đã đổi trạng thái Page')">${pg.enabled?'Tắt':'Mở'}</button> <button class="red sm" onclick="adminAct({action:'adminPageAction',targetEmail:adminAccount,stream:adminStream,op:'delete',id:'${pg.id}'},'Đã xóa Page')">Xóa</button></td></tr>`).join('');
  const bank=st.bank.items.map(x=>`<tr data-save-form><td><input id="ab-text-${x.id}" value="${esc(x.text)}" data-save-field><span class="rowstatus" data-save-status>✓ Đã lưu${x.updatedAt?' lúc '+fmtSavedAt(x.updatedAt):''}</span></td><td>${x.enabled?'Bật':'Tắt'}</td><td>${x.used?'Đã dùng':'Chưa dùng'}</td><td><button class="alt sm" data-save-button onclick="adminAct({action:'adminBankAction',targetEmail:adminAccount,stream:adminStream,op:'update',id:'${x.id}',text:document.getElementById('ab-text-${x.id}').value,enabled:${x.enabled?'false':'true'}},'Đã lưu câu kho')">Lưu/đảo bật</button> <button class="red sm" onclick="adminAct({action:'adminBankAction',targetEmail:adminAccount,stream:adminStream,op:'delete',id:'${x.id}'},'Đã xóa câu kho')">Xóa</button></td></tr>`).join('');
- const queue=st.queue.map(q=>`<tr><td>${esc(q.pageName)}</td><td>${esc(q.text)}</td><td>${esc(q.status)}</td><td><button class="alt sm" onclick="adminAct({action:'adminQueueAction',targetEmail:adminAccount,stream:adminStream,op:'cancel',id:'${q.id}'},'Đã hủy comment chờ')">Hủy</button> <button class="red sm" onclick="adminAct({action:'adminQueueAction',targetEmail:adminAccount,stream:adminStream,op:'delete',id:'${q.id}'},'Đã xóa comment')">Xóa</button></td></tr>`).join('');
+ const queue=st.queue.map(q=>`<tr><td>${esc(q.pageName)}</td><td>${esc(q.text)}</td><td>${qcHtml(q)}</td><td>${esc(q.status)}</td><td><button class="alt sm" onclick="adminAct({action:'adminQueueAction',targetEmail:adminAccount,stream:adminStream,op:'cancel',id:'${q.id}'},'Đã hủy comment chờ')">Hủy</button> <button class="red sm" onclick="adminAct({action:'adminQueueAction',targetEmail:adminAccount,stream:adminStream,op:'delete',id:'${q.id}'},'Đã xóa comment')">Xóa</button></td></tr>`).join('');
  const logs=st.logs.map(x=>`<tr><td>${new Date(x.at).toLocaleString('vi-VN')}</td><td>${esc(x.level)}</td><td>${esc(x.message)}</td></tr>`).join('');
  const audit=(adminData.audit||[]).map(x=>`<tr><td>${new Date(x.at).toLocaleString('vi-VN')}</td><td>${esc(x.actor)}</td><td>${esc(x.action)}</td><td>${esc(x.target)}</td><td>${esc(x.detail)}</td></tr>`).join('');
  const versions=(adminData.versions||[]).map(v=>`<tr><td>${new Date(v.at).toLocaleString('vi-VN')}</td><td>${esc(v.actor)}</td><td>${esc(v.action)}</td><td>${esc(v.target)}</td><td>${esc(v.summary)}</td><td><button class="alt sm" onclick="adminVersionDetail('${v.id}')">Xem/so sánh</button> <button class="alt sm" onclick="adminRestoreVersion('${v.id}')">Khôi phục</button></td></tr>`).join('');
@@ -637,7 +637,7 @@ function renderAdmin(){
  <button class="alt" onclick="adminAct({action:'adminBankAction',targetEmail:adminAccount,stream:adminStream,op:'resetUsed'},'Đã đặt lại kho chưa dùng')">Đặt lại đã dùng</button></div></div>
  ${tbl([['Nội dung'],['Bật'],['Đã dùng'],['Thao tác']],bank,'Kho trống')}</div>
  <div class="adminbox"><h3>Hàng chờ</h3><div class="adminactions"><button class="alt" onclick="adminAct({action:'adminQueueAction',targetEmail:adminAccount,stream:adminStream,op:'clearDone'},'Đã dọn hàng chờ')">Dọn đã xử lý</button></div>
- ${tbl([['Page'],['Comment'],['Trạng thái'],['Thao tác']],queue,'Không có comment chờ')}</div>
+ ${tbl([['Page'],['Comment'],['QC'],['Trạng thái'],['Thao tác']],queue,'Không có comment chờ')}</div>
  <div class="adminbox"><h3>Log vận hành</h3><div class="adminactions"><button class="red" onclick="adminAct({action:'adminClearLogs',targetEmail:adminAccount,stream:adminStream},'Đã xóa log')">Xóa log</button></div>
  ${tbl([['Thời gian'],['Mức'],['Nội dung']],logs,'Chưa có log')}</div>
  <div class="adminbox"><h3>Lịch sử phiên bản</h3><p>Khôi phục tạo thêm một phiên bản mới, không xóa lịch sử. Secret không lưu trong snapshot.</p>
@@ -697,6 +697,7 @@ function renderNav(){$('navOverview').className='navbtn'+(screen==='overview'?' 
   body.hidden=screen!==s;$(s==='fb'?'chevFb':'chevTt').textContent=screen===s?'▾':'▸';
   body.innerHTML=[1,2,3,4,5].map(i=>`<button class="navbtn ${screen===s&&curStep===i?'on':''}" onclick="setStream('${s}',${i})">${s==='tiktok'&&i===5?'5 · Gửi thật + log':s==='fb'&&i===5?'5 · Gửi EAA + log':STEP_LABELS[i]}<small>${STEP_DESCS[i]}</small></button>`).join('');
   const pend=DATA[s].queue.filter(q=>q.status==='pending').length,b=$(s==='fb'?'badgeFb':'badgeTt');b.hidden=!pend;b.textContent=pend}}
+function qcHtml(q){const qc=q&&q.qc;if(!qc)return '<span class="st wait">QC chưa chấm</span><br><span class="muted">sẽ chấm lại trước khi gửi</span>';const ok=qc.pass;return '<span class="st '+(ok?'ok':'err')+'">QC '+esc(qc.score)+'/100 '+(ok?'ĐẠT':'CHẶN')+'</span>'+((qc.reasons&&qc.reasons.length)?'<br><span class="muted">'+esc(qc.reasons.join('; '))+'</span>':'')}
 function statsHtml(st){const sent=st.queue.filter(q=>q.status==='sent'),pend=st.queue.filter(q=>q.status==='pending');
  return[['Comment đã gửi',sent.length],['Đang chờ',pend.length],['Kho chưa dùng',st.bank.filter(b=>!b.used&&b.enabled!==false).length+'/'+st.bank.length],['Transcript',st.transcripts.length],
  ['Nguồn kho',st.queue.filter(q=>q.source==='bank').length],['Theo host',st.queue.filter(q=>q.source==='host').length],['Page/tài khoản Mở',st.pages.filter(p=>p.enabled).length],['Giới hạn/giờ',st.hourlyLimit]]
@@ -729,7 +730,7 @@ function updateLiveBits(){if(!DATA)return;const st=DATA[cur],isFb=cur==='fb';
  const tr=st.transcripts[0];
  $('dashTr').textContent=tr?new Date(tr.at).toLocaleTimeString('vi-VN')+' · '+tr.source+' · “'+tr.text+'”':'Chưa có transcript — worker auto sẽ tự đẩy vào đây khi chạy.';
  const nx=nextPending(st);
- $('dashNext').textContent=nx?(nx.pageName||'chưa gán Page')+' · '+(nx.source==='bank'?'Kho':'Theo host')+' · “'+nx.text+'”':'Không có comment chờ gửi.';
+ $('dashNext').innerHTML=nx?esc((nx.pageName||'chưa gán Page')+' · '+(nx.source==='bank'?'Kho':'Theo host')+' · “'+nx.text+'”')+'<br>'+qcHtml(nx):'Không có comment chờ gửi.';
  $('dashCd').textContent=nx?fmtCountdown((nx.scheduledAt||0)-Date.now()):'—';
  const pendQ=st.queue.filter(q=>q.status==='pending').sort((a,b)=>(a.createdAt||0)-(b.createdAt||0));
  const oldestAge=pendQ.length?Math.max(0,Math.round((Date.now()-(pendQ[0].createdAt||Date.now()))/1000)):0;
@@ -827,13 +828,14 @@ const qRow=q=>`<tr><td><b>${esc(q.pageName||'chưa gán')}</b></td>
 <td><span class="st ${q.status==='sent'?'ok':q.status==='pending'?'wait':'off'}">${q.status}</span></td>
 <td class="num">${q.scheduledAt?new Date(q.scheduledAt).toLocaleTimeString('vi-VN'):''}<br><span class="muted">giãn ${q.gapSec||''}s</span></td>
 <td>${esc(q.text)}${q.error?'<br><span class="log-error">'+esc(q.error)+'</span>':''}</td>
+<td>${qcHtml(q)}</td>
 <td>${esc(q.externalId||'—')}</td>
 <td class="act">${q.status==='pending'?`<button class="alt sm" onclick="act({action:'dispatchOne',stream:cur,id:'${q.id}'})">Gửi</button>`:''}
 ${q.status==='pending'?`<button class="alt sm" onclick="editQueue('${q.id}')">Sửa</button>
 <button class="red sm" onclick="act({action:'deleteQueue',stream:cur,id:'${q.id}'})">Huỷ</button>`:''}</td></tr>`;
 const qGroup=list=>list.slice(-50).reverse().map(qRow).join('');
 const qPend=st.queue.filter(q=>q.status==='pending'),qSent=st.queue.filter(q=>q.status==='sent'),qCancel=st.queue.filter(q=>q.status!=='pending'&&q.status!=='sent');
-const qHead=[['Page'],['Nguồn'],['Trạng thái'],['Hẹn gửi','num'],['Comment'],['ID Facebook'],['Thao tác']];
+const qHead=[['Page'],['Nguồn'],['Trạng thái'],['Hẹn gửi','num'],['Comment'],['QC'],['ID Facebook'],['Thao tác']];
 const logRows=st.logs.slice(0,60).map(l=>`<tr><td class="num">${new Date(l.at).toLocaleTimeString('vi-VN')}</td>
 <td><span class="st ${l.level==='error'?'err':l.level==='ok'?'ok':l.level==='warn'?'wait':'off'}">${esc(l.level||'info')}</span></td>
 <td class="log-${esc(l.level||'info')}">${esc(l.message)}</td></tr>`).join('');
@@ -1060,7 +1062,7 @@ function renderConsole(st,isFb){
  <td class="act">${pageActButtons(p,isFb)}</td></tr>`).join('');
  const qPend=st.queue.filter(q=>q.status==='pending'),qSent=st.queue.filter(q=>q.status==='sent');
  const tabRows=consoleTab==='queue'
-  ? st.queue.slice(-30).reverse().map(q=>`<tr><td><b>${esc(q.pageName||'chưa gán')}</b></td><td><span class="st src">${q.source==='bank'?'Kho':'Theo host'}</span></td><td><span class="st ${q.status==='sent'?'ok':q.status==='pending'?'wait':'off'}">${q.status}</span></td><td class="num">${q.scheduledAt?new Date(q.scheduledAt).toLocaleTimeString('vi-VN'):''}</td><td>${esc(q.text)}${q.error?'<br><span class="log-error">'+esc(q.error)+'</span>':''}</td><td>${esc(q.externalId||'—')}</td></tr>`).join('')
+  ? st.queue.slice(-30).reverse().map(q=>`<tr><td><b>${esc(q.pageName||'chưa gán')}</b></td><td><span class="st src">${q.source==='bank'?'Kho':'Theo host'}</span></td><td><span class="st ${q.status==='sent'?'ok':q.status==='pending'?'wait':'off'}">${q.status}</span></td><td class="num">${q.scheduledAt?new Date(q.scheduledAt).toLocaleTimeString('vi-VN'):''}</td><td>${esc(q.text)}${q.error?'<br><span class="log-error">'+esc(q.error)+'</span>':''}</td><td>${qcHtml(q)}</td><td>${esc(q.externalId||'—')}</td></tr>`).join('')
   : st.logs.slice(0,40).map(l=>`<tr><td class="num">${new Date(l.at).toLocaleTimeString('vi-VN')}</td><td><span class="st ${l.level==='error'?'err':l.level==='ok'?'ok':l.level==='warn'?'wait':'off'}">${esc(l.level||'info')}</span></td><td class="log-${esc(l.level||'info')}">${esc(l.message)}</td></tr>`).join('');
  $('consoleMax').innerHTML=`
  <div class="toolbar">
@@ -1090,7 +1092,7 @@ function renderConsole(st,isFb){
    <button class="${consoleTab==='log'?'on':''}" onclick="consoleTab='log';render()">Nhật ký vận hành</button>
   </div>
   ${consoleTab==='queue'
-    ? tbl([['Page'],['Nguồn'],['Trạng thái'],['Hẹn gửi','num'],['Comment'],['ID']],tabRows,'Hàng đợi trống.')
+    ? tbl([['Page'],['Nguồn'],['Trạng thái'],['Hẹn gửi','num'],['Comment'],['QC'],['ID']],tabRows,'Hàng đợi trống.')
     : tbl([['Giờ','num'],['Mức'],['Nội dung']],tabRows,'Chưa có log.')}
   <div class="statusbar"><span>Trạng thái: <b>${esc(st.runState)}</b></span><span>Chế độ: <b>${esc(st.mode)}</b></span><span>Chờ gửi: <b>${qPend.length}</b></span><span>Đã gửi: <b>${qSent.length}</b></span><span>Giới hạn: <b>${st.hourlyLimit}/giờ</b></span><span>Giãn: <b>${st.spacingMin}–${st.spacingMax}s</b></span>${st.coordination?`<span>Điều phối live: <b>${st.coordination.activeParticipants}/${st.coordination.participants} tài khoản</b></span><span>Giãn toàn cục: <b>${st.coordination.globalSpacingSec}s</b></span><span>Trần toàn cục: <b>${st.coordination.sentHourGlobal}/${st.coordination.globalHourlyLimit}/giờ</b></span><span>${isFb?'Page':'Tài khoản TikTok'} đang giữ: <b>${st.coordination.leases.length?st.coordination.leases.map(x=>esc(leaseTargetLabel(x))+' → '+esc(x.ownerLabel)+(x.mine?' (mình)':'')).join(', '):'chưa có'}</b></span>`:''}</div>
  </div>`;
