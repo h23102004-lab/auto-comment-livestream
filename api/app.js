@@ -3171,8 +3171,16 @@ async function runHandler(req, res, parsedBody) {
     }
     if (b.action === 'saveSession') {
       const oldLiveKey = streamCoordinationKey(st);
-      st.liveUrl = b.liveUrl || ''; st.liveTitle = b.liveTitle || '';
-      const manual = String(b.liveObjectId || '').trim();
+      const oldLiveUrl = st.liveUrl || '';
+      st.liveUrl = String(b.liveUrl || '').trim();
+      // Link mới thay phiên cũ: tên/mã cũ trong ô không được giữ lại gây hiểu nhầm
+      st.liveTitle = st.liveUrl !== oldLiveUrl ? '' : (b.liveTitle || st.liveTitle || '');
+      let manual = String(b.liveObjectId || '').trim();
+      if (st.platform === 'facebook' && st.liveUrl) {
+        const fromUrl = parseFbId(st.liveUrl);
+        if (fromUrl.id) manual = ''; // mã tách từ link mới thắng mã cũ còn trong ô
+      }
+      st.liveSavedAt = now();
       if (st.platform === 'tiktok') {
         if (manual && !/^\d{5,}$/.test(manual))
           return send(400, { error: 'Room ID TikTok phải là dãy số (từ 5 chữ số), hoặc để trống để tách từ link live' });
@@ -3204,8 +3212,36 @@ async function runHandler(req, res, parsedBody) {
         st.transcripts = []; st.lastScheduledAt = 0; st.sessionStartedAt = now();
         if (cancelled) log(st, 'warn', `Đổi phiên live: huỷ ${cancelled} comment hàng chờ live cũ`);
       }
+      // Dán link là tự chạy: tự đặt tên phiên nếu trống, kiểm tra đủ điều kiện
+      // rồi mới bật running; thiếu gì báo rõ, không chạy nửa vời.
+      if (!st.liveTitle && st.liveUrl) {
+        const seg = String(st.liveUrl).match(/facebook\.com\/([^/?#]+)/i)?.[1];
+        st.liveTitle = (seg && !/^(share|watch|videos?|reels?|live)$/i.test(seg))
+          ? decodeURIComponent(seg).replace(/[._-]+/g, ' ')
+          : (st.liveObjectId ? 'Phiên live ' + st.liveObjectId : 'Phiên live');
+      }
+      let autoStarted = false; const missing = [];
+      if (b.autoStart && st.liveUrl) {
+        if (st.platform === 'facebook' && !st.liveObjectId)
+          missing.push('chưa tách được mã live từ link (dán link live đầy đủ hoặc Graph object ID)');
+        const readyPages = st.pages.filter(p => p.enabled && p.token && p.verificationStatus === 'verified');
+        if (!readyPages.length)
+          missing.push(st.platform === 'facebook'
+            ? 'chưa có Page đang Mở với token verified (thêm/kiểm tra token ở mục 1.2)'
+            : 'chưa có tài khoản đang Mở');
+        if ((st.bankRatio || 0) > 0 && !st.bank.some(x => x.enabled !== false))
+          missing.push(`kho comment đang trống nhưng tỉ lệ kho là ${st.bankRatio}% (nạp kho ở Bước 1 hoặc kéo tỉ lệ kho về 0% để chạy theo host)`);
+        if (!missing.length) {
+          st.runState = 'running'; st.sessionStartedAt = now(); autoStarted = true;
+          log(st, 'ok', 'Dán link live → tự chạy toàn bộ workflow: ' + (st.liveTitle || st.liveUrl));
+        } else {
+          log(st, 'warn', 'Đã lưu phiên live nhưng chưa tự chạy, còn thiếu: ' + missing.join('; '));
+        }
+      }
       extra = { liveObjectId: st.liveObjectId, liveCoordKey: newLiveKey,
-        liveNeedsResolve: st.liveNeedsResolve, liveSlug: st.liveSlug };
+        liveNeedsResolve: st.liveNeedsResolve, liveSlug: st.liveSlug,
+        liveTitle: st.liveTitle, liveSavedAt: st.liveSavedAt, runState: st.runState, autoStarted, missing,
+        dispatched: autoStarted ? ((await dispatchDue(st, { save: saveState, ...coordOpts(s, email) })).results || []) : [] };
       log(st, st.liveNeedsResolve ? 'warn' : 'info',
         'Lưu phiên live ' + st.liveUrl + (st.liveNeedsResolve
           ? (st.platform === 'tiktok'

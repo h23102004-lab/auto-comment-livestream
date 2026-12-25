@@ -778,9 +778,11 @@ const stepCard=(n,title,inner)=>curStep===n?`<div class="card step" id="step${n}
 return stepCard(1,'Bước 1 · Setup '+(isFb?'link live + Page/token':'auto TikTok')+' + kho/tỉ lệ',`
 <p class="connect">${s1ok?'✓ Đủ đầu vào → Bước 2 tự nghe host.':'○ Còn thiếu: '+(!st.liveUrl?'link live ':'')+(!st.pages.some(p=>p.enabled)?(isFb?'Page đang Mở':'tài khoản đang Mở'):'')+' → bổ sung xong bấm Chạy toàn bộ ở màn Chạy tool.'}</p>
 <details class="subsec" id="s1-live" open><summary><span class="n">1.1</span> Phiên live <span class="chev">›</span></summary><div class="subin">
-<label>Link livestream</label><div class="row"><input id="liveUrl" value="${esc(st.liveUrl)}" placeholder="Link livestream">
+<label>Link livestream — dán vào là tự chạy</label><div class="row"><input id="liveUrl" value="${esc(st.liveUrl)}" placeholder="Dán link livestream vào đây" onpaste="setTimeout(saveSession,50)">
 <input id="liveTitle" value="${esc(st.liveTitle)}" placeholder="Tên live"><input id="liveObjectId" value="${esc(st.liveObjectId)}" placeholder="${isFb?'Graph object ID (tự tách nếu trống)':'Room ID TikTok (tự tách từ link nếu trống)'}"></div><br>
-<button onclick="saveSession()">Lưu phiên live</button></div></details>
+<button onclick="saveSession()">▶ Lưu + tự chạy</button>
+${st.liveUrl?`<p class="connect">✓ <b>Đã lưu phiên live</b>${st.liveSavedAt?' lúc '+new Date(st.liveSavedAt).toLocaleString('vi-VN'):''}<br>Tên phiên: <b>${esc(st.liveTitle||'—')}</b> · Mã live: <b>${esc(st.liveObjectId||'chưa tách được')}</b> · Trạng thái: <b>${st.runState==='running'?'ĐANG CHẠY':'chưa chạy'}</b><br>Link: ${esc(st.liveUrl)}</p>`:''}
+</div></details>
 <details class="subsec" id="s1-pages" open><summary><span class="n">1.2</span> ${isFb?'Page token EAA không VIA':'Tài khoản TikTok'} + persona người xem <span class="chev">›</span></summary><div class="subin">
 <div class="row"><input id="pname" placeholder="Tên ${isFb?'Page':'tài khoản TikTok (@username hoặc tên profile worker)'}"><input id="purl" placeholder="${isFb?'Graph ID hoặc Link Page':'Link profile TikTok (https://www.tiktok.com/@username)'}"></div><br>
 ${isFb?'<div class="row"><input id="ptoken" type="password" autocomplete="off" placeholder="Token EAA — dán thẳng vào đây, không qua chat"></div><br>':''}
@@ -872,7 +874,9 @@ async function clearLogsAsk(){if(await confirmModal('Xoá log','Xoá toàn bộ 
  act({action:'clearLogs',stream:cur})}
 async function deleteRuleAsk(id){if(await confirmModal('Xoá quy tắc teencode','Xoá quy tắc này?','Xoá'))
  act({action:'deleteRule',stream:cur,id})}
-function saveSession(){act({action:'saveSession',stream:cur,liveUrl:$('liveUrl').value,liveTitle:$('liveTitle').value,liveObjectId:$('liveObjectId').value})}
+async function saveSession(){const j=await act({action:'saveSession',stream:cur,autoStart:true,liveUrl:$('liveUrl').value.trim(),liveTitle:$('liveTitle').value,liveObjectId:$('liveObjectId').value});if(!j)return;
+ if(j.autoStarted)toast('Đã tự chạy toàn bộ workflow — đang nghe host');
+ else if(j.missing&&j.missing.length)infoModal('Đã lưu phiên live, chưa tự chạy được','Còn thiếu: '+j.missing.join('; ')+'. Bổ sung xong dán lại link là tự chạy.')}
 function fbGraphIdInput(v){const raw=String(v||'').trim();return /^\d{5,}$/.test(raw)?raw:(raw.match(/[?&](?:id|page_id)=(\d{5,})/i)||[])[1]||''}
 function addPage(){const pageUrl=$('purl').value.trim();const payload={action:'addPage',stream:cur,name:$('pname').value.trim(),url:pageUrl,graphId:fbGraphIdInput(pageUrl),token:$('ptoken')?$('ptoken').value:'',personaKnowledge:$('pKnow').value,personaSpelling:$('pSpell').value,personaProfile:$('pProfile').value,personaNotes:$('pNotes').value};
  clearDirty(['pname','purl','ptoken','pProfile','pNotes']);act(payload)}

@@ -1756,3 +1756,26 @@ test('OTP email ưu tiên Brevo khi cấu hình, gửi được tới admin ngo�
     T.setMailSender(async (_email, otp) => { lastOtp = otp; });
   }
 });
+test('saveSession autoStart: dán link đủ điều kiện tự chạy; thiếu Page/kho báo rõ không chạy', async () => {
+  const fb = mkStream({ bankRatio: 0, pages: [mkPage({ graphId: '111222333', verificationStatus: 'verified' })] });
+  const store = freshStore({ users: {}, data: { 'admin@test.vn': { fb, tiktok: T.streamDef('tiktok') } } });
+  const cookie = await login();
+  let r = await call({ action: 'saveSession', stream: 'fb', autoStart: true, liveUrl: 'https://www.facebook.com/seoulcenter/videos/1844255770028180' }, { cookie });
+  assert.equal(r.json.autoStarted, true); assert.equal(r.json.liveObjectId, '1844255770028180');
+  assert.ok(r.json.liveTitle); assert.equal(store.state.data['admin@test.vn'].fb.runState, 'running');
+  const fb2 = mkStream({ bankRatio: 50, pages: [] });
+  const store2 = freshStore({ users: {}, data: { 'admin@test.vn': { fb: fb2, tiktok: T.streamDef('tiktok') } } });
+  const cookie2 = await login();
+  r = await call({ action: 'saveSession', stream: 'fb', autoStart: true, liveUrl: 'https://www.facebook.com/watch/?v=123456789' }, { cookie: cookie2 });
+  assert.equal(r.json.autoStarted, false); assert.equal(r.json.missing.length, 2);
+  assert.equal(store2.state.data['admin@test.vn'].fb.runState, 'stopped');
+});
+test('saveSession link mới thay mã/tên cũ và ghi thời gian lưu', async () => {
+  const fb = mkStream({ bankRatio: 0, liveUrl: 'https://www.facebook.com/share/v/1Nfk7aaBrY/', liveTitle: 'Seoul Center', liveObjectId: '1844255770028180', pages: [mkPage({ graphId: '111222333', verificationStatus: 'verified' })] });
+  const store = freshStore({ users: {}, data: { 'admin@test.vn': { fb, tiktok: T.streamDef('tiktok') } } });
+  const cookie = await login();
+  const r = await call({ action: 'saveSession', stream: 'fb', autoStart: true, liveUrl: 'https://www.facebook.com/thammyvienseoulcenter/videos/1350941010496540', liveTitle: 'Seoul Center', liveObjectId: '1844255770028180' }, { cookie });
+  assert.equal(r.json.liveObjectId, '1350941010496540');
+  assert.equal(r.json.autoStarted, true); assert.ok(r.json.liveSavedAt > 0);
+  assert.equal(store.state.data['admin@test.vn'].fb.liveObjectId, '1350941010496540');
+});
