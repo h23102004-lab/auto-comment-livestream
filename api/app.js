@@ -3274,7 +3274,7 @@ function adminStreamSummary(st) {
     queue: (st.queue || []).filter(q => ['pending', 'dispatching'].includes(q.status)).slice(0, 100)
       .map(q => ({ id: q.id, text: q.text, status: q.status, pageName: q.pageName || '', scheduledAt: q.scheduledAt || 0, source: q.source || '', qc: q.qc || null })),
     logs: (st.logs || []).slice(0, 100).map(x => ({ id: x.id, at: x.at, level: x.level, message: x.message })),
-    settings: { bankRatio: st.bankRatio, spacingMin: st.spacingMin, spacingMax: st.spacingMax, hourlyLimit: st.hourlyLimit, autoChunkSec: st.autoChunkSec, commentsPerTranscript: st.commentsPerTranscript, autoCommentsPerChunk: st.autoCommentsPerChunk, defaultPersonaKnowledge: st.defaultPersonaKnowledge || 'low', defaultPersonaSpelling: st.defaultPersonaSpelling || 'natural' },
+    settings: { serviceFocus: normalizeServiceFocus(st.serviceFocus), bankRatio: st.bankRatio, spacingMin: st.spacingMin, spacingMax: st.spacingMax, hourlyLimit: st.hourlyLimit, autoChunkSec: st.autoChunkSec, commentsPerTranscript: st.commentsPerTranscript, autoCommentsPerChunk: st.autoCommentsPerChunk, defaultPersonaKnowledge: st.defaultPersonaKnowledge || 'low', defaultPersonaSpelling: st.defaultPersonaSpelling || 'natural' },
     rules: (st.rules || []).map(r => ({ id: r.id, fromText: r.fromText, toText: r.toText, toVariants: r.toVariants || [], enabled: r.enabled !== false, updatedAt: r.updatedAt || 0 })),
     gemini: { configured: ai.configured, source: ai.source, last4: ai.last4, model: ai.model },
   };
@@ -3348,7 +3348,7 @@ export default async function handler(req, res) {
 
 // Action được phép chạy lại khi ghi state xung đột ETag (xem ghi chú ở withLock).
 const REPLAY_SAFE_ACTIONS = new Set([
-  'logout', 'logoutAll', 'saveSession', 'saveSettings', 'saveBankSettings',
+  'logout', 'logoutAll', 'saveSession', 'saveSettings', 'saveBankSettings', 'saveServiceFocus',
   'addPage', 'togglePage', 'deletePage', 'saveBank', 'resetBank',
   'deleteQueue', 'clearDone', 'updatePage', 'verifyPage', 'removeToken',
   'saveAutoSettings', 'saveAiSettings', 'saveRule', 'deleteRule', 'previewNormalize',
@@ -3946,6 +3946,7 @@ async function runHandler(req, res, parsedBody) {
           if (x.mode) targetStream.mode = x.mode === 'eaa_live' ? 'eaa_live' : 'dry_run';
           if (x.liveUrl !== undefined) targetStream.liveUrl = String(x.liveUrl || '').slice(0, 1000);
           if (x.liveTitle !== undefined) targetStream.liveTitle = String(x.liveTitle || '').slice(0, 300);
+          if (x.serviceFocus !== undefined) targetStream.serviceFocus = normalizeServiceFocus(x.serviceFocus);
           if (x.geminiModel !== undefined) targetStream.geminiModel = validGeminiModel(x.geminiModel);
           if (x.geminiApiKey) {
             targetStream.geminiApiKey = encryptToken(String(x.geminiApiKey));
@@ -4034,7 +4035,15 @@ async function runHandler(req, res, parsedBody) {
       await save(s);
       return send(200, { ok: true, passwordReset: true, targetEmail: maskEmail(targetEmail), admin: adminOverview(s) });
     }
-    if (b.action === 'saveSession') {
+    if (b.action === 'saveServiceFocus') {
+      st.serviceFocus = normalizeServiceFocus(b.serviceFocus || b);
+      markSaved(st, 'service', 'settings');
+      log(st, 'ok', st.serviceFocus.name
+        ? `Lưu dịch vụ cố định phiên live: ${st.serviceFocus.name} (prompt luôn bám dịch vụ này, hỏi giá tối đa 1/5)`
+        : 'Đã xóa dịch vụ cố định phiên live');
+      extra = { serviceFocus: st.serviceFocus };
+    } else if (b.action === 'saveSession') {
+      if (b.serviceFocus !== undefined) { st.serviceFocus = normalizeServiceFocus(b.serviceFocus); markSaved(st, 'service'); }
       const oldLiveKey = streamCoordinationKey(st);
       const oldLiveUrl = st.liveUrl || '';
       st.liveUrl = String(b.liveUrl || '').trim();

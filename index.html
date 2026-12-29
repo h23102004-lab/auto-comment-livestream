@@ -780,7 +780,7 @@ function updateLiveBits(){if(!DATA)return;const st=DATA[cur],isFb=cur==='fb';
   :st.runState==='paused'
    ?(workerAlive?'<span class="st ok">SỐNG</span> (tạm dừng gửi, vẫn lấy CC · '+hbText+')':'<span class="st wait">CHẾT</span> (tạm dừng · '+hbText+')')
    :'Chưa chạy ('+(workerAlive?'<span class="st ok">worker SỐNG</span> · '+hbText:'<span class="st off">worker CHẾT</span> · '+hbText)+') — bấm Chạy toàn bộ để bắt đầu nghe host';
- $('dashMode').textContent='Chế độ: '+(st.mode==='eaa_live'?(isFb?'EAA (gửi thật bằng token từng Page)':'gửi thật qua worker trình duyệt TikTok'):'dry-run mô phỏng')+' · kho '+st.bank.length+' câu · tỉ lệ kho '+st.bankRatio+'% / host '+(100-st.bankRatio)+'% · giãn '+st.spacingMin+'–'+st.spacingMax+'s · giới hạn '+st.hourlyLimit+'/giờ'
+ $('dashMode').textContent='Chế độ: '+(st.mode==='eaa_live'?(isFb?'EAA (gửi thật bằng token từng Page)':'gửi thật qua worker trình duyệt TikTok'):'dry-run mô phỏng')+((st.serviceFocus&&st.serviceFocus.name&&st.serviceFocus.enabled!==false)?' · dịch vụ ghim: '+st.serviceFocus.name:'')+' · kho '+st.bank.length+' câu · tỉ lệ kho '+st.bankRatio+'% / host '+(100-st.bankRatio)+'% · giãn '+st.spacingMin+'–'+st.spacingMax+'s · giới hạn '+st.hourlyLimit+'/giờ'
   +(st.coordination?' · Điều phối cùng live: '+st.coordination.activeParticipants+'/'+st.coordination.participants+' tài khoản đang chạy · giãn toàn cục '+st.coordination.globalSpacingSec+'s · trần toàn cục '+st.coordination.globalHourlyLimit+'/giờ (đã gửi '+st.coordination.sentHourGlobal+')'+(st.coordination.leases.length?' · '+(isFb?'Page':'Tài khoản TikTok')+' đang giữ: '+st.coordination.leases.map(x=>leaseTargetLabel(x)+' → '+x.ownerLabel+(x.mine?' (mình)':'')).join(', '):' · chưa giữ đích'):'');
  const tr=st.transcripts[0];
  $('dashTr').textContent=tr?('Lúc '+new Date(tr.at).toLocaleString('vi-VN')+' ('+Math.max(0,Math.round((Date.now()-tr.at)/1000))+'s trước) · '+tr.source+' · “'+tr.text+'”'):'Chưa có transcript — worker auto sẽ tự đẩy vào đây khi chạy.';
@@ -908,6 +908,17 @@ return stepCard(1,'Bước 1 · Setup '+(isFb?'link live + Page/token':'auto Tik
 <button data-save-button id="saveSessionBtn" onclick="saveSession(this)">▶ Lưu + tự chạy</button>
 ${st.liveUrl?savedLine('phiên live',savedAtOf(st,'live'),'Tên phiên: <b>'+esc(st.liveTitle||'—')+'</b> · Mã live: <b>'+esc(st.liveObjectId||'chưa tách được')+'</b>'+(isFb?' · Verify: <b>'+esc(st.liveObjectVerifyStatus||'unverified')+'</b>':'')+' · Trạng thái: <b>'+(st.runState==='running'?'ĐANG CHẠY':'chưa chạy')+'</b>'+(st.liveObjectVerifyError?'<br><span class="log-error">'+esc(st.liveObjectVerifyError)+'</span>':'')+'<br>Link: '+esc(st.liveUrl)):noneLine('phiên live','Dán link livestream rồi bấm Lưu + tự chạy; chưa bấm thì chưa lưu, chưa chạy.')}
 </div></details>
+<details class="subsec" id="s1-service" data-save-form open><summary><span class="n">1.1b</span> Dịch vụ cố định của phiên live <span class="chev">›</span></summary><div class="subin">
+${savedLine('dịch vụ cố định',savedAtOf(st,'service'),st.serviceFocus&&st.serviceFocus.name?('Prompt đang ghim dịch vụ: <b>'+esc(st.serviceFocus.name)+'</b>'+(st.serviceFocus.benefits?'<br>Lợi ích: '+esc(st.serviceFocus.benefits):'')+(st.serviceFocus.audience?'<br>Đối tượng: '+esc(st.serviceFocus.audience):'')+'<br>Host nói giá vẫn chuyển sang trải nghiệm/quy trình/đau/kết quả/đặt lịch; hỏi giá tối đa 1/5.'):'Chưa ghim dịch vụ. Điền tên dịch vụ rồi bấm Lưu; chưa bấm thì prompt chưa áp dụng.')}
+<div class="row"><input id="svcName" data-save-field value="${esc(st.serviceFocus?.name||'')}" placeholder="Tên dịch vụ cố định, vd: phun xăm mày">
+<input id="svcAudience" data-save-field value="${esc(st.serviceFocus?.audience||'')}" placeholder="Đối tượng, vd: mày thưa, sợ đậm/sưng"></div><br>
+<input id="svcBenefits" data-save-field value="${esc(st.serviceFocus?.benefits||'')}" placeholder="Lợi ích/điểm chính, vd: tự nhiên, không cần kẻ mày mỗi sáng" style="width:100%"><br><br>
+<label>Câu hỏi mẫu không hỏi giá (mỗi dòng 1 câu)</label>
+<textarea id="svcSamples" data-save-field rows="4" style="width:100%" placeholder="làm có đau hay sưng nhiều không chị&#10;quy trình gồm mấy bước vậy chị&#10;bao lâu thì thấy kết quả rõ vậy chị">${esc(st.serviceFocus?.sampleQuestions||'')}</textarea>
+<div class="row"><label><input id="svcEnabled" data-save-field type="checkbox" ${st.serviceFocus?.enabled!==false?'checked':''} style="width:auto"> Bật ghim dịch vụ cho prompt</label>
+<button data-save-button onclick="saveServiceFocus()">Lưu dịch vụ cố định</button></div>
+<p class="muted">Lưu bền theo luồng Facebook/TikTok, đổi link live vẫn giữ. Xóa tên dịch vụ rồi Lưu để tắt ghim.</p>
+</div></details>
 <details class="subsec" id="s1-pages" open><summary><span class="n">1.2</span> ${isFb?'Page token EAA không VIA':'Tài khoản TikTok'} + persona người xem <span class="chev">›</span></summary><div class="subin">
 <div data-save-form>${savedLine(isFb?'Page/token/persona':'tài khoản TikTok/persona',savedAtOf(st,'pages'),'Hiện có <b>'+st.pages.length+' '+(isFb?'Page':'tài khoản')+'</b> · '+st.pages.filter(x=>x.enabled).length+' đang Mở'+(isFb?' · '+st.pages.filter(x=>x.verificationStatus==='verified').length+' token verified':'')+'. Điền form dưới rồi bấm Thêm; chưa bấm thì chưa vào bảng.')}
 <div class="row"><input id="pname" data-save-field placeholder="Tên ${isFb?'Page':'tài khoản TikTok (@username hoặc tên profile worker)'}"><input id="purl" data-save-field placeholder="${isFb?'Graph ID hoặc Link Page':'Link profile TikTok (https://www.tiktok.com/@username)'}"></div><br>
@@ -1011,9 +1022,9 @@ async function saveSession(btn){
  saveSessionBusy=true;const targetBtn=btn||$('saveSessionBtn');
  if(targetBtn)targetBtn.disabled=true;
  try{
-  const j=await act({action:'saveSession',stream:cur,autoStart:true,liveUrl,liveTitle:$('liveTitle').value,liveObjectId:$('liveObjectId').value},null,targetBtn);
+  const svc=$('svcName')?{enabled:$('svcEnabled').checked,name:$('svcName').value,benefits:$('svcBenefits').value,audience:$('svcAudience').value,sampleQuestions:$('svcSamples').value}:undefined;const j=await act({action:'saveSession',stream:cur,autoStart:true,liveUrl,liveTitle:$('liveTitle').value,liveObjectId:$('liveObjectId').value,serviceFocus:svc},null,targetBtn);
   if(!j)return;
-  clearDirty(['liveUrl','liveTitle','liveObjectId']);
+  clearDirty(['liveUrl','liveTitle','liveObjectId','svcName','svcBenefits','svcAudience','svcSamples','svcEnabled']);
   if(j.autoStarted)toast('Đã xóa luồng cũ và tự chạy phiên mới — đang nghe host');
   else if(j.missing&&j.missing.length)infoModal('Đã lưu phiên live, chưa tự chạy được','Còn thiếu: '+j.missing.join('; ')+'. Bổ sung xong dán lại link là tự chạy.');
  }finally{saveSessionBusy=false;if(targetBtn&&targetBtn.isConnected)targetBtn.disabled=false}
@@ -1030,6 +1041,7 @@ async function addPagesBulk(){if(inFlightActions.has('addPagesBulk'))return;cons
   toast('Đã nạp '+(j.addedPages||0)+'/'+pages.length+' Page'+(bad.length?', lỗi '+bad.length+' dòng':''));
   render();const out=$('bulkPagesOut');if(out&&bad.length)out.textContent='Dòng lỗi: '+bad.map(r=>(r.name||'?')+': '+r.error).join(' · ');
  }catch(e){infoModal('Nạp hàng loạt lỗi',e.message)}finally{inFlightActions.delete('addPagesBulk')}}
+async function saveServiceFocus(){const payload={action:'saveServiceFocus',stream:cur,serviceFocus:{enabled:$('svcEnabled').checked,name:$('svcName').value,benefits:$('svcBenefits').value,audience:$('svcAudience').value,sampleQuestions:$('svcSamples').value}};clearDirty(['svcName','svcBenefits','svcAudience','svcSamples','svcEnabled']);await act(payload,payload.serviceFocus.name?'Đã ghim dịch vụ '+payload.serviceFocus.name+' cho prompt':'Đã xóa dịch vụ cố định')}
 async function saveBankSettings(){const payload={action:'saveBankSettings',stream:cur,text:$('bank').value,bankRatio:+$('ratio').value,mode:$('mode').value,spacingMin:+$('spacingMin').value,spacingMax:+$('spacingMax').value,hourlyLimit:+$('hourly').value};
  clearDirty(['bank','ratio','mode','spacingMin','spacingMax','hourly']);await act(payload,'Đã lưu kho comment + tỉ lệ/cài đặt')}
 async function saveRatio(){await act({action:'saveSettings',stream:cur,bankRatio:+$('ratio').value},'Đã lưu tỉ lệ kho '+$('ratio').value+'%')}

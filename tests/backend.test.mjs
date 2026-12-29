@@ -2207,3 +2207,31 @@ test('UI dashboard: errInfo IIFE phải được gọi, không hiện code JS th
   assert.match(html, /Chưa ghi nhận lỗi gửi'\}\)\(\);/);
   assert.match(html, /Đã thử Page/);
 });
+
+test('serviceFocus: prompt luôn ghim dịch vụ setup sẵn, host nói giá vẫn chuyển góc không hỏi giá', () => {
+  const focus = { enabled: true, name: 'phun xăm mày', benefits: 'tự nhiên, không cần kẻ mày', audience: 'mày thưa, sợ đậm', sampleQuestions: 'làm có đau không chị\ngiá bao nhiêu chị' };
+  const prompt = T.buildGeminiPrompt({ text: 'giá hôm nay giảm sâu, chốt nhanh nha', count: 2, page: mkPage(), serviceFocus: focus });
+  assert.match(prompt, /DỊCH VỤ CỐ ĐỊNH.*phun xăm mày/);
+  assert.match(prompt, /Host nói giá thì chuyển góc sang trải nghiệm, quy trình, đau\/sưng, kết quả/);
+  assert.match(prompt, /hỏi giá vẫn tối đa 1\/5/);
+  const st = mkStream({ serviceFocus: focus });
+  const cands = T.serviceFocusComments(st, mkPage());
+  assert.ok(cands.length >= 8);
+  assert.ok(cands.every(c => T.commentAspect(c) !== 'price'), 'mẫu/fallback dịch vụ không hỏi giá');
+  assert.ok(cands.some(c => c.includes('phun xăm mày')));
+});
+
+test('serviceFocus: lưu bền qua action và hiện trong pubStream/UI', async () => {
+  freshStore();
+  const cookie = await login();
+  let r = await call({ action: 'saveServiceFocus', stream: 'fb', serviceFocus: { enabled: true, name: 'tắm trắng', benefits: 'da sáng đều màu', audience: 'da xỉn màu', sampleQuestions: 'sau làm kiêng nắng mấy ngày chị' } }, { cookie });
+  assert.equal(r.code, 200);
+  assert.equal(r.json.fb.serviceFocus.name, 'tắm trắng');
+  assert.ok(r.json.fb.savedAt.service > 0);
+  r = await call({ action: 'saveSession', stream: 'fb', liveUrl: 'https://www.facebook.com/seoulcenter/videos/1061410783693487' }, { cookie });
+  assert.equal(r.json.fb.serviceFocus.name, 'tắm trắng', 'đổi link live vẫn giữ dịch vụ ghim');
+  const fs = await import('node:fs');
+  const html = fs.readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  assert.match(html, /Dịch vụ cố định của phiên live/);
+  assert.match(html, /saveServiceFocus/);
+});
