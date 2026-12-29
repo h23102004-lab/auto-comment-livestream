@@ -754,7 +754,7 @@ function updateLiveBits(){if(!DATA)return;const st=DATA[cur],isFb=cur==='fb';
    +(isFb&&(vError||vReason)?'<div class="muted" style="margin-top:4px;'+(vStatus==='failed'?'color:#b91c1c;font-weight:700':'')+'">'+(vError?'Lỗi verify: '+esc(vError)+' — Dán link live đầy đủ hoặc Graph object ID đúng ở Bước 1.1. ':esc(vReason))+'</div>':'')
    :'<div class="title">Chưa set phiên live</div><div>Dán link livestream ở Bước 1.1 để tool lưu phiên và tự chạy.</div>')
   +'<div class="other">'+sessLine(isFb?DATA.tiktok:DATA.fb,isFb?'TikTok':'Facebook')+'</div>';
- const hasConfigErr=isFb&&(vStatus==='failed'||!!lastErr?.configError);
+ const hasConfigErr=isFb&&(vStatus==='failed'||!!(lastErr?.configError&&lastErr.exhausted!==false&&st.runState!=='running'));
  const hbAge=st.workerLastSeenAt?Date.now()-st.workerLastSeenAt:Infinity, workerAlive=hbAge<90000;
  const hbAgeSec=Number.isFinite(hbAge)?Math.max(0,Math.round(hbAge/1000)):null;
  const stale180=st.runState==='running'&&(!st.workerLastSeenAt||hbAge>180000);
@@ -790,8 +790,8 @@ function updateLiveBits(){if(!DATA)return;const st=DATA[cur],isFb=cur==='fb';
  const pendQ=st.queue.filter(q=>q.status==='pending').sort((a,b)=>(a.createdAt||0)-(b.createdAt||0));
  const oldestAge=pendQ.length?Math.max(0,Math.round((Date.now()-(pendQ[0].createdAt||Date.now()))/1000)):0;
  const errInfo=lastErr
-  ?('Lỗi gửi gần nhất ('+new Date(lastErr.at).toLocaleString('vi-VN')+'): '+(lastErr.code!=null?'['+lastErr.code+(lastErr.subcode!=null?'/'+lastErr.subcode:'')+'] ':'')+lastErr.message)
-  :(()=>{const f=st.queue.slice().reverse().find(q=>(q.status==='failed'||q.status==='cancelled')&&q.error);return f?'Lỗi gần nhất ('+new Date(f.failedAt||f.createdAt||Date.now()).toLocaleString('vi-VN')+'): '+f.error:'Chưa ghi nhận lỗi gửi'});
+  ?('Lỗi gửi gần nhất ('+new Date(lastErr.at).toLocaleString('vi-VN')+')'+(lastErr.pageName?' · Page '+lastErr.pageName:'')+(lastErr.kindLabel?' · '+lastErr.kindLabel:'')+': '+(lastErr.code!=null?'['+lastErr.code+(lastErr.subcode!=null?'/'+lastErr.subcode:'')+'] ':'')+lastErr.message+(lastErr.triedPages&&lastErr.triedPages.length?' · Đã thử Page: '+lastErr.triedPages.join(', '):'')+(lastErr.configError&&!lastErr.exhausted?' · Đang thử Page tiếp theo, chưa dừng phiên':''))
+  :(()=>{const f=st.queue.slice().reverse().find(q=>(q.status==='failed'||q.status==='cancelled')&&q.error);return f?'Lỗi gần nhất ('+new Date(f.failedAt||f.createdAt||Date.now()).toLocaleString('vi-VN')+'): '+f.error:'Chưa ghi nhận lỗi gửi'})();
  $('dashQueue').innerHTML='Chờ gửi: '+pendQ.length+'/5'+(pendQ.length?' · comment chờ lâu nhất '+oldestAge+'s (tự hủy sau tối đa 300s)':'')+' · Đã gửi: '+st.queue.filter(q=>q.status==='sent').length+'<br><span class="'+(lastErr?'log-error':'muted')+'">'+esc(errInfo)+'</span>'+(st.logs[0]?'<br>Log mới nhất: '+esc(st.logs[0].message):'');
  $('stats').innerHTML=statsHtml(st);
  $('btnRun').disabled=st.runState==='running';$('btnPause').disabled=st.runState!=='running';$('btnStop').disabled=st.runState==='stopped';$('btnReset').disabled=!st.liveUrl}

@@ -2131,3 +2131,79 @@ test('UI index.html: syntax script hợp lệ, có chống double-click/trùng l
   assert.match(html, /loadBusy/);
   assert.doesNotMatch(html, /addEventListener\('popstate',applyHash\)/);
 });
+
+test('dispatch nhiều Page: Page đầu Graph #10 thì thử Page sau, không dừng phiên, không đốt attempts', async () => {
+  const p1 = mkPage({ id: 'pa', name: 'Page A', token: T.encryptToken('tokenA') });
+  const p2 = mkPage({ id: 'pb', name: 'Page B', token: T.encryptToken('tokenB') });
+  const item = mkItem({ pageId: 'pa', pageName: 'Page A' });
+  const st = mkStream({ mode: 'eaa_live', runState: 'running', liveObjectId: '1061410783693487', pages: [p1, p2], queue: [item] });
+  let calls = 0;
+  T.setFetch(async (url, opts) => {
+    calls++;
+    const body = String(opts?.body || '');
+    if (body.includes('tokenA')) return { ok: false, status: 403, json: async () => ({ error: { code: 10, message: '(#10) Application does not have permission for this action' } }) };
+    return { ok: true, status: 200, json: async () => ({ id: 'cmt_123' }) };
+  });
+  try {
+    const r1 = await T.dispatch(st, st.queue[0]);
+    assert.equal(r1.reassigned, true);
+    assert.equal(st.runState, 'running');
+    assert.equal(st.queue[0].status, 'pending');
+    assert.equal(st.queue[0].pageId, 'pb');
+    assert.equal(st.queue[0].attempts, 0, 'lỗi cấu hình không đốt attempts');
+    assert.equal(st.lastDispatchError.kind, 'permission');
+    assert.equal(st.lastDispatchError.pageName, 'Page A');
+    assert.deepEqual(st.lastDispatchError.triedPages, ['Page A']);
+    assert.equal(st.lastDispatchError.exhausted, false);
+    st.queue[0].retryAt = 0;
+    const r2 = await T.dispatch(st, st.queue[0], { force: true });
+    assert.equal(r2.ok, true);
+    assert.equal(st.queue[0].status, 'sent');
+    assert.equal(calls, 2);
+  } finally { T.setFetch(null); }
+});
+
+test('dispatch nhiều Page: mọi Page đều Graph #10 mới dừng + báo đỏ, ghi đủ Page đã thử', async () => {
+  const p1 = mkPage({ id: 'pa', name: 'Page A', token: T.encryptToken('tokenA') });
+  const p2 = mkPage({ id: 'pb', name: 'Page B', token: T.encryptToken('tokenB') });
+  const item = mkItem({ pageId: 'pa', pageName: 'Page A' });
+  const st = mkStream({ mode: 'eaa_live', runState: 'running', liveObjectId: '1061410783693487', pages: [p1, p2], queue: [item] });
+  T.setFetch(async () => ({ ok: false, status: 403, json: async () => ({ error: { code: 10, message: '(#10) Application does not have permission for this action' } }) }));
+  try {
+    const r1 = await T.dispatch(st, st.queue[0]);
+    assert.equal(r1.reassigned, true);
+    st.queue[0].retryAt = 0;
+    const r2 = await T.dispatch(st, st.queue[0], { force: true });
+    assert.equal(r2.stopped, true);
+    assert.equal(st.runState, 'stopped');
+    assert.equal(st.queue[0].status, 'failed');
+    assert.deepEqual(st.lastDispatchError.triedPages, ['Page A', 'Page B']);
+    assert.equal(st.lastDispatchError.exhausted, true);
+  } finally { T.setFetch(null); }
+});
+
+test('classifyGraphError + verify lỗi hỗn hợp không chặn oan, chỉ 100/33 mọi lượt mới failed', async () => {
+  assert.equal(T.classifyGraphError(10, null, ''), 'permission');
+  assert.equal(T.classifyGraphError(100, 33, ''), 'object_not_found');
+  assert.equal(T.classifyGraphError(190, null, ''), 'token_invalid');
+  assert.equal(T.classifyGraphError(613, null, ''), 'rate_limit');
+  const p1 = mkPage({ id: 'pa', name: 'Page A', token: T.encryptToken('tokenA') });
+  const p2 = mkPage({ id: 'pb', name: 'Page B', token: T.encryptToken('tokenB') });
+  const st = mkStream({ mode: 'eaa_live', pages: [p1, p2] });
+  const v = await T.verifyFbLiveObject(st, [{ id: '1061410783693487', source: 'url' }], {
+    fetchImpl: async (url) => String(url).includes('tokenA')
+      ? { ok: false, status: 403, json: async () => ({ error: { code: 10, message: '(#10) no permission' } }) }
+      : { ok: false, status: 400, json: async () => ({ error: { code: 190, message: 'token expired' } }) },
+  });
+  assert.equal(v.status, 'unverified');
+  assert.equal(v.verifiedId, '1061410783693487');
+  assert.ok(v.trace.every(t => t.kind && t.pageName));
+});
+
+test('UI dashboard: errInfo IIFE phải được gọi, không hiện code JS thô', async () => {
+  const fs = await import('node:fs');
+  const html = fs.readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  assert.doesNotMatch(html, /Chưa ghi nhận lỗi gửi'\}\);/);
+  assert.match(html, /Chưa ghi nhận lỗi gửi'\}\)\(\);/);
+  assert.match(html, /Đã thử Page/);
+});

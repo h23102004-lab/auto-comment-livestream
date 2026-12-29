@@ -53,6 +53,18 @@ let storeOverride = null, fetchOverride = null, mailSenderOverride = null;
 const stateEtags = new WeakMap(); // state object -> ETag Blob lúc load (optimistic concurrency)
 const doFetch = (...a) => (fetchOverride || fetch)(...a);
 const graphFetch = (url, opts = {}) => doFetch(url, { ...opts, signal: opts.signal || AbortSignal.timeout(GRAPH_TIMEOUT_MS) });
+// Phân loại lỗi Graph dùng chung verify + dispatch (fix tận gốc 29/12):
+// permission #10 (quyền đọc != quyền comment), object 100/33 (ID sai/không
+// load được), token hỏng, rate-limit, còn lại là lỗi thường/mạng.
+function classifyGraphError(code, subcode, message) {
+  const msg = String(message || '');
+  if (code === 10 || /does not have permission|missing permissions/i.test(msg)) return 'permission';
+  if ((code === 100 && subcode === 33) || /unsupported post request|object with id .* does not exist/i.test(msg)) return 'object_not_found';
+  if ([190, 102, 463, 467].includes(code)) return 'token_invalid';
+  if ([4, 17, 32, 613, 80004].includes(code)) return 'rate_limit';
+  return 'other';
+}
+const GRAPH_KIND_LABEL = { permission: 'thiếu quyền Graph (#10)', object_not_found: 'mã live không tồn tại/không load được (100/33)', token_invalid: 'token Page hỏng/hết hạn', rate_limit: 'Graph rate-limit', other: 'lỗi Graph/mạng' };
 const isStateConflict = e => e?.code === 'STATE_CONFLICT'
   || /etag|if-?match|precondition|conflict|already exists/i.test(String(e?.message || e || ''));
 // Blob get trả ETag yếu W/"..." nhưng put ifMatch chỉ nhận ETag mạnh
@@ -219,6 +231,20 @@ const validGeminiModel = v => {
   const m = DEPRECATED_GEMINI_MODELS[raw.toLowerCase()] || raw;
   return /^[a-z0-9][a-z0-9._-]{1,80}$/i.test(m) ? m : DEFAULT_GEMINI_MODEL;
 };
+function normalizeServiceFocus(v) {
+  const o = v && typeof v === 'object' ? v : {};
+  return {
+    enabled: o.enabled !== false,
+    name: String(o.name || '').replace(/\s+/g, ' ').trim().slice(0, 160),
+    benefits: String(o.benefits || '').replace(/\s+/g, ' ').trim().slice(0, 500),
+    audience: String(o.audience || '').replace(/\s+/g, ' ').trim().slice(0, 300),
+    sampleQuestions: String(o.sampleQuestions || '').trim().slice(0, 1200),
+  };
+}
+function activeServiceFocus(st) {
+  const f = normalizeServiceFocus(st?.serviceFocus);
+  return f.enabled && f.name ? f : null;
+}
 function streamDef(platform) {
   return {
     platform, liveUrl: '', liveObjectId: '', liveCoordKey: '', liveTitle: '', liveSlug: '', liveNeedsResolve: false,
@@ -230,15 +256,16 @@ function streamDef(platform) {
     autoApprove: true, autoChunkSec: 20, autoSttEngine: 'faster-whisper', autoCommentsPerChunk: 2,
     commentsPerTranscript: 2, lowercaseStart: true, speed: 1,
     defaultPersonaKnowledge: 'low', defaultPersonaSpelling: 'natural',
+    serviceFocus: { enabled: true, name: '', benefits: '', audience: '', sampleQuestions: '' },
     geminiApiKey: '', geminiKeyLast4: '', geminiModel: DEFAULT_GEMINI_MODEL,
-    savedAt: { live: 0, pages: 0, bank: 0, settings: 0, worker: 0, ai: 0, rules: 0 },
+    savedAt: { live: 0, pages: 0, bank: 0, settings: 0, worker: 0, ai: 0, rules: 0, service: 0 },
     rules: [['chị', ['cj', 'c']], ['anh', ['a']], ['em', ['e']], ['không', ['ko', 'k', 'kh']],
       ['mình', ['mk']], ['được', ['đc']], ['với', ['vs']], ['luôn', ['lun']]]
       .map((r, i) => ({ id: 'r' + i, fromText: r[0], toText: r[1][0], toVariants: r[1], enabled: true })),
   };
 }
 function markSaved(st, ...keys) {
-  st.savedAt ||= { live: 0, pages: 0, bank: 0, settings: 0, worker: 0, ai: 0, rules: 0 };
+  st.savedAt ||= { live: 0, pages: 0, bank: 0, settings: 0, worker: 0, ai: 0, rules: 0, service: 0 };
   const at = now();
   for (const k of keys) st.savedAt[k] = at;
   if (keys.includes('live')) st.liveSavedAt = at;
@@ -299,7 +326,8 @@ function ws(s, email) {
     st.autoCommentsPerChunk = clampCommentLimit(st.autoCommentsPerChunk);
     st.commentsPerTranscript = clampCommentLimit(st.commentsPerTranscript);
     st.geminiModel = validGeminiModel(st.geminiModel);
-    st.savedAt = { live: st.liveSavedAt || 0, pages: 0, bank: st.bankUpdatedAt || 0, settings: 0, worker: 0, ai: 0, rules: 0, ...(st.savedAt || {}) };
+    st.serviceFocus = normalizeServiceFocus(st.serviceFocus);
+    st.savedAt = { live: st.liveSavedAt || 0, pages: 0, bank: st.bankUpdatedAt || 0, settings: 0, worker: 0, ai: 0, rules: 0, service: 0, ...(st.savedAt || {}) };
     if (st.geminiApiKey && !isEncrypted(st.geminiApiKey)) st.geminiApiKey = encryptToken(st.geminiApiKey);
     if (st.geminiApiKey && !st.geminiKeyLast4) st.geminiKeyLast4 = decryptToken(st.geminiApiKey).slice(-4);
     if (!st.geminiApiKey && st.geminiKeyLast4) st.geminiKeyLast4 = '';
@@ -1154,12 +1182,12 @@ async function verifyFbLiveObject(st, initialCandidates, opts = {}) {
             const pcode = probe.j?.error?.code ?? code;
             const psub = probe.j?.error?.error_subcode ?? subcode;
             const pmsg = String(probe.j?.error?.message || message);
-            trace.push({ id: cand.id, source: cand.source, pageName, ok: false, code: pcode, subcode: psub, message: pmsg });
+            trace.push({ id: cand.id, source: cand.source, pageName, ok: false, code: pcode, subcode: psub, kind: classifyGraphError(pcode, psub, pmsg), message: pmsg });
           } else {
-            trace.push({ id: cand.id, source: cand.source, pageName, ok: false, code, subcode, message });
+            trace.push({ id: cand.id, source: cand.source, pageName, ok: false, code, subcode, kind: classifyGraphError(code, subcode, message), message });
           }
         } catch (e) {
-          trace.push({ id: cand.id, source: cand.source, pageName, ok: false, code: null, subcode: null, message: String(e?.message || e) });
+          trace.push({ id: cand.id, source: cand.source, pageName, ok: false, code: null, subcode: null, kind: 'other', message: String(e?.message || e) });
         }
       }
     }
@@ -1191,12 +1219,17 @@ async function verifyFbLiveObject(st, initialCandidates, opts = {}) {
   // Toàn bộ lỗi đều là Graph #10 (app/token không có quyền ĐỌC object này):
   // không kết luận comment không được. Cho chạy, dispatch POST comments là
   // phép thử thật; nếu POST cũng bị #10/100-33 dispatch tự dừng + báo đỏ.
-  if (trace.length && trace.every(t => t.code === 10)) {
+  // Chỉ kết luận failed khi MỌI lượt thử đều là object_not_found (100/33):
+  // ID thật sự sai. Lỗi hỗn hợp #10/token/rate-limit/mạng là chưa kết luận
+  // được quyền comment -> unverified, cho chạy, dispatch thử từng Page.
+  const kinds = [...new Set(trace.map(t => t.kind || classifyGraphError(t.code, t.subcode, t.message)))];
+  if (trace.length && !kinds.every(k => k === 'object_not_found')) {
+    const permCand = trace.find(t => t.kind === 'permission');
     return {
       status: 'unverified',
-      verifiedId: candidates[0]?.id || '',
+      verifiedId: permCand?.id || candidates[0]?.id || '',
       error: '',
-      reason: `Graph #10 ở khâu đọc object (${errSummary}) — quyền đọc node video Page khác khác quyền comment pages_manage_engagement, không chặn chạy; comment đầu tiên là phép thử thật, nếu Graph từ chối tool tự dừng và báo đỏ`,
+      reason: `Graph #10/lỗi đọc object — chưa verify được object qua khâu đọc (${kinds.map(k => GRAPH_KIND_LABEL[k] || k).join(', ')}; ${errSummary}) — quyền đọc node video Page khác khác quyền comment pages_manage_engagement, không chặn chạy; dispatch sẽ thử từng Page, mọi Page đều bị từ chối mới dừng và báo đỏ`,
       trace,
     };
   }
@@ -1988,10 +2021,11 @@ function validateAiComments(raw, { text, count, recentKeys = new Set(), recentCo
   const list = Array.isArray(raw) ? raw : Array.isArray(raw?.comments) ? raw.comments : null;
   if (!list) return { ok: false, error: 'output không phải JSON {comments:[...]}' };
   const analysis = analyzeHostTranscript(text, recentTranscripts);
-  if (list.length === 0 && analysis.shouldSkip)
+  const hasFocus = !!activeServiceFocus(st);
+  if (list.length === 0 && analysis.shouldSkip && !hasFocus)
     return { ok: true, comments: [], skipped: true, skipReason: 'cta-only' };
   if (list.length !== count) return { ok: false, error: `cần đúng ${count} comment, nhận ${list.length}` };
-  if (analysis.shouldSkip)
+  if (analysis.shouldSkip && !hasFocus)
     return { ok: false, error: 'transcript chỉ là CTA vận hành, phải SKIP thay vì sinh comment' };
   const effectiveText = analysis.effectiveText;
   const entities = contentEntities(effectiveText);
@@ -2010,7 +2044,7 @@ function validateAiComments(raw, { text, count, recentKeys = new Set(), recentCo
     if (commentAspect(original) === 'host-beauty'
       && [...comments, ...recentComments].some(old => commentAspect(old) === 'host-beauty'))
       return { ok: false, error: 'câu hỏi da đẹp như host chỉ chen khoảng 1 lần/lô' };
-    const termError = strangeServiceTermError(original, effectiveText);
+    const termError = strangeServiceTermError(original, effectiveText + ' ' + (activeServiceFocus(st)?.name || ''));
     if (termError) return { ok: false, error: termError };
     const intentError = intentGateError(original, [...recentComments, ...comments]);
     if (intentError)
@@ -2065,7 +2099,25 @@ function validateAiComments(raw, { text, count, recentKeys = new Set(), recentCo
   }
   return { ok: true, comments, qcs };
 }
-function buildGeminiPrompt({ text, count, recentTranscripts = [], recentComments = [], pages = [], page = null, bank = [], repairError = '', previous = '' }) {
+function serviceFocusComments(st, page = null) {
+  const f = activeServiceFocus(st);
+  if (!f) return [];
+  const svc = f.name.toLowerCase();
+  const samples = f.sampleQuestions.split(/\n+/).map(x => x.trim()).filter(x => x && commentAspect(x) !== 'price');
+  return [...samples,
+    `làm ${svc} có đau hay sưng nhiều không chị`,
+    `quy trình ${svc} gồm mấy bước vậy chị`,
+    `trước khi làm ${svc} cần chuẩn bị gì vậy chị`,
+    `làm ${svc} bao lâu thì thấy kết quả rõ vậy chị`,
+    `${svc} hợp trường hợp nào nhất vậy chị`,
+    `ai làm ${svc} rồi cho e xin cảm nhận thật với chị`,
+    `sau ${svc} kiêng gì và chăm sóc sao vậy chị`,
+    `đặt lịch ${svc} cuối tuần còn suất không chị`,
+    `làm ${svc} mấy buổi thì ổn vậy chị`,
+    `da nhạy cảm làm ${svc} có rát không chị`,
+  ];
+}
+function buildGeminiPrompt({ text, count, recentTranscripts = [], recentComments = [], pages = [], page = null, bank = [], repairError = '', previous = '', serviceFocus = null }) {
   const selectedPages = page ? [page] : pages.filter(p => p.enabled).slice(0, 8);
   const correctSpelling = selectedPages.length > 0
     && selectedPages.every(p => p.personaSpelling === 'correct');
@@ -2073,8 +2125,18 @@ function buildGeminiPrompt({ text, count, recentTranscripts = [], recentComments
     const style = pagePersonaStyle(p);
     return `- giọng cố định của Page: ${style.label}; xưng “${style.self}”, gọi host “${style.host}”; kiểu gõ cố định ${style.typing} (${style.typing === 'light' ? 'gần đúng chính tả, có ạ, khoảng 1 viết tắt nhẹ' : style.typing === 'heavy' ? 'tắt vừa khoảng 2–3 viết tắt, chỉ thỉnh thoảng mới tắt hơn, vẫn dễ đọc' : 'tắt nhẹ khoảng 1–2 viết tắt, phần còn lại gần đúng chính tả'}); hiểu biết ${p.personaKnowledge === 'medium' ? 'trung' : 'thấp'} về dịch vụ${p.personaProfile ? ', hồ sơ: ' + String(p.personaProfile).slice(0, 120) : ''}${p.personaNotes ? ', lưu ý: ' + String(p.personaNotes).slice(0, 120) : ''}`;
   }).join('\n');
+  const focus = serviceFocus?.name ? normalizeServiceFocus(serviceFocus) : null;
+  const focusBlock = focus ? [
+    `DỊCH VỤ CỐ ĐỊNH CỦA PHIÊN LIVE (setup sẵn, ưu tiên cao nhất): ${focus.name}.`,
+    focus.benefits ? `Lợi ích/điểm chính đã setup: ${focus.benefits}. Chỉ hỏi/kể quanh lợi ích này, không bịa cam kết ngoài setup/transcript.` : '',
+    focus.audience ? `Đối tượng phù hợp đã setup: ${focus.audience}. Ưu tiên tình trạng/nỗi lo của đối tượng này.` : '',
+    focus.sampleQuestions ? `Câu hỏi mẫu không hỏi giá (chỉ học góc hỏi, không chép nguyên văn):\n${focus.sampleQuestions.split(/\n+/).filter(Boolean).slice(0, 8).map(x => '- ' + x.slice(0, 180)).join('\n')}` : '',
+    'Mọi comment theo host phải luôn gắn với dịch vụ cố định trên, kể cả khi host chỉ nói giá/ưu đãi/CTA. Host nói giá thì chuyển góc sang trải nghiệm, quy trình, đau/sưng, kết quả, đối tượng phù hợp, chăm sóc sau làm hoặc đặt lịch của dịch vụ cố định; hỏi giá vẫn tối đa 1/5 comment liên tiếp và không lặp ý giá liên tiếp.',
+    'Không chuyển sang dịch vụ khác chỉ vì host nhắc thoáng qua, trừ khi transcript nói rõ phiên đã đổi hẳn sang dịch vụ khác.',
+  ].filter(Boolean).join('\n') : '';
   return [
     'Bạn viết comment livestream tiếng Việt dưới vai người xem thường.',
+    focusBlock,
     `Trả JSON đúng schema {"comments":[...]} gồm ĐÚNG ${count} comment, trừ trường hợp SKIP ở dưới thì trả {"comments":[]}.`,
     'Mỗi comment chỉ hỏi đúng một ý/thực thể host vừa nói trong transcript mới nhất. Nếu transcript mới nhất chỉ là CTA nhưng ngữ cảnh gần đây có dịch vụ/sản phẩm/giá/ưu đãi cụ thể, hỏi đúng thực thể/ý trong ngữ cảnh đó.',
     'Persona hiểu biết thấp VỀ DỊCH VỤ/SẢN PHẨM/QUY TRÌNH/GIÁ/ĐIỀU KIỆN ÁP DỤNG: hỏi ngây ngô nhưng có ích, ví dụ dịch vụ hợp da/trường hợp nào, làm mấy buổi, có đau hay kiêng gì không, giá áp dụng điều kiện nào, khác dòng kia chỗ nào, bao lâu thấy kết quả. Không bịa thông tin ngoài transcript/ngữ cảnh.',
@@ -2190,7 +2252,7 @@ async function generateAiHostComments(st, { text, count, recentTranscripts = [],
   let modelFallbackTried = false;
   let availableModels = [];
   for (let attempt = 0; attempt < 6; attempt++) {
-    const prompt = buildGeminiPrompt({ text, count, recentTranscripts, recentComments, pages, page, bank: st.bank || [], repairError, previous });
+    const prompt = buildGeminiPrompt({ text, count, recentTranscripts, recentComments, pages, page, bank: st.bank || [], repairError, previous, serviceFocus: activeServiceFocus(st) });
     try {
       const raw = await callGeminiOnce(st, prompt, count, model);
       const valid = validateAiComments(raw, { text, count, recentKeys, recentComments, recentTranscripts, st, page });
@@ -2264,7 +2326,7 @@ async function testGemini(st, { text = '', page = null } = {}) {
 }
 async function generateHostComments(st, { text, count, recentTranscripts = [], recentKeys = new Set(), recentTexts = [], page = null }) {
   const analysis = analyzeHostTranscript(text, recentTranscripts);
-  if (analysis.shouldSkip)
+  if (analysis.shouldSkip && !activeServiceFocus(st))
     return { comments: [], source: 'skip-cta', skipped: true, skipReason: 'cta-only' };
   const recentComments = recentTexts.length ? recentTexts : st.queue.slice(-30).map(q => q.text);
   const fallbackComments = () => {
@@ -2281,7 +2343,7 @@ async function generateHostComments(st, { text, count, recentTranscripts = [], r
     const seenCandidate = new Set();
     const normalizeCache = generateHostComments._normalizeCache ||= new Map();
     const normalizeKeyPrefix = [page?.id || '', page?.graphId || '', page?.username || '', page?.personaVoice || '', page?.personaSpelling || '', JSON.stringify(st.rules || [])].join('|') + '|';
-    for (const raw of hostComments(text, page, recentKeys, recentTranscripts)) {
+    for (const raw of [...serviceFocusComments(st, page), ...hostComments(text, page, recentKeys, recentTranscripts)]) {
       const cacheKey = normalizeKeyPrefix + raw;
       let c = normalizeCache.get(cacheKey);
       if (!c) {
@@ -2692,21 +2754,46 @@ async function dispatch(st, item, opts = {}) {
     const code = e?.graphCode;
     const subcode = e?.graphSubcode;
     const errMsg = String(e?.message || e || 'Lỗi gửi');
-    const isObjectConfigError = st.platform === 'facebook' && (
-      code === 10 ||
-      (code === 100 && subcode === 33) ||
-      /unsupported post request|object with id .* does not exist|cannot be loaded due to missing permissions/i.test(errMsg)
-    );
+    const kind = classifyGraphError(code, subcode, errMsg);
+    const isObjectConfigError = st.platform === 'facebook' && (kind === 'permission' || kind === 'object_not_found');
+    const pg = st.pages.find(p => p.id === item.pageId);
+    // Thử MỌI Page trước khi dừng: Page đầu bị #10/100-33 không có nghĩa các
+    // Page còn lại cũng vậy (token/quyền từng Page khác nhau). Graph đã từ
+    // chối nên comment chắc chắn chưa đăng, gán Page khác an toàn, không
+    // đốt attempts. Chỉ khi hết Page chưa thử mới dừng + báo đỏ.
+    item.triedPageIds = [...new Set([...(item.triedPageIds || []), ...(item.pageId ? [item.pageId] : [])])];
+    const untriedPages = isObjectConfigError
+      ? st.pages.filter(p => p.enabled && p.token && !(p.cooldownUntil > now()) && !item.triedPageIds.includes(p.id)
+          && !pronounRoleError(item.text, p)
+          && (!ctx || !activeLease(ctx, pageCoordKey(p, ctx.platform)) || activeLease(ctx, pageCoordKey(p, ctx.platform)).ownerId === ctx.ownerId))
+      : [];
     st.lastDispatchError = {
       at: now(),
       code: code ?? null,
       subcode: subcode ?? null,
+      kind,
+      kindLabel: GRAPH_KIND_LABEL[kind] || kind,
       message: errMsg,
       liveObjectId: st.liveObjectId || '',
       itemId: item.id,
+      pageId: item.pageId || '',
+      pageName: pg?.name || item.pageName || '',
+      triedPages: item.triedPageIds.map(pid => st.pages.find(p => p.id === pid)?.name || pid),
+      exhausted: isObjectConfigError && !untriedPages.length,
       configError: !!isObjectConfigError,
     };
-    const pg = st.pages.find(p => p.id === item.pageId);
+    if (isObjectConfigError && untriedPages.length) {
+      const nextPage = untriedPages.sort((a, b) => (a.lastAssignedAt || a.lastUsedAt || 0) - (b.lastAssignedAt || b.lastUsedAt || 0))[0];
+      if (ctx && pg) releaseCoordinationLease(ctx, pg);
+      item.status = 'pending'; item.claimedAt = 0;
+      item.attempts = Math.max(0, (item.attempts || 1) - 1);
+      item.pageId = nextPage.id; item.pageName = nextPage.name;
+      item.retryAt = now() + 1000;
+      item.scheduledAt = Math.max(item.scheduledAt || 0, item.retryAt);
+      item.error = `Page ${pg?.name || ''} bị Graph từ chối (${GRAPH_KIND_LABEL[kind]}) — đang thử Page ${nextPage.name} (đã thử: ${st.lastDispatchError.triedPages.join(', ')})`;
+      log(st, 'warn', `Dispatch ${GRAPH_KIND_LABEL[kind]} ở Page ${pg?.name || ''}: ${errMsg}. Thử Page tiếp theo ${nextPage.name}, chưa dừng phiên.`);
+      return { postponed: true, reassigned: true, kind, error: item.error, lastDispatchError: st.lastDispatchError };
+    }
     if (isObjectConfigError) {
       item.status = 'failed'; item.failedAt = now(); item.claimedAt = 0; item.retryAt = 0;
       item.error = (code != null ? `[Graph ${code}${subcode != null ? '/' + subcode : ''}] ` : '') + errMsg;
@@ -2719,7 +2806,7 @@ async function dispatch(st, item, opts = {}) {
       log(st, 'error', `DỪNG DISPATCH (lỗi cấu hình phiên live ${code != null ? code + '/' + (subcode ?? '') : ''}): ${errMsg}. Dán link live đầy đủ hoặc Graph object ID đúng ở Bước 1.1.`);
       return { stopped: true, configError: true, error: item.error, lastDispatchError: st.lastDispatchError };
     }
-    if (pg && [190, 102, 463, 467].includes(code)) {
+    if (pg && kind === 'token_invalid') {
       pg.enabled = false; pg.verificationStatus = 'token_invalid'; pg.tokenError = String(e.message || e);
       if (ctx) releaseCoordinationLease(ctx, pg);
       item.status = 'pending'; item.pageId = null; item.pageName = ''; item.claimedAt = 0;
@@ -2729,7 +2816,7 @@ async function dispatch(st, item, opts = {}) {
       log(st, 'error', `Tắt Page ${pg.name}: token lỗi (${code}). Comment trả hàng chờ gán Page khác.`);
       return { postponed: true, reassigned: true, error: item.error };
     }
-    if (pg && [4, 17, 32, 613, 80004].includes(code)) {
+    if (pg && kind === 'rate_limit') {
       pg.cooldownUntil = now() + 15 * 60e3; pg.tokenError = 'Graph rate-limit, nghỉ 15 phút';
       if (ctx) releaseCoordinationLease(ctx, pg);
       item.status = 'pending'; item.pageId = null; item.pageName = ''; item.claimedAt = 0;
@@ -4357,14 +4444,14 @@ function pruneAll(s) {
 }
 
 export const _test = {
-  normalize, hostComments, genQueue, dispatch, dispatchDue, parseFbId, resolveFbUrl, verifyFbLiveObject, extractFbCandidatesFromUrl, extractFbCandidatesFromHtml,
+  normalize, hostComments, genQueue, dispatch, dispatchDue, parseFbId, resolveFbUrl, verifyFbLiveObject, classifyGraphError, extractFbCandidatesFromUrl, extractFbCandidatesFromHtml,
   encryptToken, decryptToken, isEncrypted, hashPassword, verifyPassword, legacyHash,
   makeSession, parseSession, streamDef, ws, pubStream, pruneStream, shouldUseBank,
   ratioWindow, nextScheduledAt, textKey, normalizeState, ACCOUNTS, isSkippableTranscript, verifyFbToken, hasPhrase, isStateConflict, strongEtag, addBankLines, dupGraphId, MAX_PAGES, MAX_PENDING,
   clampCommentLimit, transcriptCommentCount, clearSessionFlow, QUEUE_TTL_MS, extractHostEntities, hostSpecificComments,
   analyzeHostTranscript, isCtaOnlyTranscript, isCtaNonsenseComment,
   MIN_COMMENTS_PER_TRANSCRIPT, MAX_COMMENTS_PER_TRANSCRIPT,
-  geminiKeyInfo, validGeminiModel, markSaved, buildGeminiPrompt, validateAiComments,
+  geminiKeyInfo, validGeminiModel, markSaved, buildGeminiPrompt, normalizeServiceFocus, activeServiceFocus, serviceFocusComments, validateAiComments,
   generateAiHostComments, generateHostComments, pronounRoleError, qcComment, QC_THRESHOLD, DEFAULT_GEMINI_MODEL, pagePersonaStyle, hasTeencode, teencodeDensity, COMMON_ABBREVIATIONS, commentStructureKey, commentAspect, intentGateError, suggestedIntents, canonicalizeServiceTerms, strangeServiceTermError, bankStructureProfile, pickBankStructureExamples, structureSkeleton, isNearDuplicateStructure, isNearDuplicateText,
   listGeminiModels, geminiFlashCandidates, testGemini,
   coordinationContext, coordinationStatus, coordinationLimits, activeLease,
