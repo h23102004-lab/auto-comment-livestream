@@ -808,7 +808,7 @@ function updateLiveBits(){if(!DATA)return;const st=DATA[cur],isFb=cur==='fb';
  const h=st.health||{};
  const vStatus=h.liveObjectVerifyStatus||st.liveObjectVerifyStatus||'unverified';
  const lastErr=h.lastDispatchError||st.lastDispatchError||null;
- const svc=(st.serviceFocus&&st.serviceFocus.name&&st.serviceFocus.enabled!==false)?st.serviceFocus.name:'';
+ const svcList=(st.serviceFocusList||[]).filter(x=>x.enabled!==false&&x.name);const svc=svcList.length?((svcList.find(x=>x.isPrimary)||svcList[0]).name+(svcList.length>1?' +'+(svcList.length-1)+' dịch vụ':'')):((st.serviceFocus&&st.serviceFocus.name&&st.serviceFocus.enabled!==false)?st.serviceFocus.name:'');
  $('dashSession').innerHTML=st.liveUrl
   ?'<div class="title">'+esc(st.liveTitle||'Phiên live')+'</div><div class="dashshort">Mã live <b>'+esc(st.liveObjectId||'—')+'</b>'+(svc?' · Dịch vụ: <b>'+esc(svc)+'</b>':'')+' · <a href="'+esc(st.liveUrl)+'" target="_blank" rel="noopener">Mở live</a></div>'
   :'<div class="title">Chưa set phiên live</div><div class="dashshort">Dán link ở Bước 1.1.</div>';
@@ -952,16 +952,12 @@ return stepCard(1,'Bước 1 · Setup '+(isFb?'link live + Page/token':'auto Tik
 <button data-save-button id="saveSessionBtn" onclick="saveSession(this)">▶ Lưu + tự chạy</button>
 ${st.liveUrl?savedLine('phiên live',savedAtOf(st,'live'),'Tên phiên: <b>'+esc(st.liveTitle||'—')+'</b> · Mã live: <b>'+esc(st.liveObjectId||'chưa tách được')+'</b>'+(isFb?' · Verify: <b>'+esc(st.liveObjectVerifyStatus||'unverified')+'</b>':'')+' · Trạng thái: <b>'+(st.runState==='running'?'ĐANG CHẠY':'chưa chạy')+'</b>'+(st.liveObjectVerifyError?'<br><span class="log-error">'+esc(st.liveObjectVerifyError)+'</span>':'')+'<br>Link: '+esc(st.liveUrl)):noneLine('phiên live','Dán link livestream rồi bấm Lưu + tự chạy; chưa bấm thì chưa lưu, chưa chạy.')}
 </div></details>
-<details class="subsec" id="s1-service" data-save-form open><summary><span class="n">1.1b</span> Dịch vụ cố định của phiên live <span class="chev">›</span></summary><div class="subin">
-${savedLine('dịch vụ cố định',savedAtOf(st,'service'),st.serviceFocus&&st.serviceFocus.name?('Prompt đang ghim dịch vụ: <b>'+esc(st.serviceFocus.name)+'</b>'+(st.serviceFocus.benefits?'<br>Lợi ích: '+esc(st.serviceFocus.benefits):'')+(st.serviceFocus.audience?'<br>Đối tượng: '+esc(st.serviceFocus.audience):'')+'<br>Host nói giá vẫn chuyển sang trải nghiệm/quy trình/đau/kết quả/đặt lịch; hỏi giá tối đa 1/5.'):'Chưa ghim dịch vụ. Điền tên dịch vụ rồi bấm Lưu; chưa bấm thì prompt chưa áp dụng.')}
-<div class="row"><input id="svcName" data-save-field value="${esc(st.serviceFocus?.name||'')}" placeholder="Tên dịch vụ cố định, vd: phun xăm mày">
-<input id="svcAudience" data-save-field value="${esc(st.serviceFocus?.audience||'')}" placeholder="Đối tượng, vd: mày thưa, sợ đậm/sưng"></div><br>
-<input id="svcBenefits" data-save-field value="${esc(st.serviceFocus?.benefits||'')}" placeholder="Lợi ích/điểm chính, vd: tự nhiên, không cần kẻ mày mỗi sáng" style="width:100%"><br><br>
-<label>Câu hỏi mẫu không hỏi giá (mỗi dòng 1 câu)</label>
-<textarea id="svcSamples" data-save-field rows="4" style="width:100%" placeholder="làm có đau hay sưng nhiều không chị&#10;quy trình gồm mấy bước vậy chị&#10;bao lâu thì thấy kết quả rõ vậy chị">${esc(st.serviceFocus?.sampleQuestions||'')}</textarea>
-<div class="row"><label><input id="svcEnabled" data-save-field type="checkbox" ${st.serviceFocus?.enabled!==false?'checked':''} style="width:auto"> Bật ghim dịch vụ cho prompt</label>
-<button data-save-button onclick="saveServiceFocus()">Lưu dịch vụ cố định</button></div>
-<p class="muted">Lưu bền theo luồng Facebook/TikTok, đổi link live vẫn giữ. Xóa tên dịch vụ rồi Lưu để tắt ghim.</p>
+<details class="subsec" id="s1-service" data-save-form open><summary><span class="n">1.1b</span> Dịch vụ ghim của phiên live <span class="chev">›</span></summary><div class="subin">
+${savedLine('dịch vụ ghim',savedAtOf(st,'service'),(()=>{const list=(st.serviceFocusList&&st.serviceFocusList.length?st.serviceFocusList:(st.serviceFocus?.name?[{...st.serviceFocus,isPrimary:true,weight:100}]:[])).filter(x=>x.name);return list.length?('Đang ghim <b>'+list.filter(x=>x.enabled!==false).length+'/'+list.length+' dịch vụ</b>: '+list.map(x=>esc(x.name)+(x.isPrimary?' (chính)':'')+' '+Math.round(x.weight||50)+'%'+(x.enabled===false?' · tắt':'')).join(' · ')+'<br>Prompt xoay đều theo tỉ lệ, host nhắc dịch vụ nào ưu tiên dịch vụ đó; hỏi giá tối đa 1/5.'):'Chưa ghim dịch vụ. Thêm dịch vụ rồi bấm Lưu.'})())}
+<div id="svcList">${(()=>{const list=(st.serviceFocusList&&st.serviceFocusList.length?st.serviceFocusList:(st.serviceFocus?.name?[{...st.serviceFocus,isPrimary:true,weight:100}]:[{enabled:true,isPrimary:true,weight:50,name:'',benefits:'',audience:'',sampleQuestions:''}]));return list.map((f,i)=>serviceFocusRowHtml(f,i)).join('')})()}</div>
+<div class="row"><button type="button" class="alt" onclick="addServiceFocusRow()">+ Thêm dịch vụ</button>
+<button data-save-button onclick="saveServiceFocus()">Lưu danh sách dịch vụ</button></div>
+<p class="muted">Chọn 1 dịch vụ chính, đặt tỉ lệ xoay vòng từng dịch vụ. Tắt/xóa dịch vụ không chạy nữa.</p>
 </div></details>
 <details class="subsec" id="s1-pages" open><summary><span class="n">1.2</span> ${isFb?'Page token EAA không VIA':'Tài khoản TikTok'} + persona người xem <span class="chev">›</span></summary><div class="subin">
 <div data-save-form>${savedLine(isFb?'Page/token/persona':'tài khoản TikTok/persona',savedAtOf(st,'pages'),'Hiện có <b>'+st.pages.length+' '+(isFb?'Page':'tài khoản')+'</b> · '+st.pages.filter(x=>x.enabled).length+' đang Mở'+(isFb?' · '+st.pages.filter(x=>x.verificationStatus==='verified').length+' token verified':'')+'. Điền form dưới rồi bấm Thêm; chưa bấm thì chưa vào bảng.')}
@@ -1073,9 +1069,9 @@ async function saveSession(btn){
  saveSessionBusy=true;const targetBtn=btn||$('saveSessionBtn');
  if(targetBtn)targetBtn.disabled=true;
  try{
-  const svc=$('svcName')?{enabled:$('svcEnabled').checked,name:$('svcName').value,benefits:$('svcBenefits').value,audience:$('svcAudience').value,sampleQuestions:$('svcSamples').value}:undefined;const j=await act({action:'saveSession',stream:cur,autoStart:true,liveUrl,liveTitle:$('liveTitle').value,liveObjectId:$('liveObjectId').value,serviceFocus:svc},null,targetBtn);
+  const svcList=document.querySelector('.svc-row')?collectServiceFocusList():undefined;const svc=svcList?(svcList.find(x=>x.isPrimary)||svcList[0]||{name:''}):undefined;const j=await act({action:'saveSession',stream:cur,autoStart:true,liveUrl,liveTitle:$('liveTitle').value,liveObjectId:$('liveObjectId').value,serviceFocus:svc,serviceFocusList:svcList},null,targetBtn);
   if(!j)return;
-  clearDirty(['liveUrl','liveTitle','liveObjectId','svcName','svcBenefits','svcAudience','svcSamples','svcEnabled']);
+  clearDirty(['liveUrl','liveTitle','liveObjectId']);
   if(j.autoStarted)toast('Đã xóa luồng cũ và tự chạy phiên mới — đang nghe host');
   else if(j.missing&&j.missing.length)infoModal('Đã lưu phiên live, chưa tự chạy được','Còn thiếu: '+j.missing.join('; ')+'. Bổ sung xong dán lại link là tự chạy.');
  }finally{saveSessionBusy=false;if(targetBtn&&targetBtn.isConnected)targetBtn.disabled=false}
@@ -1094,7 +1090,18 @@ async function addPagesBulk(){if(inFlightActions.has('addPagesBulk'))return;cons
  }catch(e){infoModal('Nạp hàng loạt lỗi',e.message)}finally{inFlightActions.delete('addPagesBulk')}}
 async function saveGeminiPrompt(){clearDirty(['geminiPrompt']);await act({action:'saveGeminiPrompt',stream:cur,geminiPrompt:$('geminiPrompt').value},'Đã lưu Prompt Gemini')}
 async function resetGeminiPrompt(){const st=DATA[cur];$('geminiPrompt').value=st.geminiPromptDefault||'';await saveGeminiPrompt()}
-async function saveServiceFocus(){const payload={action:'saveServiceFocus',stream:cur,serviceFocus:{enabled:$('svcEnabled').checked,name:$('svcName').value,benefits:$('svcBenefits').value,audience:$('svcAudience').value,sampleQuestions:$('svcSamples').value}};clearDirty(['svcName','svcBenefits','svcAudience','svcSamples','svcEnabled']);await act(payload,payload.serviceFocus.name?'Đã ghim dịch vụ '+payload.serviceFocus.name+' cho prompt':'Đã xóa dịch vụ cố định')}
+function serviceFocusRowHtml(f={},i=0){return `<div class="cfgbox svc-row" style="margin:10px 0;padding:12px">
+<div class="row"><input class="svc-name" data-save-field value="${esc(f.name||'')}" placeholder="Tên dịch vụ, vd: phun xăm mày">
+<input class="svc-weight" data-save-field type="number" min="1" max="100" value="${Math.round(f.weight||50)}" title="Tỉ lệ xoay vòng %" style="max-width:110px">
+<label><input class="svc-primary" data-save-field type="radio" name="svcPrimary" ${f.isPrimary?'checked':''} style="width:auto"> Chính</label>
+<label><input class="svc-enabled" data-save-field type="checkbox" ${f.enabled!==false?'checked':''} style="width:auto"> Bật</label>
+<button type="button" class="alt" onclick="this.closest('.svc-row').remove()">Xóa</button></div>
+<div class="row" style="margin-top:8px"><input class="svc-benefits" data-save-field value="${esc(f.benefits||'')}" placeholder="Lợi ích/điểm chính">
+<input class="svc-audience" data-save-field value="${esc(f.audience||'')}" placeholder="Đối tượng"></div>
+<textarea class="svc-samples" data-save-field rows="3" style="width:100%;margin-top:8px" placeholder="Câu hỏi mẫu không hỏi giá, mỗi dòng 1 câu">${esc(f.sampleQuestions||'')}</textarea></div>`}
+function collectServiceFocusList(){return [...document.querySelectorAll('.svc-row')].map((r,i)=>({id:'svc'+(i+1),name:r.querySelector('.svc-name').value,weight:+r.querySelector('.svc-weight').value||50,isPrimary:r.querySelector('.svc-primary').checked,enabled:r.querySelector('.svc-enabled').checked,benefits:r.querySelector('.svc-benefits').value,audience:r.querySelector('.svc-audience').value,sampleQuestions:r.querySelector('.svc-samples').value})).filter(x=>x.name.trim())}
+function addServiceFocusRow(){const box=$('svcList');box.insertAdjacentHTML('beforeend',serviceFocusRowHtml({enabled:true,weight:50},box.children.length));box.lastElementChild.querySelector('.svc-name').focus()}
+async function saveServiceFocus(){const list=collectServiceFocusList();await act({action:'saveServiceFocus',stream:cur,serviceFocusList:list,serviceFocus:list.find(x=>x.isPrimary)||list[0]||{name:''}},list.length?'Đã lưu '+list.length+' dịch vụ ghim':'Đã xóa dịch vụ ghim')} 
 async function saveBankSettings(){const payload={action:'saveBankSettings',stream:cur,text:$('bank').value,bankRatio:+$('ratio').value,mode:$('mode').value,spacingMin:+$('spacingMin').value,spacingMax:+$('spacingMax').value,hourlyLimit:+$('hourly').value};
  clearDirty(['bank','ratio','mode','spacingMin','spacingMax','hourly']);await act(payload,'Đã lưu kho comment + tỉ lệ/cài đặt')}
 async function saveRatio(){await act({action:'saveSettings',stream:cur,bankRatio:+$('ratio').value},'Đã lưu tỉ lệ kho '+$('ratio').value+'%')}

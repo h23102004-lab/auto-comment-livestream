@@ -234,16 +234,65 @@ const validGeminiModel = v => {
 function normalizeServiceFocus(v) {
   const o = v && typeof v === 'object' ? v : {};
   return {
+    id: String(o.id || '').trim().slice(0, 80),
     enabled: o.enabled !== false,
+    isPrimary: !!o.isPrimary,
+    weight: Math.max(1, Math.min(100, Math.round(Number(o.weight) || 50))),
     name: String(o.name || '').replace(/\s+/g, ' ').trim().slice(0, 160),
     benefits: String(o.benefits || '').replace(/\s+/g, ' ').trim().slice(0, 500),
     audience: String(o.audience || '').replace(/\s+/g, ' ').trim().slice(0, 300),
     sampleQuestions: String(o.sampleQuestions || '').trim().slice(0, 1200),
   };
 }
-function activeServiceFocus(st) {
-  const f = normalizeServiceFocus(st?.serviceFocus);
-  return f.enabled && f.name ? f : null;
+function normalizeServiceFocusList(v, legacy = null) {
+  let raw = Array.isArray(v) ? v : [];
+  if (!raw.length && legacy?.name) raw = [{ ...legacy, isPrimary: true, weight: 100 }];
+  const seen = new Set();
+  const list = raw.map((x, i) => {
+    const f = normalizeServiceFocus(x);
+    f.id = f.id || ('svc' + (i + 1));
+    if (seen.has(f.id)) f.id = f.id + '-' + (i + 1);
+    seen.add(f.id);
+    return f;
+  }).filter(f => f.name).slice(0, 12);
+  if (list.length && !list.some(f => f.isPrimary)) list[0].isPrimary = true;
+  let primarySeen = false;
+  for (const f of list) { if (f.isPrimary && primarySeen) f.isPrimary = false; if (f.isPrimary) primarySeen = true; }
+  return list;
+}
+function activeServiceFocusList(st) {
+  return normalizeServiceFocusList(st?.serviceFocusList, st?.serviceFocus).filter(f => f.enabled);
+}
+function primaryServiceFocus(st) {
+  const list = activeServiceFocusList(st);
+  return list.find(f => f.isPrimary) || list[0] || null;
+}
+function activeServiceFocus(st) { return primaryServiceFocus(st); }
+function serviceMentionScore(name, text) {
+  const norm = x => String(x || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/g, 'd');
+  const n = norm(name), t = norm(text);
+  if (!n || !t) return 0;
+  if (t.includes(n)) return 100;
+  const words = n.split(/\s+/).filter(w => w.length >= 3);
+  return words.filter(w => t.includes(w)).length * 20;
+}
+function pickServiceFocus(st, text = '', recentComments = []) {
+  const list = activeServiceFocusList(st);
+  if (!list.length) return null;
+  const mentioned = list.map(f => ({ f, score: serviceMentionScore(f.name, text) })).filter(x => x.score >= 40)
+    .sort((a, b) => b.score - a.score || b.f.weight - a.f.weight);
+  if (mentioned.length) return mentioned[0].f;
+  const recent = (recentComments || []).slice(0, 12).join(' \n ');
+  return list.map(f => {
+    const hits = (recentComments || []).slice(0, 12).filter(c => serviceMentionScore(f.name, c) >= 40).length;
+    return { f, score: f.weight + (f.isPrimary ? 15 : 0) - hits * 35 };
+  }).sort((a, b) => b.score - a.score)[0].f;
+}
+function syncServiceFocus(st) {
+  st.serviceFocusList = normalizeServiceFocusList(st.serviceFocusList, st.serviceFocus);
+  const primary = st.serviceFocusList.find(f => f.enabled && f.isPrimary) || st.serviceFocusList.find(f => f.enabled) || st.serviceFocusList[0];
+  st.serviceFocus = primary ? normalizeServiceFocus(primary) : normalizeServiceFocus(null);
+  return st;
 }
 const DEFAULT_GEMINI_PROMPT = [
   'Viết comment như khách thật đang xem livestream, ngắn, tự nhiên, chỉ hỏi đúng một ý.',
@@ -266,7 +315,8 @@ function streamDef(platform) {
     autoApprove: true, autoChunkSec: 20, autoSttEngine: 'faster-whisper', autoCommentsPerChunk: 2,
     commentsPerTranscript: 2, lowercaseStart: true, speed: 1,
     defaultPersonaKnowledge: 'low', defaultPersonaSpelling: 'natural',
-    serviceFocus: { enabled: true, name: '', benefits: '', audience: '', sampleQuestions: '' },
+    serviceFocus: { enabled: true, isPrimary: true, weight: 100, name: '', benefits: '', audience: '', sampleQuestions: '' },
+    serviceFocusList: [],
     geminiPrompt: DEFAULT_GEMINI_PROMPT,
     geminiApiKey: '', geminiKeyLast4: '', geminiModel: DEFAULT_GEMINI_MODEL,
     savedAt: { live: 0, pages: 0, bank: 0, settings: 0, worker: 0, ai: 0, rules: 0, service: 0 },
@@ -338,6 +388,7 @@ function ws(s, email) {
     st.commentsPerTranscript = clampCommentLimit(st.commentsPerTranscript);
     st.geminiModel = validGeminiModel(st.geminiModel);
     st.serviceFocus = normalizeServiceFocus(st.serviceFocus);
+    syncServiceFocus(st);
     st.geminiPrompt = normalizeGeminiPrompt(st.geminiPrompt);
     st.savedAt = { live: st.liveSavedAt || 0, pages: 0, bank: st.bankUpdatedAt || 0, settings: 0, worker: 0, ai: 0, rules: 0, service: 0, ...(st.savedAt || {}) };
     if (st.geminiApiKey && !isEncrypted(st.geminiApiKey)) st.geminiApiKey = encryptToken(st.geminiApiKey);
@@ -2058,7 +2109,7 @@ function validateAiComments(raw, { text, count, recentKeys = new Set(), recentCo
     if (commentAspect(original) === 'host-beauty'
       && [...comments, ...recentComments].some(old => commentAspect(old) === 'host-beauty'))
       return { ok: false, error: 'câu hỏi da đẹp như host chỉ chen khoảng 1 lần/lô' };
-    const termError = strangeServiceTermError(original, effectiveText + ' ' + (activeServiceFocus(st)?.name || ''));
+    const termError = strangeServiceTermError(original, effectiveText + ' ' + activeServiceFocusList(st).map(f => f.name).join(' '));
     if (termError) return { ok: false, error: termError };
     const intentError = intentGateError(original, [...recentComments, ...comments]);
     if (intentError)
@@ -2113,8 +2164,8 @@ function validateAiComments(raw, { text, count, recentKeys = new Set(), recentCo
   }
   return { ok: true, comments, qcs };
 }
-function serviceFocusComments(st, page = null) {
-  const f = activeServiceFocus(st);
+function serviceFocusComments(st, page = null, text = '', recentComments = []) {
+  const f = pickServiceFocus(st, text, recentComments);
   if (!f) return [];
   const svc = f.name.toLowerCase();
   const samples = f.sampleQuestions.split(/\n+/).map(x => x.trim()).filter(x => x && commentAspect(x) !== 'price');
@@ -2131,7 +2182,7 @@ function serviceFocusComments(st, page = null) {
     `da nhạy cảm làm ${svc} có rát không chị`,
   ];
 }
-function buildGeminiPrompt({ text, count, recentTranscripts = [], recentComments = [], pages = [], page = null, bank = [], repairError = '', previous = '', serviceFocus = null, customPrompt = '' }) {
+function buildGeminiPrompt({ text, count, recentTranscripts = [], recentComments = [], pages = [], page = null, bank = [], repairError = '', previous = '', serviceFocus = null, serviceFocusList = null, selectedServiceFocus = null, customPrompt = '' }) {
   const selectedPages = page ? [page] : pages.filter(p => p.enabled).slice(0, 8);
   const correctSpelling = selectedPages.length > 0
     && selectedPages.every(p => p.personaSpelling === 'correct');
@@ -2139,14 +2190,17 @@ function buildGeminiPrompt({ text, count, recentTranscripts = [], recentComments
     const style = pagePersonaStyle(p);
     return `- giọng cố định của Page: ${style.label}; xưng “${style.self}”, gọi host “${style.host}”; kiểu gõ cố định ${style.typing} (${style.typing === 'light' ? 'gần đúng chính tả, có ạ, khoảng 1 viết tắt nhẹ' : style.typing === 'heavy' ? 'tắt vừa khoảng 2–3 viết tắt, chỉ thỉnh thoảng mới tắt hơn, vẫn dễ đọc' : 'tắt nhẹ khoảng 1–2 viết tắt, phần còn lại gần đúng chính tả'}); hiểu biết ${p.personaKnowledge === 'medium' ? 'trung' : 'thấp'} về dịch vụ${p.personaProfile ? ', hồ sơ: ' + String(p.personaProfile).slice(0, 120) : ''}${p.personaNotes ? ', lưu ý: ' + String(p.personaNotes).slice(0, 120) : ''}`;
   }).join('\n');
-  const focus = serviceFocus?.name ? normalizeServiceFocus(serviceFocus) : null;
-  const focusBlock = focus ? [
-    `DỊCH VỤ CỐ ĐỊNH CỦA PHIÊN LIVE (setup sẵn, ưu tiên cao nhất): ${focus.name}.`,
-    focus.benefits ? `Lợi ích/điểm chính đã setup: ${focus.benefits}. Chỉ hỏi/kể quanh lợi ích này, không bịa cam kết ngoài setup/transcript.` : '',
-    focus.audience ? `Đối tượng phù hợp đã setup: ${focus.audience}. Ưu tiên tình trạng/nỗi lo của đối tượng này.` : '',
-    focus.sampleQuestions ? `Câu hỏi mẫu không hỏi giá (chỉ học góc hỏi, không chép nguyên văn):\n${focus.sampleQuestions.split(/\n+/).filter(Boolean).slice(0, 8).map(x => '- ' + x.slice(0, 180)).join('\n')}` : '',
-    'Mọi comment theo host phải luôn gắn với dịch vụ cố định trên, kể cả khi host chỉ nói giá/ưu đãi/CTA. Host nói giá thì chuyển góc sang trải nghiệm, quy trình, đau/sưng, kết quả, đối tượng phù hợp, chăm sóc sau làm hoặc đặt lịch của dịch vụ cố định; hỏi giá vẫn tối đa 1/5 comment liên tiếp và không lặp ý giá liên tiếp.',
-    'Không chuyển sang dịch vụ khác chỉ vì host nhắc thoáng qua, trừ khi transcript nói rõ phiên đã đổi hẳn sang dịch vụ khác.',
+  const focusList = normalizeServiceFocusList(serviceFocusList, serviceFocus).filter(f => f.enabled);
+  const focus = selectedServiceFocus?.name ? normalizeServiceFocus(selectedServiceFocus)
+    : focusList.find(f => f.isPrimary) || focusList[0] || (serviceFocus?.name ? normalizeServiceFocus(serviceFocus) : null);
+  const totalWeight = focusList.reduce((a, f) => a + f.weight, 0) || 1;
+  const focusBlock = focusList.length ? [
+    'DANH SÁCH DỊCH VỤ GHIM CỦA PHIÊN LIVE (setup sẵn, ưu tiên cao nhất):',
+    ...focusList.map(f => `- ${f.name}${f.isPrimary ? ' [dịch vụ chính]' : ''} · tỉ lệ xoay vòng ${Math.round(f.weight / totalWeight * 100)}%${f.benefits ? ' · lợi ích: ' + f.benefits : ''}${f.audience ? ' · đối tượng: ' + f.audience : ''}`),
+    focus ? `Dịch vụ ưu tiên lượt này: ${focus.name}.` : '',
+    ...focusList.filter(f => f.sampleQuestions).map(f => `Câu hỏi mẫu cho ${f.name} (học góc hỏi, không chép nguyên văn):\n${f.sampleQuestions.split(/\n+/).filter(Boolean).slice(0, 5).map(x => '- ' + x.slice(0, 180)).join('\n')}`),
+    'Xoay đều các dịch vụ đang bật theo tỉ lệ trên, không dồn mãi một dịch vụ. Host nhắc rõ dịch vụ nào thì ưu tiên dịch vụ đó ngay lượt này. Host chỉ nói giá/ưu đãi/CTA thì chọn dịch vụ ưu tiên lượt này và chuyển góc sang trải nghiệm, quy trình, đau/sưng, kết quả, đối tượng phù hợp, chăm sóc sau làm hoặc đặt lịch; hỏi giá vẫn tối đa 1/5 và không lặp ý giá liên tiếp.',
+    'Mỗi comment chỉ gắn một dịch vụ trong danh sách, không trộn nhiều dịch vụ vào một comment, không bịa cam kết ngoài setup/transcript.',
   ].filter(Boolean).join('\n') : '';
   const customBlock = normalizeGeminiPrompt(customPrompt);
   return [
@@ -2268,7 +2322,7 @@ async function generateAiHostComments(st, { text, count, recentTranscripts = [],
   let modelFallbackTried = false;
   let availableModels = [];
   for (let attempt = 0; attempt < 6; attempt++) {
-    const prompt = buildGeminiPrompt({ text, count, recentTranscripts, recentComments, pages, page, bank: st.bank || [], repairError, previous, serviceFocus: activeServiceFocus(st), customPrompt: st.geminiPrompt });
+    const prompt = buildGeminiPrompt({ text, count, recentTranscripts, recentComments, pages, page, bank: st.bank || [], repairError, previous, serviceFocus: activeServiceFocus(st), serviceFocusList: activeServiceFocusList(st), selectedServiceFocus: pickServiceFocus(st, text, recentComments), customPrompt: st.geminiPrompt });
     try {
       const raw = await callGeminiOnce(st, prompt, count, model);
       const valid = validateAiComments(raw, { text, count, recentKeys, recentComments, recentTranscripts, st, page });
@@ -2359,7 +2413,7 @@ async function generateHostComments(st, { text, count, recentTranscripts = [], r
     const seenCandidate = new Set();
     const normalizeCache = generateHostComments._normalizeCache ||= new Map();
     const normalizeKeyPrefix = [page?.id || '', page?.graphId || '', page?.username || '', page?.personaVoice || '', page?.personaSpelling || '', JSON.stringify(st.rules || [])].join('|') + '|';
-    for (const raw of [...serviceFocusComments(st, page), ...hostComments(text, page, recentKeys, recentTranscripts)]) {
+    for (const raw of [...serviceFocusComments(st, page, text, recentComments), ...hostComments(text, page, recentKeys, recentTranscripts)]) {
       const cacheKey = normalizeKeyPrefix + raw;
       let c = normalizeCache.get(cacheKey);
       if (!c) {
@@ -3290,7 +3344,7 @@ function adminStreamSummary(st) {
     queue: (st.queue || []).filter(q => ['pending', 'dispatching'].includes(q.status)).slice(0, 100)
       .map(q => ({ id: q.id, text: q.text, status: q.status, pageName: q.pageName || '', scheduledAt: q.scheduledAt || 0, source: q.source || '', qc: q.qc || null })),
     logs: (st.logs || []).slice(0, 100).map(x => ({ id: x.id, at: x.at, level: x.level, message: x.message })),
-    settings: { serviceFocus: normalizeServiceFocus(st.serviceFocus), geminiPrompt: normalizeGeminiPrompt(st.geminiPrompt), bankRatio: st.bankRatio, spacingMin: st.spacingMin, spacingMax: st.spacingMax, hourlyLimit: st.hourlyLimit, autoChunkSec: st.autoChunkSec, commentsPerTranscript: st.commentsPerTranscript, autoCommentsPerChunk: st.autoCommentsPerChunk, defaultPersonaKnowledge: st.defaultPersonaKnowledge || 'low', defaultPersonaSpelling: st.defaultPersonaSpelling || 'natural' },
+    settings: { serviceFocus: normalizeServiceFocus(st.serviceFocus), serviceFocusList: normalizeServiceFocusList(st.serviceFocusList, st.serviceFocus), geminiPrompt: normalizeGeminiPrompt(st.geminiPrompt), bankRatio: st.bankRatio, spacingMin: st.spacingMin, spacingMax: st.spacingMax, hourlyLimit: st.hourlyLimit, autoChunkSec: st.autoChunkSec, commentsPerTranscript: st.commentsPerTranscript, autoCommentsPerChunk: st.autoCommentsPerChunk, defaultPersonaKnowledge: st.defaultPersonaKnowledge || 'low', defaultPersonaSpelling: st.defaultPersonaSpelling || 'natural' },
     rules: (st.rules || []).map(r => ({ id: r.id, fromText: r.fromText, toText: r.toText, toVariants: r.toVariants || [], enabled: r.enabled !== false, updatedAt: r.updatedAt || 0 })),
     gemini: { configured: ai.configured, source: ai.source, last4: ai.last4, model: ai.model },
   };
@@ -3963,6 +4017,8 @@ async function runHandler(req, res, parsedBody) {
           if (x.liveUrl !== undefined) targetStream.liveUrl = String(x.liveUrl || '').slice(0, 1000);
           if (x.liveTitle !== undefined) targetStream.liveTitle = String(x.liveTitle || '').slice(0, 300);
           if (x.serviceFocus !== undefined) targetStream.serviceFocus = normalizeServiceFocus(x.serviceFocus);
+          if (x.serviceFocusList !== undefined) targetStream.serviceFocusList = normalizeServiceFocusList(x.serviceFocusList, targetStream.serviceFocus);
+          syncServiceFocus(targetStream);
           if (x.geminiPrompt !== undefined) targetStream.geminiPrompt = normalizeGeminiPrompt(x.geminiPrompt);
           if (x.geminiModel !== undefined) targetStream.geminiModel = validGeminiModel(x.geminiModel);
           if (x.geminiApiKey) {
@@ -4053,19 +4109,25 @@ async function runHandler(req, res, parsedBody) {
       return send(200, { ok: true, passwordReset: true, targetEmail: maskEmail(targetEmail), admin: adminOverview(s) });
     }
     if (b.action === 'saveServiceFocus') {
-      st.serviceFocus = normalizeServiceFocus(b.serviceFocus || b);
+      if (b.serviceFocusList !== undefined) st.serviceFocusList = normalizeServiceFocusList(b.serviceFocusList, b.serviceFocus);
+      else if (b.serviceFocus !== undefined) { st.serviceFocus = normalizeServiceFocus(b.serviceFocus); st.serviceFocusList = normalizeServiceFocusList(null, st.serviceFocus); }
+      else { st.serviceFocus = normalizeServiceFocus(b); st.serviceFocusList = normalizeServiceFocusList(null, st.serviceFocus); }
+      syncServiceFocus(st);
       markSaved(st, 'service', 'settings');
-      log(st, 'ok', st.serviceFocus.name
-        ? `Lưu dịch vụ cố định phiên live: ${st.serviceFocus.name} (prompt luôn bám dịch vụ này, hỏi giá tối đa 1/5)`
-        : 'Đã xóa dịch vụ cố định phiên live');
-      extra = { serviceFocus: st.serviceFocus };
+      const names = activeServiceFocusList(st).map(f => f.name);
+      log(st, 'ok', names.length
+        ? `Lưu ${names.length} dịch vụ ghim phiên live: ${names.join(', ')} (xoay vòng theo tỉ lệ, hỏi giá tối đa 1/5)`
+        : 'Đã xóa dịch vụ ghim phiên live');
+      extra = { serviceFocus: st.serviceFocus, serviceFocusList: st.serviceFocusList };
     } else if (b.action === 'saveGeminiPrompt') {
       st.geminiPrompt = normalizeGeminiPrompt(b.geminiPrompt);
       markSaved(st, 'ai', 'settings');
       log(st, 'ok', 'Đã lưu Prompt Gemini tùy chỉnh');
       extra = { geminiPrompt: st.geminiPrompt, geminiPromptDefault: DEFAULT_GEMINI_PROMPT };
     } else if (b.action === 'saveSession') {
-      if (b.serviceFocus !== undefined) { st.serviceFocus = normalizeServiceFocus(b.serviceFocus); markSaved(st, 'service'); }
+      if (b.serviceFocusList !== undefined) st.serviceFocusList = normalizeServiceFocusList(b.serviceFocusList, b.serviceFocus);
+      if (b.serviceFocus !== undefined && b.serviceFocusList === undefined) { st.serviceFocus = normalizeServiceFocus(b.serviceFocus); st.serviceFocusList = normalizeServiceFocusList(null, st.serviceFocus); }
+      if (b.serviceFocus !== undefined || b.serviceFocusList !== undefined) { syncServiceFocus(st); markSaved(st, 'service'); }
       const oldLiveKey = streamCoordinationKey(st);
       const oldLiveUrl = st.liveUrl || '';
       st.liveUrl = String(b.liveUrl || '').trim();
@@ -4483,7 +4545,7 @@ export const _test = {
   clampCommentLimit, transcriptCommentCount, clearSessionFlow, QUEUE_TTL_MS, extractHostEntities, hostSpecificComments,
   analyzeHostTranscript, isCtaOnlyTranscript, isCtaNonsenseComment,
   MIN_COMMENTS_PER_TRANSCRIPT, MAX_COMMENTS_PER_TRANSCRIPT,
-  geminiKeyInfo, validGeminiModel, markSaved, buildGeminiPrompt, normalizeServiceFocus, normalizeGeminiPrompt, DEFAULT_GEMINI_PROMPT, activeServiceFocus, serviceFocusComments, validateAiComments,
+  geminiKeyInfo, validGeminiModel, markSaved, buildGeminiPrompt, normalizeServiceFocus, normalizeGeminiPrompt, DEFAULT_GEMINI_PROMPT, activeServiceFocus, normalizeServiceFocusList, activeServiceFocusList, primaryServiceFocus, pickServiceFocus, syncServiceFocus, serviceFocusComments, validateAiComments,
   generateAiHostComments, generateHostComments, pronounRoleError, qcComment, QC_THRESHOLD, DEFAULT_GEMINI_MODEL, pagePersonaStyle, hasTeencode, teencodeDensity, COMMON_ABBREVIATIONS, commentStructureKey, commentAspect, intentGateError, suggestedIntents, canonicalizeServiceTerms, strangeServiceTermError, bankStructureProfile, pickBankStructureExamples, structureSkeleton, isNearDuplicateStructure, isNearDuplicateText,
   listGeminiModels, geminiFlashCandidates, testGemini,
   coordinationContext, coordinationStatus, coordinationLimits, activeLease,

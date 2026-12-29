@@ -2227,8 +2227,8 @@ test('UI dashboard gọn + Thông báo: lỗi/log/verify gom vào mục riêng, 
 test('serviceFocus: prompt luôn ghim dịch vụ setup sẵn, host nói giá vẫn chuyển góc không hỏi giá', () => {
   const focus = { enabled: true, name: 'phun xăm mày', benefits: 'tự nhiên, không cần kẻ mày', audience: 'mày thưa, sợ đậm', sampleQuestions: 'làm có đau không chị\ngiá bao nhiêu chị' };
   const prompt = T.buildGeminiPrompt({ text: 'giá hôm nay giảm sâu, chốt nhanh nha', count: 2, page: mkPage(), serviceFocus: focus });
-  assert.match(prompt, /DỊCH VỤ CỐ ĐỊNH.*phun xăm mày/);
-  assert.match(prompt, /Host nói giá thì chuyển góc sang trải nghiệm, quy trình, đau\/sưng, kết quả/);
+  assert.match(prompt, /DANH SÁCH DỊCH VỤ GHIM[\s\S]*phun xăm mày/);
+  assert.match(prompt, /chuyển góc sang trải nghiệm, quy trình, đau\/sưng, kết quả/);
   assert.match(prompt, /hỏi giá vẫn tối đa 1\/5/);
   const st = mkStream({ serviceFocus: focus });
   const cands = T.serviceFocusComments(st, mkPage());
@@ -2248,7 +2248,7 @@ test('serviceFocus: lưu bền qua action và hiện trong pubStream/UI', async 
   assert.equal(r.json.fb.serviceFocus.name, 'tắm trắng', 'đổi link live vẫn giữ dịch vụ ghim');
   const fs = await import('node:fs');
   const html = fs.readFileSync(new URL('../index.html', import.meta.url), 'utf8');
-  assert.match(html, /Dịch vụ cố định của phiên live/);
+  assert.match(html, /Dịch vụ ghim của phiên live/);
   assert.match(html, /saveServiceFocus/);
 });
 
@@ -2262,7 +2262,7 @@ test('Prompt Gemini: hiện mặc định, lưu bền, khôi phục mặc địn
   const prompt = T.buildGeminiPrompt({ text: 'host đang nói giá', count: 1, page: mkPage(), serviceFocus: { enabled: true, name: 'phun xăm mày' }, customPrompt: r.json.fb.geminiPrompt });
   assert.match(prompt, /PROMPT GEMINI TÙY CHỈNH/);
   assert.match(prompt, /Ưu tiên hỏi cảm giác sau làm/);
-  assert.match(prompt, /DỊCH VỤ CỐ ĐỊNH.*phun xăm mày/);
+  assert.match(prompt, /DANH SÁCH DỊCH VỤ GHIM[\s\S]*phun xăm mày/);
   r = await call({ action: 'saveGeminiPrompt', stream: 'fb', geminiPrompt: '' }, { cookie });
   assert.equal(r.json.fb.geminiPrompt, T.DEFAULT_GEMINI_PROMPT);
   const fs = await import('node:fs');
@@ -2271,4 +2271,35 @@ test('Prompt Gemini: hiện mặc định, lưu bền, khôi phục mặc địn
   assert.match(html, /id="geminiPrompt"/);
   assert.match(html, /Khôi phục mặc định/);
   assert.match(html, /saveGeminiPrompt/);
+});
+
+test('nhiều dịch vụ ghim: lưu danh sách, dịch vụ chính, tỉ lệ, bật/tắt, host nhắc ưu tiên và xoay vòng', async () => {
+  freshStore();
+  const cookie = await login();
+  const list = [
+    { id:'a', name:'phun xăm mày', isPrimary:true, weight:60, enabled:true, benefits:'tự nhiên', audience:'mày thưa', sampleQuestions:'làm có sưng không chị' },
+    { id:'b', name:'tắm trắng', weight:40, enabled:true, benefits:'da sáng đều màu', audience:'da xỉn màu', sampleQuestions:'sau làm kiêng nắng mấy ngày chị' },
+    { id:'c', name:'dịch vụ đã tắt xyz', weight:20, enabled:false },
+  ];
+  let r = await call({ action:'saveServiceFocus', stream:'fb', serviceFocusList:list }, { cookie });
+  assert.equal(r.code, 200);
+  assert.equal(r.json.fb.serviceFocusList.length, 3);
+  assert.equal(r.json.fb.serviceFocus.name, 'phun xăm mày');
+  const st = mkStream({ serviceFocusList:list });
+  assert.equal(T.activeServiceFocusList(st).length, 2);
+  assert.equal(T.pickServiceFocus(st, 'giờ host nói tắm trắng nè', []).name, 'tắm trắng');
+  assert.equal(T.pickServiceFocus(st, 'giá giảm sâu nha', ['phun xăm mày có đau không chị','phun xăm mày mấy buổi chị']).name, 'tắm trắng', 'xoay vòng tránh dồn dịch vụ chính');
+  const prompt = T.buildGeminiPrompt({ text:'giá giảm sâu', count:2, page:mkPage(), serviceFocusList:list, selectedServiceFocus:T.pickServiceFocus(st,'giá giảm sâu',[]), customPrompt:'Ưu tiên hỏi cảm giác thật.' });
+  assert.match(prompt, /DANH SÁCH DỊCH VỤ GHIM/);
+  assert.match(prompt, /phun xăm mày \[dịch vụ chính\] · tỉ lệ xoay vòng 60%/);
+  assert.match(prompt, /tắm trắng · tỉ lệ xoay vòng 40%/);
+  assert.doesNotMatch(prompt, /dịch vụ đã tắt xyz/);
+  assert.match(prompt, /Host nhắc rõ dịch vụ nào thì ưu tiên dịch vụ đó/);
+  assert.match(prompt, /PROMPT GEMINI TÙY CHỈNH/);
+  const fs = await import('node:fs');
+  const html = fs.readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  assert.match(html, /Thêm dịch vụ/);
+  assert.match(html, /Lưu danh sách dịch vụ/);
+  assert.match(html, /svc-primary/);
+  assert.match(html, /Prompt Gemini/);
 });
