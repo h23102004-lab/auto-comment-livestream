@@ -245,6 +245,16 @@ function activeServiceFocus(st) {
   const f = normalizeServiceFocus(st?.serviceFocus);
   return f.enabled && f.name ? f : null;
 }
+const DEFAULT_GEMINI_PROMPT = [
+  'Viết comment như khách thật đang xem livestream, ngắn, tự nhiên, chỉ hỏi đúng một ý.',
+  'Luôn bám dịch vụ cố định đã setup và nội dung host vừa nói; host nói giá thì ưu tiên hỏi trải nghiệm, quy trình, đau/sưng, kết quả, chăm sóc sau làm hoặc đặt lịch.',
+  'Hỏi giá tối đa 1/5 comment, không lặp ý/cấu trúc với comment gần đây.',
+  'Giữ đúng persona, cặp xưng hô và kiểu gõ của Page; không tự tư vấn, báo giá hay trả lời thay host.',
+].join('\n');
+function normalizeGeminiPrompt(v) {
+  const text = String(v || '').trim().slice(0, 4000);
+  return text || DEFAULT_GEMINI_PROMPT;
+}
 function streamDef(platform) {
   return {
     platform, liveUrl: '', liveObjectId: '', liveCoordKey: '', liveTitle: '', liveSlug: '', liveNeedsResolve: false,
@@ -257,6 +267,7 @@ function streamDef(platform) {
     commentsPerTranscript: 2, lowercaseStart: true, speed: 1,
     defaultPersonaKnowledge: 'low', defaultPersonaSpelling: 'natural',
     serviceFocus: { enabled: true, name: '', benefits: '', audience: '', sampleQuestions: '' },
+    geminiPrompt: DEFAULT_GEMINI_PROMPT,
     geminiApiKey: '', geminiKeyLast4: '', geminiModel: DEFAULT_GEMINI_MODEL,
     savedAt: { live: 0, pages: 0, bank: 0, settings: 0, worker: 0, ai: 0, rules: 0, service: 0 },
     rules: [['chị', ['cj', 'c']], ['anh', ['a']], ['em', ['e']], ['không', ['ko', 'k', 'kh']],
@@ -327,6 +338,7 @@ function ws(s, email) {
     st.commentsPerTranscript = clampCommentLimit(st.commentsPerTranscript);
     st.geminiModel = validGeminiModel(st.geminiModel);
     st.serviceFocus = normalizeServiceFocus(st.serviceFocus);
+    st.geminiPrompt = normalizeGeminiPrompt(st.geminiPrompt);
     st.savedAt = { live: st.liveSavedAt || 0, pages: 0, bank: st.bankUpdatedAt || 0, settings: 0, worker: 0, ai: 0, rules: 0, service: 0, ...(st.savedAt || {}) };
     if (st.geminiApiKey && !isEncrypted(st.geminiApiKey)) st.geminiApiKey = encryptToken(st.geminiApiKey);
     if (st.geminiApiKey && !st.geminiKeyLast4) st.geminiKeyLast4 = decryptToken(st.geminiApiKey).slice(-4);
@@ -451,6 +463,8 @@ function pubStream(st, coordOpts = null) {
     geminiKeySource: ai.source,
     geminiKeyLast4: ai.last4,
     geminiModel: ai.model,
+    geminiPrompt: normalizeGeminiPrompt(st.geminiPrompt),
+    geminiPromptDefault: DEFAULT_GEMINI_PROMPT,
     // tokenLast4 cache sẵn lúc nạp token: 80 Page không phải giải mã 80 token mỗi response/poll
     pages: st.pages.map(p => ({ ...p, token: undefined, tokenLast4: p.tokenLast4 || '', hasToken: !!p.token })),
   };
@@ -2117,7 +2131,7 @@ function serviceFocusComments(st, page = null) {
     `da nhạy cảm làm ${svc} có rát không chị`,
   ];
 }
-function buildGeminiPrompt({ text, count, recentTranscripts = [], recentComments = [], pages = [], page = null, bank = [], repairError = '', previous = '', serviceFocus = null }) {
+function buildGeminiPrompt({ text, count, recentTranscripts = [], recentComments = [], pages = [], page = null, bank = [], repairError = '', previous = '', serviceFocus = null, customPrompt = '' }) {
   const selectedPages = page ? [page] : pages.filter(p => p.enabled).slice(0, 8);
   const correctSpelling = selectedPages.length > 0
     && selectedPages.every(p => p.personaSpelling === 'correct');
@@ -2134,9 +2148,11 @@ function buildGeminiPrompt({ text, count, recentTranscripts = [], recentComments
     'Mọi comment theo host phải luôn gắn với dịch vụ cố định trên, kể cả khi host chỉ nói giá/ưu đãi/CTA. Host nói giá thì chuyển góc sang trải nghiệm, quy trình, đau/sưng, kết quả, đối tượng phù hợp, chăm sóc sau làm hoặc đặt lịch của dịch vụ cố định; hỏi giá vẫn tối đa 1/5 comment liên tiếp và không lặp ý giá liên tiếp.',
     'Không chuyển sang dịch vụ khác chỉ vì host nhắc thoáng qua, trừ khi transcript nói rõ phiên đã đổi hẳn sang dịch vụ khác.',
   ].filter(Boolean).join('\n') : '';
+  const customBlock = normalizeGeminiPrompt(customPrompt);
   return [
     'Bạn viết comment livestream tiếng Việt dưới vai người xem thường.',
     focusBlock,
+    `PROMPT GEMINI TÙY CHỈNH (người dùng setup, áp dụng cùng dịch vụ cố định/persona/kho/host; nếu xung đột với luật cứng bên dưới thì luật cứng thắng):\n${customBlock}`,
     `Trả JSON đúng schema {"comments":[...]} gồm ĐÚNG ${count} comment, trừ trường hợp SKIP ở dưới thì trả {"comments":[]}.`,
     'Mỗi comment chỉ hỏi đúng một ý/thực thể host vừa nói trong transcript mới nhất. Nếu transcript mới nhất chỉ là CTA nhưng ngữ cảnh gần đây có dịch vụ/sản phẩm/giá/ưu đãi cụ thể, hỏi đúng thực thể/ý trong ngữ cảnh đó.',
     'Persona hiểu biết thấp VỀ DỊCH VỤ/SẢN PHẨM/QUY TRÌNH/GIÁ/ĐIỀU KIỆN ÁP DỤNG: hỏi ngây ngô nhưng có ích, ví dụ dịch vụ hợp da/trường hợp nào, làm mấy buổi, có đau hay kiêng gì không, giá áp dụng điều kiện nào, khác dòng kia chỗ nào, bao lâu thấy kết quả. Không bịa thông tin ngoài transcript/ngữ cảnh.',
@@ -2252,7 +2268,7 @@ async function generateAiHostComments(st, { text, count, recentTranscripts = [],
   let modelFallbackTried = false;
   let availableModels = [];
   for (let attempt = 0; attempt < 6; attempt++) {
-    const prompt = buildGeminiPrompt({ text, count, recentTranscripts, recentComments, pages, page, bank: st.bank || [], repairError, previous, serviceFocus: activeServiceFocus(st) });
+    const prompt = buildGeminiPrompt({ text, count, recentTranscripts, recentComments, pages, page, bank: st.bank || [], repairError, previous, serviceFocus: activeServiceFocus(st), customPrompt: st.geminiPrompt });
     try {
       const raw = await callGeminiOnce(st, prompt, count, model);
       const valid = validateAiComments(raw, { text, count, recentKeys, recentComments, recentTranscripts, st, page });
@@ -3274,7 +3290,7 @@ function adminStreamSummary(st) {
     queue: (st.queue || []).filter(q => ['pending', 'dispatching'].includes(q.status)).slice(0, 100)
       .map(q => ({ id: q.id, text: q.text, status: q.status, pageName: q.pageName || '', scheduledAt: q.scheduledAt || 0, source: q.source || '', qc: q.qc || null })),
     logs: (st.logs || []).slice(0, 100).map(x => ({ id: x.id, at: x.at, level: x.level, message: x.message })),
-    settings: { serviceFocus: normalizeServiceFocus(st.serviceFocus), bankRatio: st.bankRatio, spacingMin: st.spacingMin, spacingMax: st.spacingMax, hourlyLimit: st.hourlyLimit, autoChunkSec: st.autoChunkSec, commentsPerTranscript: st.commentsPerTranscript, autoCommentsPerChunk: st.autoCommentsPerChunk, defaultPersonaKnowledge: st.defaultPersonaKnowledge || 'low', defaultPersonaSpelling: st.defaultPersonaSpelling || 'natural' },
+    settings: { serviceFocus: normalizeServiceFocus(st.serviceFocus), geminiPrompt: normalizeGeminiPrompt(st.geminiPrompt), bankRatio: st.bankRatio, spacingMin: st.spacingMin, spacingMax: st.spacingMax, hourlyLimit: st.hourlyLimit, autoChunkSec: st.autoChunkSec, commentsPerTranscript: st.commentsPerTranscript, autoCommentsPerChunk: st.autoCommentsPerChunk, defaultPersonaKnowledge: st.defaultPersonaKnowledge || 'low', defaultPersonaSpelling: st.defaultPersonaSpelling || 'natural' },
     rules: (st.rules || []).map(r => ({ id: r.id, fromText: r.fromText, toText: r.toText, toVariants: r.toVariants || [], enabled: r.enabled !== false, updatedAt: r.updatedAt || 0 })),
     gemini: { configured: ai.configured, source: ai.source, last4: ai.last4, model: ai.model },
   };
@@ -3348,7 +3364,7 @@ export default async function handler(req, res) {
 
 // Action được phép chạy lại khi ghi state xung đột ETag (xem ghi chú ở withLock).
 const REPLAY_SAFE_ACTIONS = new Set([
-  'logout', 'logoutAll', 'saveSession', 'saveSettings', 'saveBankSettings', 'saveServiceFocus',
+  'logout', 'logoutAll', 'saveSession', 'saveSettings', 'saveBankSettings', 'saveServiceFocus', 'saveGeminiPrompt',
   'addPage', 'togglePage', 'deletePage', 'saveBank', 'resetBank',
   'deleteQueue', 'clearDone', 'updatePage', 'verifyPage', 'removeToken',
   'saveAutoSettings', 'saveAiSettings', 'saveRule', 'deleteRule', 'previewNormalize',
@@ -3947,6 +3963,7 @@ async function runHandler(req, res, parsedBody) {
           if (x.liveUrl !== undefined) targetStream.liveUrl = String(x.liveUrl || '').slice(0, 1000);
           if (x.liveTitle !== undefined) targetStream.liveTitle = String(x.liveTitle || '').slice(0, 300);
           if (x.serviceFocus !== undefined) targetStream.serviceFocus = normalizeServiceFocus(x.serviceFocus);
+          if (x.geminiPrompt !== undefined) targetStream.geminiPrompt = normalizeGeminiPrompt(x.geminiPrompt);
           if (x.geminiModel !== undefined) targetStream.geminiModel = validGeminiModel(x.geminiModel);
           if (x.geminiApiKey) {
             targetStream.geminiApiKey = encryptToken(String(x.geminiApiKey));
@@ -4042,6 +4059,11 @@ async function runHandler(req, res, parsedBody) {
         ? `Lưu dịch vụ cố định phiên live: ${st.serviceFocus.name} (prompt luôn bám dịch vụ này, hỏi giá tối đa 1/5)`
         : 'Đã xóa dịch vụ cố định phiên live');
       extra = { serviceFocus: st.serviceFocus };
+    } else if (b.action === 'saveGeminiPrompt') {
+      st.geminiPrompt = normalizeGeminiPrompt(b.geminiPrompt);
+      markSaved(st, 'ai', 'settings');
+      log(st, 'ok', 'Đã lưu Prompt Gemini tùy chỉnh');
+      extra = { geminiPrompt: st.geminiPrompt, geminiPromptDefault: DEFAULT_GEMINI_PROMPT };
     } else if (b.action === 'saveSession') {
       if (b.serviceFocus !== undefined) { st.serviceFocus = normalizeServiceFocus(b.serviceFocus); markSaved(st, 'service'); }
       const oldLiveKey = streamCoordinationKey(st);
@@ -4385,6 +4407,7 @@ async function runHandler(req, res, parsedBody) {
       log(st, 'info', 'Lưu cấu hình tự động hoá worker');
     } else if (b.action === 'saveAiSettings') {
       st.geminiModel = validGeminiModel(b.geminiModel);
+      if (b.geminiPrompt !== undefined) st.geminiPrompt = normalizeGeminiPrompt(b.geminiPrompt);
       if (b.clearGeminiKey) {
         st.geminiApiKey = ''; st.geminiKeyLast4 = '';
         log(st, 'warn', 'Đã xoá Gemini API key khỏi tool');
@@ -4460,7 +4483,7 @@ export const _test = {
   clampCommentLimit, transcriptCommentCount, clearSessionFlow, QUEUE_TTL_MS, extractHostEntities, hostSpecificComments,
   analyzeHostTranscript, isCtaOnlyTranscript, isCtaNonsenseComment,
   MIN_COMMENTS_PER_TRANSCRIPT, MAX_COMMENTS_PER_TRANSCRIPT,
-  geminiKeyInfo, validGeminiModel, markSaved, buildGeminiPrompt, normalizeServiceFocus, activeServiceFocus, serviceFocusComments, validateAiComments,
+  geminiKeyInfo, validGeminiModel, markSaved, buildGeminiPrompt, normalizeServiceFocus, normalizeGeminiPrompt, DEFAULT_GEMINI_PROMPT, activeServiceFocus, serviceFocusComments, validateAiComments,
   generateAiHostComments, generateHostComments, pronounRoleError, qcComment, QC_THRESHOLD, DEFAULT_GEMINI_MODEL, pagePersonaStyle, hasTeencode, teencodeDensity, COMMON_ABBREVIATIONS, commentStructureKey, commentAspect, intentGateError, suggestedIntents, canonicalizeServiceTerms, strangeServiceTermError, bankStructureProfile, pickBankStructureExamples, structureSkeleton, isNearDuplicateStructure, isNearDuplicateText,
   listGeminiModels, geminiFlashCandidates, testGemini,
   coordinationContext, coordinationStatus, coordinationLimits, activeLease,

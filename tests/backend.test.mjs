@@ -2251,3 +2251,24 @@ test('serviceFocus: lưu bền qua action và hiện trong pubStream/UI', async 
   assert.match(html, /Dịch vụ cố định của phiên live/);
   assert.match(html, /saveServiceFocus/);
 });
+
+test('Prompt Gemini: hiện mặc định, lưu bền, khôi phục mặc định và nạp vào prompt sinh comment', async () => {
+  freshStore();
+  const cookie = await login();
+  let r = await call({ action: 'saveGeminiPrompt', stream: 'fb', geminiPrompt: 'Ưu tiên hỏi cảm giác sau làm, không hỏi giá.' }, { cookie });
+  assert.equal(r.code, 200);
+  assert.equal(r.json.fb.geminiPrompt, 'Ưu tiên hỏi cảm giác sau làm, không hỏi giá.');
+  assert.match(r.json.fb.geminiPromptDefault, /khách thật/);
+  const prompt = T.buildGeminiPrompt({ text: 'host đang nói giá', count: 1, page: mkPage(), serviceFocus: { enabled: true, name: 'phun xăm mày' }, customPrompt: r.json.fb.geminiPrompt });
+  assert.match(prompt, /PROMPT GEMINI TÙY CHỈNH/);
+  assert.match(prompt, /Ưu tiên hỏi cảm giác sau làm/);
+  assert.match(prompt, /DỊCH VỤ CỐ ĐỊNH.*phun xăm mày/);
+  r = await call({ action: 'saveGeminiPrompt', stream: 'fb', geminiPrompt: '' }, { cookie });
+  assert.equal(r.json.fb.geminiPrompt, T.DEFAULT_GEMINI_PROMPT);
+  const fs = await import('node:fs');
+  const html = fs.readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  assert.match(html, /3\.0<\/span> Prompt Gemini/);
+  assert.match(html, /id="geminiPrompt"/);
+  assert.match(html, /Khôi phục mặc định/);
+  assert.match(html, /saveGeminiPrompt/);
+});

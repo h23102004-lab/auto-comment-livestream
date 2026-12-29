@@ -1023,6 +1023,13 @@ ${tbl([['Giờ','num'],['Nguồn'],['Nội dung host nói']],trRows,'Chưa có t
 <button class="alt" onclick="addManual()">Sinh comment từ câu này</button></div></details>`)
 +stepCard(3,'Bước 3 · Sinh comment trộn kho/host · persona người thật',`
 <p class="connect">Nhận transcript Bước 2 → trộn ${st.bankRatio}% kho / ${100-st.bankRatio}% host, không lặp kho, persona hiểu biết thấp, cấm thuật ngữ hoá học → xếp Bước 4.</p>
+<details class="subsec" id="s3-prompt" data-save-form open><summary><span class="n">3.0</span> Prompt Gemini <span class="chev">›</span></summary><div class="subin">
+${savedLine('Prompt Gemini',savedAtOf(st,'ai'),'Prompt này nạp vào Gemini cùng dịch vụ cố định, persona, kho và transcript host. Sửa xong bấm Lưu Prompt Gemini.')}
+<label>Prompt Gemini tùy chỉnh</label>
+<textarea id="geminiPrompt" data-save-field rows="8" style="width:100%">${esc(st.geminiPrompt||st.geminiPromptDefault||'')}</textarea>
+<div class="row"><button data-save-button onclick="saveGeminiPrompt()">Lưu Prompt Gemini</button>
+<button type="button" class="alt" onclick="resetGeminiPrompt()">Khôi phục mặc định</button></div>
+</div></details>
 <details class="subsec" id="s3-rules" data-save-form open><summary><span class="n">3.1</span> Bảng teencode <span class="chev">›</span></summary><div class="subin">
 ${savedLine('bảng teencode/persona prompt',savedAtOf(st,'rules'),'Hiện có <b>'+(st.rules||[]).length+' quy tắc</b> · '+(st.rules||[]).filter(r=>r.enabled).length+' đang Mở. Thêm/sửa xong phải bấm nút lưu; chưa bấm thì chưa áp dụng.')}
 ${tbl([['Từ gốc'],['Cách viết thay — chọn ngẫu nhiên'],['Trạng thái'],['Thao tác']],ruleRows,'Chưa có quy tắc teencode.')}
@@ -1085,6 +1092,8 @@ async function addPagesBulk(){if(inFlightActions.has('addPagesBulk'))return;cons
   toast('Đã nạp '+(j.addedPages||0)+'/'+pages.length+' Page'+(bad.length?', lỗi '+bad.length+' dòng':''));
   render();const out=$('bulkPagesOut');if(out&&bad.length)out.textContent='Dòng lỗi: '+bad.map(r=>(r.name||'?')+': '+r.error).join(' · ');
  }catch(e){infoModal('Nạp hàng loạt lỗi',e.message)}finally{inFlightActions.delete('addPagesBulk')}}
+async function saveGeminiPrompt(){clearDirty(['geminiPrompt']);await act({action:'saveGeminiPrompt',stream:cur,geminiPrompt:$('geminiPrompt').value},'Đã lưu Prompt Gemini')}
+async function resetGeminiPrompt(){const st=DATA[cur];$('geminiPrompt').value=st.geminiPromptDefault||'';await saveGeminiPrompt()}
 async function saveServiceFocus(){const payload={action:'saveServiceFocus',stream:cur,serviceFocus:{enabled:$('svcEnabled').checked,name:$('svcName').value,benefits:$('svcBenefits').value,audience:$('svcAudience').value,sampleQuestions:$('svcSamples').value}};clearDirty(['svcName','svcBenefits','svcAudience','svcSamples','svcEnabled']);await act(payload,payload.serviceFocus.name?'Đã ghim dịch vụ '+payload.serviceFocus.name+' cho prompt':'Đã xóa dịch vụ cố định')}
 async function saveBankSettings(){const payload={action:'saveBankSettings',stream:cur,text:$('bank').value,bankRatio:+$('ratio').value,mode:$('mode').value,spacingMin:+$('spacingMin').value,spacingMax:+$('spacingMax').value,hourlyLimit:+$('hourly').value};
  clearDirty(['bank','ratio','mode','spacingMin','spacingMax','hourly']);await act(payload,'Đã lưu kho comment + tỉ lệ/cài đặt')}
