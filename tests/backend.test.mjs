@@ -2039,6 +2039,38 @@ test('saveSession: chặn autoStart khi Graph GET fields=id thất bại cho m�
   } finally { T.setFetch(null); }
 });
 
+test('verify Graph #10 đọc object: không chặn autoStart, dispatch #10 thì dừng báo đỏ', async () => {
+  const page = mkPage({ graphId: '111222333', verificationStatus: 'verified' });
+  const fb = mkStream({ bankRatio: 0, mode: 'eaa_live', pages: [page] });
+  freshStore({ users: {}, data: { 'admin@test.vn': { fb, tiktok: T.streamDef('tiktok') } } });
+  const cookie = await login();
+  T.setFetch(async (url) => {
+    const s = String(url);
+    if (s.includes('graph.facebook.com/')) {
+      return { ok: false, status: 403, json: async () => ({ error: { code: 10, message: '(#10) Application does not have permission for this action' } }) };
+    }
+    return { ok: true, status: 200, url: s, headers: { get: () => '' }, text: async () => '<html></html>' };
+  });
+  try {
+    const r = await call({ action: 'saveSession', stream: 'fb', autoStart: true, liveUrl: 'https://www.facebook.com/thammyvienseoulcenter/videos/1061410783693487/' }, { cookie });
+    assert.equal(r.code, 200);
+    assert.equal(r.json.autoStarted, true);
+    assert.equal(r.json.liveObjectId, '1061410783693487');
+    assert.equal(r.json.fb.liveObjectVerifyStatus, 'unverified');
+    assert.match(r.json.fb.liveObjectVerifyReason, /Graph #10/);
+    // Dispatch thật mà Graph cũng trả #10: dừng ngay, không retry đốt attempts
+    const st = r.json.fb;
+    const item = mkItem({ pageId: page.id, pageName: page.name, qc: { pass: true, reasons: [] } });
+    const stream = mkStream({ mode: 'eaa_live', runState: 'running', liveObjectId: '1061410783693487', pages: [page], queue: [item] });
+    const res = await T.dispatch(stream, stream.queue[0]);
+    assert.equal(res.stopped, true);
+    assert.equal(res.configError, true);
+    assert.equal(stream.runState, 'stopped');
+    assert.equal(stream.lastDispatchError.code, 10);
+    assert.equal(stream.liveObjectVerifyStatus, 'failed');
+  } finally { T.setFetch(null); }
+});
+
 test('dispatch: lỗi Graph 100/33 dừng dispatch, không retry đốt attempts, ghi lastDispatchError và chặn setRun', async () => {
   const page = mkPage({ graphId: '111222333', verificationStatus: 'verified' });
   const item = mkItem({ pageId: page.id, pageName: page.name });

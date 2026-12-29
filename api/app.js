@@ -1090,9 +1090,9 @@ async function verifyFbLiveObject(st, initialCandidates, opts = {}) {
   const fetchFn = opts.fetchImpl || graphFetch;
   const pages = (st.pages || []).filter(p => p.enabled && p.token)
     .sort((a, b) => (a.verificationStatus === 'verified' ? 0 : 1) - (b.verificationStatus === 'verified' ? 0 : 1));
-  const token = pages.length ? decryptToken(pages[0].token) : '';
+  const tokens = pages.map(p => ({ pageName: p.name || '', token: decryptToken(p.token) })).filter(x => x.token);
   let candidates = mergeFbCandidates(initialCandidates);
-  if (!token) {
+  if (!tokens.length) {
     return {
       status: 'unverified',
       verifiedId: candidates[0]?.id || '',
@@ -1112,38 +1112,61 @@ async function verifyFbLiveObject(st, initialCandidates, opts = {}) {
   }
   const trace = [];
   let htmlFetched = false;
+  const graphGet = async (path, token) => {
+    const r = await fetchFn(`https://graph.facebook.com/v21.0/${path}${path.includes('?') ? '&' : '?'}access_token=${encodeURIComponent(token)}`);
+    let j = {};
+    try { j = await r.json(); } catch { j = {}; }
+    return { r, j };
+  };
+  // Verify đọc object KHÁC quyền comment: Page token có pages_manage_engagement
+  // (POST /{id}/comments, đã bump được live Page khác) nhưng chưa chắc đọc được
+  // node video của Page khác (GET /{id}?fields=id trả Graph #10). Vì vậy thử
+  // MỌI Page đang bật (dispatch xoay Page), probe thêm comments edge, và #10 ở
+  // khâu đọc chỉ là "chưa verify được" chứ không chặn chạy oan; dispatch thật
+  // mới là phép thử comment, lỗi #10/100-33 ở dispatch sẽ dừng + báo đỏ.
   const tryCandidates = async (list) => {
     for (const cand of list) {
-      try {
-        const r = await fetchFn(
-          `https://graph.facebook.com/v21.0/${encodeURIComponent(cand.id)}?fields=id&access_token=${encodeURIComponent(token)}`
-        );
-        let j = {};
-        try { j = await r.json(); } catch { j = {}; }
-        if (r.ok && j?.id) {
-          const chosenId = String(j.id);
-          trace.push({ id: cand.id, source: cand.source, ok: true, graphId: chosenId, message: 'OK' });
-          return {
-            status: 'verified',
-            verifiedId: chosenId,
-            error: '',
-            reason: `Chọn ID ${chosenId} (nguồn: ${cand.source}) — Graph GET fields=id hợp lệ`,
-            trace,
-          };
+      for (const { pageName, token } of tokens) {
+        try {
+          const { r, j } = await graphGet(`${encodeURIComponent(cand.id)}?fields=id`, token);
+          if (r.ok && j?.id) {
+            const chosenId = String(j.id);
+            trace.push({ id: cand.id, source: cand.source, pageName, ok: true, graphId: chosenId, message: 'OK' });
+            return {
+              status: 'verified', verifiedId: chosenId, error: '',
+              reason: `Chọn ID ${chosenId} (nguồn: ${cand.source}, Page ${pageName}) — Graph GET fields=id hợp lệ`,
+              trace,
+            };
+          }
+          const code = j?.error?.code ?? null;
+          const subcode = j?.error?.error_subcode ?? null;
+          const message = String(j?.error?.message || `HTTP ${r.status || 'error'}`);
+          if (code === 10) {
+            const probe = await graphGet(`${encodeURIComponent(cand.id)}/comments?fields=id&limit=1`, token);
+            if (probe.r.ok && Array.isArray(probe.j?.data)) {
+              trace.push({ id: cand.id, source: cand.source, pageName, ok: true, graphId: cand.id, message: 'OK qua comments edge (GET node bị Graph #10)' });
+              return {
+                status: 'verified', verifiedId: cand.id, error: '',
+                reason: `Chọn ID ${cand.id} (nguồn: ${cand.source}, Page ${pageName}) — GET node bị Graph #10 nhưng comments edge đọc được`,
+                trace,
+              };
+            }
+            const pcode = probe.j?.error?.code ?? code;
+            const psub = probe.j?.error?.error_subcode ?? subcode;
+            const pmsg = String(probe.j?.error?.message || message);
+            trace.push({ id: cand.id, source: cand.source, pageName, ok: false, code: pcode, subcode: psub, message: pmsg });
+          } else {
+            trace.push({ id: cand.id, source: cand.source, pageName, ok: false, code, subcode, message });
+          }
+        } catch (e) {
+          trace.push({ id: cand.id, source: cand.source, pageName, ok: false, code: null, subcode: null, message: String(e?.message || e) });
         }
-        const code = j?.error?.code ?? null;
-        const subcode = j?.error?.error_subcode ?? null;
-        const message = String(j?.error?.message || `HTTP ${r.status || 'error'}`);
-        trace.push({ id: cand.id, source: cand.source, ok: false, code, subcode, message });
-      } catch (e) {
-        trace.push({ id: cand.id, source: cand.source, ok: false, code: null, subcode: null, message: String(e?.message || e) });
       }
     }
     return null;
   };
   const firstHit = await tryCandidates(candidates);
   if (firstHit) return firstHit;
-  // Nếu tất cả ứng viên URL đều lỗi, thử đọc HTML từ finalUrl/liveUrl (nếu là link Facebook) để tìm post_id/video_id khác
   const htmlTarget = opts.finalUrl || st.liveUrl;
   if (!htmlFetched && htmlTarget && /^https?:\/\/(?:[\w-]+\.)?(?:facebook\.com|fb\.watch)\//i.test(htmlTarget)) {
     htmlFetched = true;
@@ -1155,6 +1178,7 @@ async function verifyFbLiveObject(st, initialCandidates, opts = {}) {
       const existing = new Set(candidates.map(c => c.id));
       const added = mergeFbCandidates(extraUrlCands, extraHtmlCands).filter(c => !existing.has(c.id));
       if (added.length) {
+        candidates = mergeFbCandidates(candidates, added);
         const secondHit = await tryCandidates(added);
         if (secondHit) return secondHit;
       }
@@ -1164,11 +1188,23 @@ async function verifyFbLiveObject(st, initialCandidates, opts = {}) {
   const errSummary = last
     ? (last.code != null ? `Graph ${last.code}${last.subcode != null ? '/' + last.subcode : ''}: ` : '') + last.message
     : 'Không load được object trên Graph';
+  // Toàn bộ lỗi đều là Graph #10 (app/token không có quyền ĐỌC object này):
+  // không kết luận comment không được. Cho chạy, dispatch POST comments là
+  // phép thử thật; nếu POST cũng bị #10/100-33 dispatch tự dừng + báo đỏ.
+  if (trace.length && trace.every(t => t.code === 10)) {
+    return {
+      status: 'unverified',
+      verifiedId: candidates[0]?.id || '',
+      error: '',
+      reason: `Graph #10 ở khâu đọc object (${errSummary}) — quyền đọc node video Page khác khác quyền comment pages_manage_engagement, không chặn chạy; comment đầu tiên là phép thử thật, nếu Graph từ chối tool tự dừng và báo đỏ`,
+      trace,
+    };
+  }
   return {
     status: 'failed',
     verifiedId: '',
     error: errSummary,
-    reason: `Đã thử ${trace.length} ứng viên (${trace.map(t => `${t.id}[${t.source}]`).join(', ')}) nhưng Graph GET fields=id đều thất bại: ${errSummary}`,
+    reason: `Đã thử ${trace.length} lượt (${trace.map(t => `${t.id}[${t.source}/${t.pageName}]`).join(', ')}) nhưng Graph GET fields=id đều thất bại: ${errSummary}`,
     trace,
   };
 }
@@ -2657,6 +2693,7 @@ async function dispatch(st, item, opts = {}) {
     const subcode = e?.graphSubcode;
     const errMsg = String(e?.message || e || 'Lỗi gửi');
     const isObjectConfigError = st.platform === 'facebook' && (
+      code === 10 ||
       (code === 100 && subcode === 33) ||
       /unsupported post request|object with id .* does not exist|cannot be loaded due to missing permissions/i.test(errMsg)
     );
@@ -3936,7 +3973,7 @@ async function runHandler(req, res, parsedBody) {
         if (process.env.FB_RESOLVE !== '0' || fetchOverride) {
           const v = await verifyFbLiveObject(st, [{ id: manual, source: 'manual' }]);
           st.liveObjectVerifyStatus = v.status; st.liveObjectVerifyError = v.error; st.liveObjectVerifyReason = v.reason; st.liveObjectVerifyTrace = v.trace; st.liveObjectVerifyAt = now();
-          if (v.status === 'verified' && v.verifiedId) st.liveObjectId = v.verifiedId;
+          if (v.verifiedId) st.liveObjectId = v.verifiedId;
         }
         st.liveCoordKey = streamCoordinationKey(st);
       } else {
@@ -3957,7 +3994,7 @@ async function runHandler(req, res, parsedBody) {
         if ((candidates.length || resolvedFinalUrl || st.liveUrl) && (process.env.FB_RESOLVE !== '0' || fetchOverride)) {
           const v = await verifyFbLiveObject(st, candidates, { finalUrl: resolvedFinalUrl || st.liveUrl });
           st.liveObjectVerifyStatus = v.status; st.liveObjectVerifyError = v.error; st.liveObjectVerifyReason = v.reason; st.liveObjectVerifyTrace = v.trace; st.liveObjectVerifyAt = now();
-          if (v.status === 'verified' && v.verifiedId) { st.liveObjectId = v.verifiedId; st.liveNeedsResolve = false; }
+          if (v.verifiedId) { st.liveObjectId = v.verifiedId; st.liveNeedsResolve = false; }
         }
         st.liveCoordKey = streamCoordinationKey(st);
       }
