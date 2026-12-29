@@ -2085,3 +2085,17 @@ test('pubStream health: báo workerAlive, tuổi heartbeat, cảnh báo >180s, t
   assert.equal(pub.health.lastDispatchError.code, 100);
   assert.equal(pub.health.liveObjectVerifyStatus, 'failed');
 });
+
+test('UI index.html: syntax script hợp lệ, có chống double-click/trùng lệnh và dashboard health', async () => {
+  const fs = await import('node:fs');
+  const vm = await import('node:vm');
+  const html = fs.readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  const m = html.match(/<script>([\s\S]*)<\/script>/);
+  assert.ok(m, 'index.html phải có thẻ <script>');
+  new vm.Script(m[1]); // kiểm tra syntax JS không lỗi
+  assert.match(html, /id="dashAlert"/);
+  assert.match(html, /inFlightActions/);
+  assert.match(html, /saveSessionBusy/);
+  assert.match(html, /loadBusy/);
+  assert.doesNotMatch(html, /addEventListener\('popstate',applyHash\)/);
+});

@@ -121,8 +121,10 @@ table.tbl td.empty{text-align:center;color:#64748b;padding:20px}
 .dashsession .title{font-size:20px;font-weight:900;color:#0b2e5f}
 .dashsession a{color:#1d4ed8;word-break:break-all}
 .dashsession .other{margin-top:8px;padding-top:8px;border-top:1px solid #bfdbfe;color:#334155;font-size:13.5px}
-.dashalert{border:2px solid #dc2626;background:#fef2f2;color:#991b1b;border-radius:12px;padding:12px 14px;margin:10px 0;line-height:1.55;font-size:13.5px;font-weight:700}
+.dashalert{border:2px solid #dc2626;background:#fef2f2;color:#991b1b;border-radius:12px;padding:12px 14px;margin:10px 0;line-height:1.55;font-size:13.5px;font-weight:700;overflow-wrap:anywhere;word-break:break-word}
 .dashalert.warn{border-color:#d97706;background:#fffbeb;color:#92400e}
+.dashsession{overflow-wrap:anywhere}
+details.subsec>.subin label input,details.subsec>.subin label select{width:100%;margin-top:4px}
 .savestate{font-size:13.5px;border-radius:10px;padding:10px 13px;line-height:1.6;margin:10px 0;border:1px solid #bbf7d0;background:#f0fdf4;color:#14532d}
 .savestate.dirty{border-color:#f59e0b;background:#fffbeb;color:#92400e;font-weight:700}
 .savestate.none{border-color:#c7d3e6;background:#e8eef7;color:#334155}
@@ -208,16 +210,20 @@ button.showpass:hover{color:#0b2e5f;background:#eef2f7}
 #lerr{display:none;margin:16px 0 0;padding:11px 14px;border-radius:11px;background:#fef2f2;border:1px solid #fecaca;color:#b91c1c;font-size:14px;line-height:1.5}
 #lerr.show{display:block}
 .loginfoot{margin-top:26px;padding-top:18px;border-top:1px solid #eef2f7;color:#94a3b8;font-size:13px;text-align:center}
+@media(max-width:1020px){
+ .streams,.dashgrid{grid-template-columns:1fr}
+ .stats{grid-template-columns:repeat(2,1fr)}
+}
 @media(max-width:760px){
  aside{position:fixed;left:0;transform:translateX(-105%);transition:transform .2s}
  aside.open{transform:none;box-shadow:0 0 40px #0008}
  #menuBtn{display:block}
- main{padding:60px 12px 52px}
+ main{padding:64px 12px 52px}
  .streams,.dashgrid{grid-template-columns:1fr}
  .stats{grid-template-columns:1fr 1fr}
  .hero{padding:16px}
  .cfggrid{grid-template-columns:1fr}
- .toolbar{top:52px}
+ .toolbar{top:56px}
  .cfgbody{padding:14px}
  table.tbl{min-width:520px;font-size:13px}
  .tblwrap{max-height:420px}
@@ -476,9 +482,11 @@ function setStream(s,step){goScreen(s,step||1)}
 function setRunStream(s){cur=s;if(DATA)render()}
 function go(n){curStep=Math.min(5,Math.max(1,n));screen=cur;if(DATA)render({scrollTop:true});closeAside();pushHash()}
 function applyHash(){if(location.hash==='#forgot-password'||location.hash==='#admin-otp'){toggleForgot(location.hash==='#forgot-password');return}const m=location.hash.replace('#','').split('/');if(!SCREENS.includes(m[0]))return;
- screen=m[0];if(m[0]==='fb'||m[0]==='tiktok'){cur=m[0];const n=parseInt(m[1],10);if(n>=1&&n<=5)curStep=n}
+ const nextScreen=m[0];let nextCur=cur,nextStep=curStep;
+ if(m[0]==='fb'||m[0]==='tiktok'){nextCur=m[0];const n=parseInt(m[1],10);if(n>=1&&n<=5)nextStep=n}
+ if(nextScreen===screen&&nextCur===cur&&nextStep===curStep)return;
+ screen=nextScreen;cur=nextCur;curStep=nextStep;
  if(DATA)render()}
-window.addEventListener('popstate',applyHash);
 window.addEventListener('hashchange',applyHash);
 applyHash();
 async function api(body){const r=await fetch('/api/app',{method:body?'POST':'GET',headers:{'Content-Type':'application/json'},body:body?JSON.stringify(body):undefined});const j=await r.json();if(!r.ok)throw Error(j.error||r.status);return j}
@@ -497,10 +505,20 @@ $('msgClose').addEventListener('click',()=>closeMsg(false));
 $('msgModal').addEventListener('click',e=>{if(e.target===$('msgModal'))closeMsg(false)});
 let toastTimer=null;
 function toast(msg){const t=$('toast');t.textContent=msg;t.classList.add('show');clearTimeout(toastTimer);toastTimer=setTimeout(()=>t.classList.remove('show'),3400)}
-async function act(b,msg){try{const j=await api(b);if(j.fb){DATA=j;render()}if(msg)toast(msg+' lúc '+new Date().toLocaleTimeString('vi-VN'));return j}
- catch(e){infoModal('Có lỗi xảy ra',e.message);return null}}
+const inFlightActions=new Set();
+function actionKey(b){return (b&&b.action?b.action:'get')+':'+(b&&b.stream?b.stream:'')+':'+(b&&b.id?b.id:'')}
+async function act(b,msg,btn){
+ const key=actionKey(b);
+ if(inFlightActions.has(key))return null;
+ const targetBtn=btn||(typeof event!=='undefined'&&event&&event.currentTarget&&event.currentTarget.tagName==='BUTTON'?event.currentTarget:null);
+ inFlightActions.add(key);
+ if(targetBtn)targetBtn.disabled=true;
+ try{const j=await api(b);if(j.fb){DATA=j;render()}if(msg)toast(msg+' lúc '+new Date().toLocaleTimeString('vi-VN'));return j}
+ catch(e){infoModal('Có lỗi xảy ra',e.message);return null}
+ finally{inFlightActions.delete(key);if(targetBtn&&targetBtn.isConnected)targetBtn.disabled=false}
+}
 async function resetSession(){const ok=await confirmModal('Đặt lại','Xóa toàn bộ luồng cũ: transcript, log, hàng đợi, bộ đếm đã gửi/Page đang giữ về 0, rồi chạy lại CC từ đoạn live mới nhất. Page/token/kho/cấu hình/tỉ lệ/phiên live được giữ nguyên. Comment đã đăng công khai trên Facebook không bị xóa.','Đặt lại');
- if(!ok)return;const j=await act({action:'resetSession',stream:cur});
+ if(!ok)return;const j=await act({action:'resetSession',stream:cur},null,$('btnReset'));
  if(j&&j.resetAt)toast('Đã đặt lại lúc '+new Date(j.resetAt).toLocaleString('vi-VN')+' — đã xóa luồng cũ: '+(j.clearedQueue||0)+' comment/hàng đợi, '+(j.clearedTranscripts||0)+' transcript, '+(j.clearedLogs||0)+' log; bộ đếm/Page đang giữ về 0.')}
 function fmtSavedAt(at){return at?new Date(at).toLocaleString('vi-VN'):''}
 function savedAtOf(st,key){return (st&&st.savedAt&&st.savedAt[key])||(key==='live'?st?.liveSavedAt:0)||(key==='bank'?st?.bankUpdatedAt:0)||0}
@@ -526,8 +544,8 @@ function refreshSaveForm(form){const state=saveFormState.get(form);if(!state)ret
   status.innerHTML='● Chưa lưu — thay đổi chưa áp dụng. Bấm nút lưu để áp dụng.'}
  else{status.className=state.statusClass;status.innerHTML=state.statusHtml}}
 function refreshSaveForms(root){(root||document).querySelectorAll('[data-save-form]').forEach(refreshSaveForm)}
-document.addEventListener('input',e=>{const f=e.target.closest&&e.target.closest('[data-save-form]');if(f)refreshSaveForm(f)});
-document.addEventListener('change',e=>{const f=e.target.closest&&e.target.closest('[data-save-form]');if(f)refreshSaveForm(f)});
+document.addEventListener('input',e=>{if(e.target.id)e.target.dataset.dirty='1';const f=e.target.closest&&e.target.closest('[data-save-form]');if(f)refreshSaveForm(f)});
+document.addEventListener('change',e=>{if(e.target.id&&e.target.tagName==='SELECT')e.target.dataset.dirty='1';const f=e.target.closest&&e.target.closest('[data-save-form]');if(f)refreshSaveForm(f)});
 function togglePass(e){if(e){e.preventDefault();e.stopPropagation()}const i=$('pass'),b=$('showPass');if(!i||!b)return;const show=i.getAttribute('type')!=='text';i.setAttribute('type',show?'text':'password');b.textContent=show?'Ẩn':'Hiện';b.setAttribute('aria-label',show?'Ẩn mật khẩu':'Hiện mật khẩu');b.setAttribute('aria-pressed',String(show));try{i.focus({preventScroll:true});const n=i.value.length;i.setSelectionRange(n,n)}catch(_){}}
 $('showPass').addEventListener('click',togglePass);
 
@@ -585,7 +603,13 @@ async function loadAdmin(){
 }
 function adminAcct(){return adminData?.accounts.find(a=>a.email===adminAccount)}
 function adminSt(){const a=adminAcct();return a?a[adminStream]:null}
-async function adminAct(body,msg){try{const j=await api(body);if(j.admin){adminData=j.admin;renderAdmin()}toast((msg||'Đã lưu thay đổi quản trị')+' lúc '+new Date().toLocaleTimeString('vi-VN'));return j}catch(e){infoModal('Có lỗi xảy ra',e.message);return null}}
+async function adminAct(body,msg){
+ const key='admin:'+actionKey(body);if(inFlightActions.has(key))return null;
+ inFlightActions.add(key);
+ try{const j=await api(body);if(j.admin){adminData=j.admin;renderAdmin()}toast((msg||'Đã lưu thay đổi quản trị')+' lúc '+new Date().toLocaleTimeString('vi-VN'));return j}
+ catch(e){infoModal('Có lỗi xảy ra',e.message);return null}
+ finally{inFlightActions.delete(key)}
+}
 function renderAdmin(){
  const a=adminAcct(),st=adminSt();if(!a||!st)return;
  const accounts=adminData.accounts.map(x=>`<tr><td>${esc(x.maskedEmail)}</td><td>${esc(x.role)}</td><td>${x.disabled?'Đã khóa':'Đang mở'}</td><td>${x.hasPassword?'Đã đặt':'Chưa đặt'}</td><td><button class="alt sm" onclick="adminAccount='${esc(x.email)}';renderAdmin()">Chọn</button></td></tr>`).join('');
@@ -663,12 +687,11 @@ async function adminRestoreVersion(id){
  if(await confirmModal('Khôi phục phiên bản','Khôi phục nội dung/cấu hình của phiên bản này? Lịch sử vẫn được giữ và bản hiện tại sẽ được lưu thành phiên bản mới.','Khôi phục'))
   adminAct({action:'adminRestoreVersion',id},'Đã khôi phục phiên bản');
 }
-async function load(soft){const j=await api();if(!j.authed)return;DATA=j;$('login').hidden=true;$('app').hidden=false;
+let loadBusy=false;
+async function load(soft){if(soft&&loadBusy)return;if(soft)loadBusy=true;try{const j=await api();if(!j.authed)return;DATA=j;$('login').hidden=true;$('app').hidden=false;
  if(j.role==='admin'&&!j.otpVerified){await api({action:'logout'}).catch(()=>{});DATA=null;$('lerr').textContent='Tài khoản quản trị cần đăng nhập lại và xác thực OTP email.';$('lerr').className='show';return}
- $('whoSide').textContent='Đã đăng nhập';$('logoutBtn').hidden=false;$('changePassBtn').hidden=false;$('navAdmin').hidden=j.role!=='admin';render(soft?{soft:true}:{})}
+ $('whoSide').textContent='Đã đăng nhập';$('logoutBtn').hidden=false;$('changePassBtn').hidden=false;$('navAdmin').hidden=j.role!=='admin';render(soft?{soft:true}:{})}finally{if(soft)loadBusy=false}}
 /* Giữ chữ đang gõ + vị trí cuộn khi render lại */
-document.addEventListener('input',e=>{if(e.target.id)e.target.dataset.dirty='1'});
-document.addEventListener('change',e=>{if(e.target.id&&e.target.tagName==='SELECT')e.target.dataset.dirty='1'});
 function clearDirty(ids){for(const id of ids){const el=$(id);if(el)delete el.dataset.dirty}}
 function snapshotUi(){const fields=[];const seen=new Set();
  const grab=el=>{if(!el||!el.id||seen.has(el.id))return;seen.add(el.id);
@@ -836,13 +859,15 @@ function toggleBankSelPage(on){const st=DATA[cur];const list=bankFiltered(st);
  const slice=list.slice((bankPage[cur]-1)*BANK_PAGE_SIZE,bankPage[cur]*BANK_PAGE_SIZE);
  for(const b of slice)on?selBank.add(selKey(b.id)):selBank.delete(selKey(b.id));refreshBankWrap()}
 async function bulkBank(enabled){const ids=DATA[cur].bank.filter(b=>selBank.has(selKey(b.id))).map(b=>b.id);
- if(!ids.length)return;try{DATA=await api({action:'bulkBank',stream:cur,ids,enabled});
-  toast((enabled?'Đã bật ':'Đã tắt ')+ids.length+' câu kho.');render()}catch(e){infoModal('Có lỗi xảy ra',e.message);render()}}
+ if(!ids.length||inFlightActions.has('bulkBank'))return;inFlightActions.add('bulkBank');
+ try{DATA=await api({action:'bulkBank',stream:cur,ids,enabled});
+  toast((enabled?'Đã bật ':'Đã tắt ')+ids.length+' câu kho.');render()}catch(e){infoModal('Có lỗi xảy ra',e.message);render()}finally{inFlightActions.delete('bulkBank')}}
 async function bulkBankDelete(){const ids=DATA[cur].bank.filter(b=>selBank.has(selKey(b.id))).map(b=>b.id);
- if(!ids.length)return;
+ if(!ids.length||inFlightActions.has('bulkBankDel'))return;
  if(!await confirmModal('Xoá câu kho đã chọn','Xoá '+ids.length+' câu khỏi kho cố định? Không khôi phục được.','Xoá'))return;
+ inFlightActions.add('bulkBankDel');
  try{DATA=await api({action:'bulkBank',stream:cur,ids,op:'delete'});ids.forEach(id=>selBank.delete(selKey(id)));
-  toast('Đã xoá '+ids.length+' câu kho.');render()}catch(e){infoModal('Có lỗi xảy ra',e.message);render()}}
+  toast('Đã xoá '+ids.length+' câu kho.');render()}catch(e){infoModal('Có lỗi xảy ra',e.message);render()}finally{inFlightActions.delete('bulkBankDel')}}
 async function deleteBankAsk(id){if(await confirmModal('Xoá câu kho','Xoá câu này khỏi kho cố định?','Xoá')){
  selBank.delete(selKey(id));act({action:'deleteBank',stream:cur,id})}}
 function stepsHtml(st,isFb){const s1ok=st.liveUrl&&st.pages.some(p=>p.enabled);
@@ -880,8 +905,8 @@ return stepCard(1,'Bước 1 · Setup '+(isFb?'link live + Page/token':'auto Tik
 <details class="subsec" id="s1-live" data-save-form open><summary><span class="n">1.1</span> Phiên live <span class="chev">›</span></summary><div class="subin">
 <label>Link livestream — dán vào là tự chạy</label><div class="row"><input id="liveUrl" data-save-field value="${esc(st.liveUrl)}" placeholder="Dán link livestream vào đây" onpaste="setTimeout(saveSession,50)">
 <input id="liveTitle" data-save-field value="${esc(st.liveTitle)}" placeholder="Tên live"><input id="liveObjectId" data-save-field value="${esc(st.liveObjectId)}" placeholder="${isFb?'Graph object ID (tự tách nếu trống)':'Room ID TikTok (tự tách từ link nếu trống)'}"></div><br>
-<button data-save-button onclick="saveSession()">▶ Lưu + tự chạy</button>
-${st.liveUrl?savedLine('phiên live',savedAtOf(st,'live'),'Tên phiên: <b>'+esc(st.liveTitle||'—')+'</b> · Mã live: <b>'+esc(st.liveObjectId||'chưa tách được')+'</b> · Trạng thái: <b>'+(st.runState==='running'?'ĐANG CHẠY':'chưa chạy')+'</b><br>Link: '+esc(st.liveUrl)):noneLine('phiên live','Dán link livestream rồi bấm Lưu + tự chạy; chưa bấm thì chưa lưu, chưa chạy.')}
+<button data-save-button id="saveSessionBtn" onclick="saveSession(this)">▶ Lưu + tự chạy</button>
+${st.liveUrl?savedLine('phiên live',savedAtOf(st,'live'),'Tên phiên: <b>'+esc(st.liveTitle||'—')+'</b> · Mã live: <b>'+esc(st.liveObjectId||'chưa tách được')+'</b>'+(isFb?' · Verify: <b>'+esc(st.liveObjectVerifyStatus||'unverified')+'</b>':'')+' · Trạng thái: <b>'+(st.runState==='running'?'ĐANG CHẠY':'chưa chạy')+'</b>'+(st.liveObjectVerifyError?'<br><span class="log-error">'+esc(st.liveObjectVerifyError)+'</span>':'')+'<br>Link: '+esc(st.liveUrl)):noneLine('phiên live','Dán link livestream rồi bấm Lưu + tự chạy; chưa bấm thì chưa lưu, chưa chạy.')}
 </div></details>
 <details class="subsec" id="s1-pages" open><summary><span class="n">1.2</span> ${isFb?'Page token EAA không VIA':'Tài khoản TikTok'} + persona người xem <span class="chev">›</span></summary><div class="subin">
 <div data-save-form>${savedLine(isFb?'Page/token/persona':'tài khoản TikTok/persona',savedAtOf(st,'pages'),'Hiện có <b>'+st.pages.length+' '+(isFb?'Page':'tài khoản')+'</b> · '+st.pages.filter(x=>x.enabled).length+' đang Mở'+(isFb?' · '+st.pages.filter(x=>x.verificationStatus==='verified').length+' token verified':'')+'. Điền form dưới rồi bấm Thêm; chưa bấm thì chưa vào bảng.')}
@@ -978,24 +1003,37 @@ async function clearLogsAsk(){if(await confirmModal('Xoá log','Xoá toàn bộ 
  act({action:'clearLogs',stream:cur})}
 async function deleteRuleAsk(id){if(await confirmModal('Xoá quy tắc teencode','Xoá quy tắc này?','Xoá'))
  act({action:'deleteRule',stream:cur,id})}
-async function saveSession(){const j=await act({action:'saveSession',stream:cur,autoStart:true,liveUrl:$('liveUrl').value.trim(),liveTitle:$('liveTitle').value,liveObjectId:$('liveObjectId').value});if(!j)return;
- if(j.autoStarted)toast('Đã xóa luồng cũ và tự chạy phiên mới — đang nghe host');
- else if(j.missing&&j.missing.length)infoModal('Đã lưu phiên live, chưa tự chạy được','Còn thiếu: '+j.missing.join('; ')+'. Bổ sung xong dán lại link là tự chạy.')}
+let saveSessionBusy=false;
+async function saveSession(btn){
+ if(saveSessionBusy)return;
+ const liveUrlEl=$('liveUrl');const liveUrl=liveUrlEl?liveUrlEl.value.trim():'';
+ if(!liveUrl)return toast('Chưa nhập link livestream');
+ saveSessionBusy=true;const targetBtn=btn||$('saveSessionBtn');
+ if(targetBtn)targetBtn.disabled=true;
+ try{
+  const j=await act({action:'saveSession',stream:cur,autoStart:true,liveUrl,liveTitle:$('liveTitle').value,liveObjectId:$('liveObjectId').value},null,targetBtn);
+  if(!j)return;
+  clearDirty(['liveUrl','liveTitle','liveObjectId']);
+  if(j.autoStarted)toast('Đã xóa luồng cũ và tự chạy phiên mới — đang nghe host');
+  else if(j.missing&&j.missing.length)infoModal('Đã lưu phiên live, chưa tự chạy được','Còn thiếu: '+j.missing.join('; ')+'. Bổ sung xong dán lại link là tự chạy.');
+ }finally{saveSessionBusy=false;if(targetBtn&&targetBtn.isConnected)targetBtn.disabled=false}
+}
 function fbGraphIdInput(v){const raw=String(v||'').trim();return /^\d{5,}$/.test(raw)?raw:(raw.match(/[?&](?:id|page_id)=(\d{5,})/i)||[])[1]||''}
 function addPage(){const pageUrl=$('purl').value.trim();const payload={action:'addPage',stream:cur,name:$('pname').value.trim(),url:pageUrl,graphId:fbGraphIdInput(pageUrl),token:$('ptoken')?$('ptoken').value:'',personaKnowledge:$('pKnow').value,personaSpelling:$('pSpell').value,personaProfile:$('pProfile').value,personaNotes:$('pNotes').value};
  clearDirty(['pname','purl','ptoken','pProfile','pNotes']);act(payload,'Đã lưu Page/token/persona')}
-async function addPagesBulk(){const lines=$('bulkPages').value.split('\n').map(x=>x.trim()).filter(Boolean);
+async function addPagesBulk(){if(inFlightActions.has('addPagesBulk'))return;const lines=$('bulkPages').value.split('\n').map(x=>x.trim()).filter(Boolean);
  const pages=lines.map(l=>{const i=l.indexOf('|');if(i<0)return{token:l};const ref=l.slice(0,i).trim();return{graphId:fbGraphIdInput(ref),url:ref,token:l.slice(i+1).trim()}});
  if(!pages.length)return toast('Chưa có dòng Page nào');
- try{const j=await api({action:'addPages',stream:cur,pages});DATA=j;
+ inFlightActions.add('addPagesBulk');
+ try{const j=await api({action:'addPages',stream:cur,pages});DATA=j;clearDirty(['bulkPages']);
   const bad=(j.bulkResults||[]).filter(r=>!r.ok);
   toast('Đã nạp '+(j.addedPages||0)+'/'+pages.length+' Page'+(bad.length?', lỗi '+bad.length+' dòng':''));
   render();const out=$('bulkPagesOut');if(out&&bad.length)out.textContent='Dòng lỗi: '+bad.map(r=>(r.name||'?')+': '+r.error).join(' · ');
- }catch(e){infoModal('Nạp hàng loạt lỗi',e.message)}}
+ }catch(e){infoModal('Nạp hàng loạt lỗi',e.message)}finally{inFlightActions.delete('addPagesBulk')}}
 async function saveBankSettings(){const payload={action:'saveBankSettings',stream:cur,text:$('bank').value,bankRatio:+$('ratio').value,mode:$('mode').value,spacingMin:+$('spacingMin').value,spacingMax:+$('spacingMax').value,hourlyLimit:+$('hourly').value};
- clearDirty(['bank']);await act(payload,'Đã lưu kho comment + tỉ lệ/cài đặt')}
+ clearDirty(['bank','ratio','mode','spacingMin','spacingMax','hourly']);await act(payload,'Đã lưu kho comment + tỉ lệ/cài đặt')}
 async function saveRatio(){await act({action:'saveSettings',stream:cur,bankRatio:+$('ratio').value},'Đã lưu tỉ lệ kho '+$('ratio').value+'%')}
-function saveAuto(){act({action:'saveAutoSettings',stream:cur,autoChunkSec:+$('chunkSec').value,autoSttEngine:$('stt').value,autoCommentsPerChunk:Math.min(2,Math.max(1,+$('perChunk').value||2)),commentsPerTranscript:Math.min(2,Math.max(1,+$('perTr').value||2)),lowercaseStart:$('lower').checked,autoApprove:$('autoApprove').checked},'Đã lưu cấu hình worker')}
+function saveAuto(){clearDirty(['chunkSec','stt','perChunk','perTr','lower','autoApprove']);act({action:'saveAutoSettings',stream:cur,autoChunkSec:+$('chunkSec').value,autoSttEngine:$('stt').value,autoCommentsPerChunk:Math.min(2,Math.max(1,+$('perChunk').value||2)),commentsPerTranscript:Math.min(2,Math.max(1,+$('perTr').value||2)),lowercaseStart:$('lower').checked,autoApprove:$('autoApprove').checked},'Đã lưu cấu hình worker')}
 function addManual(){const text=$('manual').value;clearDirty(['manual']);act({action:'addTranscript',stream:cur,text})}
 function addRule(){const payload={action:'saveRule',stream:cur,fromText:$('ruleFrom').value,toText:$('ruleTo').value};
  clearDirty(['ruleFrom','ruleTo']);act(payload,'Đã lưu quy tắc teencode')}
@@ -1138,15 +1176,17 @@ function toggleSelAll(on){const st=DATA[cur];
  const pages=st.pages.filter(p=>consoleFilter==='all'||(consoleFilter==='on'?p.enabled:!p.enabled));
  for(const p of pages)on?selPages.add(selKey(p.id)):selPages.delete(selKey(p.id));render()}
 async function bulkPages(enabled){const ids=DATA[cur].pages.filter(p=>selPages.has(selKey(p.id))).map(p=>p.id);
- if(!ids.length)return;try{DATA=await api({action:'bulkPages',stream:cur,ids,enabled});
+ if(!ids.length||inFlightActions.has('bulkPages'))return;inFlightActions.add('bulkPages');
+ try{DATA=await api({action:'bulkPages',stream:cur,ids,enabled});
   toast((enabled?'Đã bật (Mở) ':'Đã tắt ')+ids.length+' Page/tài khoản.');render()}
- catch(e){infoModal('Có lỗi xảy ra',e.message);render()}}
+ catch(e){infoModal('Có lỗi xảy ra',e.message);render()}finally{inFlightActions.delete('bulkPages')}}
 async function bulkPagesDelete(){const ids=DATA[cur].pages.filter(p=>selPages.has(selKey(p.id))).map(p=>p.id);
- if(!ids.length)return;
+ if(!ids.length||inFlightActions.has('bulkPagesDel'))return;
  if(!await confirmModal('Xoá Page/tài khoản đã chọn','Xoá '+ids.length+' mục khỏi danh sách luân phiên? Không khôi phục được.','Xoá'))return;
+ inFlightActions.add('bulkPagesDel');
  try{DATA=await api({action:'bulkPages',stream:cur,ids,op:'delete'});ids.forEach(id=>selPages.delete(selKey(id)));
   toast('Đã xoá '+ids.length+' Page/tài khoản.');render()}
- catch(e){infoModal('Có lỗi xảy ra',e.message);render()}}
+ catch(e){infoModal('Có lỗi xảy ra',e.message);render()}finally{inFlightActions.delete('bulkPagesDel')}}
 /* Modal cấu hình kiểu MaxPage */
 function closeCfg(){$('cfgModal').hidden=true;cfgSaveFn=null}
 async function testGeminiAi(btn){const out=$('cfgGeminiTestOut');btn.disabled=true;out.textContent='Đang ListModels + gọi Gemini bằng transcript mẫu…';
