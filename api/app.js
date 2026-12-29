@@ -314,7 +314,7 @@ function streamDef(platform) {
     platform, liveUrl: '', liveObjectId: '', liveCoordKey: '', liveTitle: '', liveSlug: '', liveNeedsResolve: false,
     liveObjectVerifyStatus: 'unverified', liveObjectVerifyError: '', liveObjectVerifyAt: 0, liveObjectVerifyReason: '', liveObjectVerifyTrace: [],
     lastDispatchError: null,
-    runState: 'stopped', mode: 'dry_run', bankRatio: 50, bank: [], bankUpdatedAt: 0, pages: [],
+    runState: 'stopped', workerDesiredState: 'stopped', workerStopRequestedAt: 0, workerLastSeenAt: 0, workerStatus: 'stopped-by-tool', mode: 'dry_run', bankRatio: 50, bank: [], bankUpdatedAt: 0, pages: [],
     queue: [], transcripts: [], logs: [], spacingMin: 45, spacingMax: 90, hourlyLimit: 30, pendingCancelAfterSec: DEFAULT_PENDING_CANCEL_AFTER_SEC,
     lastPageIdx: -1, hostCount: 0, bankCount: 0, sessionStartedAt: 0, lastScheduledAt: 0, resetAt: 0,
     autoApprove: true, autoChunkSec: 20, autoSttEngine: 'faster-whisper', autoCommentsPerChunk: 2,
@@ -338,6 +338,23 @@ function markSaved(st, ...keys) {
   if (keys.includes('bank')) st.bankUpdatedAt = at;
   return at;
 }
+function setWorkerDesired(st, state) {
+  st.workerDesiredState = state;
+  if (state === 'stopped') {
+    st.workerStopRequestedAt = now();
+    st.workerStatus = 'stopped-by-tool';
+  } else if (state === 'running') {
+    st.workerStopRequestedAt = 0;
+    if (st.workerStatus === 'stopped-by-tool') st.workerStatus = 'starting';
+  } else if (state === 'paused' && st.workerStatus === 'stopped-by-tool') {
+    st.workerStatus = 'paused';
+  }
+  return st;
+}
+function stopTool(st) { st.runState = 'stopped'; return setWorkerDesired(st, 'stopped'); }
+function startTool(st) { st.runState = 'running'; return setWorkerDesired(st, 'running'); }
+function pauseTool(st) { st.runState = 'paused'; return setWorkerDesired(st, 'paused'); }
+function workerShouldStop(st) { return st.runState === 'stopped' || st.workerDesiredState === 'stopped'; }
 function parseVariants(v) {
   const raw = Array.isArray(v) ? v.flatMap(x => String(x).split(/[,;/\n]/)) : String(v || '').split(/[,;/\n]/);
   return [...new Set(raw.map(x => x.trim()).filter(Boolean))].slice(0, 10);
@@ -424,6 +441,12 @@ function ws(s, email) {
     st.commentsPerTranscript = clampCommentLimit(st.commentsPerTranscript);
     st.geminiModel = validGeminiModel(st.geminiModel);
     st.pendingCancelAfterSec = normalizePendingCancelAfterSec(st.pendingCancelAfterSec);
+    if (!['running', 'paused', 'stopped'].includes(st.workerDesiredState))
+      st.workerDesiredState = st.runState === 'running' ? 'running' : st.runState === 'paused' ? 'paused' : 'stopped';
+    // runState là nguồn sự thật: tool đã tắt thì worker phải tắt theo,
+    // kể cả state cũ chưa có workerDesiredState.
+    if (st.runState === 'stopped' && st.workerDesiredState !== 'stopped') setWorkerDesired(st, 'stopped');
+    if (st.runState === 'running' && st.workerDesiredState === 'stopped') setWorkerDesired(st, 'running');
     for (const q of st.queue || []) {
       if (q.status !== 'pending') continue;
       if (q.pageId && !q.suggestedPageId) { q.suggestedPageId = q.pageId; q.suggestedPageName = q.pageName || ''; }
@@ -544,6 +567,11 @@ function pubStream(st, coordOpts = null) {
       workerLastSeenAt,
       workerHeartbeatAgeSec,
       workerStale180,
+      workerDesiredState: st.workerDesiredState || (st.runState === 'running' ? 'running' : st.runState),
+      workerStopRequestedAt: st.workerStopRequestedAt || 0,
+      workerShouldStop: workerShouldStop(st),
+      workerStoppedByTool: workerShouldStop(st),
+      workerStatus: st.workerStatus || '',
       lastTranscriptAt,
       lastDispatchError: st.lastDispatchError || null,
       liveObjectVerifyStatus: st.liveObjectVerifyStatus || 'unverified',
@@ -3077,7 +3105,7 @@ async function dispatch(st, item, opts = {}) {
     if (isObjectConfigError) {
       item.status = 'failed'; item.failedAt = now(); item.claimedAt = 0; item.retryAt = 0;
       item.error = (code != null ? `[Graph ${code}${subcode != null ? '/' + subcode : ''}] ` : '') + errMsg;
-      st.runState = 'stopped';
+      stopTool(st);
       st.liveObjectVerifyStatus = 'failed';
       st.liveObjectVerifyError = item.error;
       st.liveObjectVerifyAt = now();
@@ -3568,13 +3596,13 @@ async function emergencyStop(req, res, b) {
       if (!sess) return send(401, { error: 'Chưa đăng nhập' });
       const w = ws(s, sess.email);
       const st = w[b.stream === 'tiktok' ? 'tiktok' : 'fb'];
-      st.runState = 'stopped';
+      stopTool(st);
       releaseCoordinationForAccount(s, sess.email, streamCoordinationKey(st), st.platform);
       let cancelled = 0;
       for (const q of st.queue) if (q.status === 'pending') {
         cancelPendingComment(st, q, now(), 'Dừng khẩn cấp — hủy comment, không mất lượt Page'); cancelled++;
       }
-      log(st, 'warn', `DỪNG KHẨN CẤP: đã huỷ ${cancelled} comment chờ gửi`);
+      log(st, 'warn', `TẮT TOOL: đã huỷ ${cancelled} comment chờ gửi, worker nghe host tắt theo tool`);
       pruneAll(s);
       await save(s); // ghi có điều kiện ETag; xung đột -> vòng lặp load lại
       return send(200, { ok: true, emergencyStop: true, cancelled, fb: pubStream(w.fb, coordOpts(s, sess.email)), tiktok: pubStream(w.tiktok, coordOpts(s, sess.email)) });
@@ -3886,12 +3914,12 @@ async function runHandler(req, res, parsedBody) {
         return send(200, { ok: true, runState: st.runState, mode: st.mode,
           liveUrl: st.liveUrl || '', liveObjectId: st.liveObjectId || '',
           workerLastSeenAt: st.workerLastSeenAt || 0,
-          workerStatus: st.workerStatus || '', resetAt: st.resetAt || 0,
+          workerStatus: st.workerStatus || '', workerDesiredState: st.workerDesiredState || st.runState, workerStopRequestedAt: st.workerStopRequestedAt || 0, workerShouldStop: workerShouldStop(st), resetAt: st.resetAt || 0,
           serverNow: now() });
       }
       const config = {
         autoChunkSec: st.autoChunkSec, autoSttEngine: st.autoSttEngine,
-        autoCommentsPerChunk: clampCommentLimit(st.autoCommentsPerChunk), commentsPerTranscript: clampCommentLimit(st.commentsPerTranscript), runState: st.runState, mode: st.mode,
+        autoCommentsPerChunk: clampCommentLimit(st.autoCommentsPerChunk), commentsPerTranscript: clampCommentLimit(st.commentsPerTranscript), runState: st.runState, workerDesiredState: st.workerDesiredState || st.runState, workerStopRequestedAt: st.workerStopRequestedAt || 0, workerShouldStop: workerShouldStop(st), mode: st.mode,
         geminiConfigured: geminiKeyInfo(st).configured, geminiModel: geminiKeyInfo(st).model,
         resetAt: st.resetAt || 0,
         pending: st.queue.filter(q => q.status === 'pending').length,
@@ -3905,16 +3933,15 @@ async function runHandler(req, res, parsedBody) {
       if (b.action === 'workerStop') {
         // Dừng khẩn cấp bằng WORKER_KEY (không cần session UI): tạm dừng phiên,
         // huỷ mọi comment chờ gửi để không còn sinh/gửi; giữ cấu hình/kho/Page.
-        st.runState = 'paused';
-        st.workerStatus = 'stopped';
+        stopTool(st);
         releaseCoordinationForAccount(s, email, streamCoordinationKey(st), st.platform);
         let cancelled = 0;
         for (const q of st.queue) if (q.status === 'pending') {
-          cancelPendingComment(st, q, now(), 'Tạm dừng khẩn cấp (workerStop) — hủy comment, không mất lượt Page'); cancelled++;
+          cancelPendingComment(st, q, now(), 'Tắt tool (workerStop) — hủy comment, không mất lượt Page'); cancelled++;
         }
-        log(st, 'warn', `TẠM DỪNG KHẨN CẤP (workerStop): đã huỷ ${cancelled} comment chờ gửi, không sinh/gửi thêm`);
+        log(st, 'warn', `TẮT TOOL (workerStop): đã huỷ ${cancelled} comment chờ gửi, worker tắt theo tool`);
         pruneAll(s); await save(s);
-        return send(200, { ok: true, runState: st.runState, mode: st.mode, cancelled,
+        return send(200, { ok: true, runState: st.runState, workerDesiredState: st.workerDesiredState, workerShouldStop: true, mode: st.mode, cancelled,
           pending: st.queue.filter(q => q.status === 'pending').length,
           dispatching: st.queue.filter(q => q.status === 'dispatching').length, config });
       }
@@ -3933,6 +3960,13 @@ async function runHandler(req, res, parsedBody) {
           runState: st.runState, mode: st.mode });
       }
       if (b.action === 'workerConfig' || b.action === 'workerHeartbeat') {
+        if (workerShouldStop(st)) {
+          // Tool đã tắt: trả tín hiệu tắt worker, KHÔNG cập nhật heartbeat
+          // (không làm dashboard tưởng worker còn sống).
+          st.workerStatus = 'stopped-by-tool';
+          pruneAll(s); await save(s);
+          return send(200, { ok: true, config: { ...config, runState: 'stopped', workerDesiredState: 'stopped', workerShouldStop: true }, runState: 'stopped', workerDesiredState: 'stopped', workerStopRequestedAt: st.workerStopRequestedAt || 0, workerShouldStop: true, mode: st.mode, liveUrl: st.liveUrl, liveObjectId: st.liveObjectId, resetAt: st.resetAt || 0, dispatched: [] });
+        }
         st.workerLastSeenAt = now(); st.workerStatus = String(b.status || 'running').slice(0, 50);
         const heartbeatCtx = coordinationContext(st, coordOpts(s, email));
         if (heartbeatCtx && st.runState === 'running') {
@@ -3958,10 +3992,16 @@ async function runHandler(req, res, parsedBody) {
         const freshCtx = coordinationContext(st, coordOpts(s, email));
         if (freshCtx) config.coordination = coordinationStatus(freshCtx);
         config.pending = st.queue.filter(q => q.status === 'pending').length;
-        return send(200, { ok: true, config, runState: st.runState, mode: st.mode, liveUrl: st.liveUrl, liveObjectId: st.liveObjectId, resetAt: st.resetAt || 0, dispatched });
+        return send(200, { ok: true, config, runState: st.runState, workerDesiredState: st.workerDesiredState || st.runState, workerShouldStop: workerShouldStop(st), mode: st.mode, liveUrl: st.liveUrl, liveObjectId: st.liveObjectId, resetAt: st.resetAt || 0, dispatched });
       }
       if (b.action === 'workerTranscript') {
         if (st.runState !== 'running') {
+          if (workerShouldStop(st)) {
+            // Tắt hẳn: không lưu CC, không heartbeat giả, báo worker tự tắt.
+            st.workerStatus = 'stopped-by-tool';
+            pruneAll(s); await save(s);
+            return send(200, { ok: true, skipped: true, reason: 'stopped', paused: false, transcriptSaved: false, made: [], runState: 'stopped', workerDesiredState: 'stopped', workerShouldStop: true, config: { ...config, runState: 'stopped', workerDesiredState: 'stopped', workerShouldStop: true } });
+          }
           // Tạm dừng: không sinh/gửi comment, nhưng vẫn lưu CC mới nhất để
           // dashboard hiện worker đang lấy CC và host đang nói gì.
           st.workerLastSeenAt = now(); st.workerStatus = 'paused-cc';
@@ -4003,7 +4043,7 @@ async function runHandler(req, res, parsedBody) {
         config.dispatching = st.queue.filter(q => q.status === 'dispatching').length;
         await save(s);
         return send(200, {
-          ok: true, config, liveUrl: st.liveUrl, dryRun: st.mode !== 'eaa_live',
+          ok: true, config, runState: st.runState, workerDesiredState: st.workerDesiredState || st.runState, workerShouldStop: workerShouldStop(st), liveUrl: st.liveUrl, dryRun: st.mode !== 'eaa_live',
           items: claim.items.map(q => ({
             id: q.id, text: q.text, pageId: q.pageId, pageName: q.pageName,
             username: q.coordination?.username || tiktokUsername(st.pages.find(pg => pg.id === q.pageId)),
@@ -4133,12 +4173,12 @@ async function runHandler(req, res, parsedBody) {
         for (const accountEmail of Object.keys(effectiveAccounts(s))) {
           const account = ws(s, accountEmail);
           for (const st of [account.fb, account.tiktok]) {
-            streams++; st.runState = 'stopped';
+            streams++; stopTool(st);
             releaseCoordinationForAccount(s, accountEmail, streamCoordinationKey(st), st.platform);
             for (const q of st.queue) if (q.status === 'pending') {
-              cancelPendingComment(targetStream, q, now(), 'Dừng khẩn cấp từ quản trị — hủy comment, không mất lượt Page'); cancelled++;
+              cancelPendingComment(st, q, now(), 'Tắt tool từ quản trị — hủy comment, không mất lượt Page'); cancelled++;
             }
-            log(st, 'warn', `DỪNG KHẨN CẤP TỪ QUẢN TRỊ: đã huỷ comment chờ gửi`);
+            log(st, 'warn', `TẮT TOOL TỪ QUẢN TRỊ: đã huỷ comment chờ gửi, worker tắt theo tool`);
           }
         }
         auditAdmin(s, email, 'emergency_stop', 'all', `cancelled=${cancelled}`); pruneAll(s); await save(s);
@@ -4387,10 +4427,10 @@ async function runHandler(req, res, parsedBody) {
         if ((st.bankRatio || 0) > 0 && !st.bank.some(x => x.enabled !== false))
           missing.push(`kho comment đang trống nhưng tỉ lệ kho là ${st.bankRatio}% (nạp kho ở Bước 1 hoặc kéo tỉ lệ kho về 0% để chạy theo host)`);
         if (!missing.length) {
-          st.runState = 'running'; st.sessionStartedAt = now(); autoStarted = true;
+          startTool(st); st.sessionStartedAt = now(); autoStarted = true;
           log(st, 'ok', 'Dán link live → tự chạy toàn bộ workflow: ' + (st.liveTitle || st.liveUrl));
         } else {
-          st.runState = 'stopped';
+          stopTool(st);
           log(st, 'warn', 'Đã lưu phiên live nhưng chưa tự chạy, còn thiếu: ' + missing.join('; '));
         }
       }
@@ -4532,13 +4572,13 @@ async function runHandler(req, res, parsedBody) {
     } else if (b.action === 'setRun') {
       if (!['running', 'paused', 'stopped'].includes(b.state)) return send(400, { error: 'state chạy không hợp lệ' });
       if (b.state === 'running' && st.platform === 'facebook' && st.mode === 'eaa_live' && (!st.liveObjectId || st.liveObjectVerifyStatus === 'failed')) {
-        st.runState = 'stopped';
+        stopTool(st);
         return send(400, { error: st.liveObjectVerifyError
           ? `Mã live không comment được (${st.liveObjectVerifyError}). Dán link live đầy đủ hoặc Graph object ID đúng ở Bước 1.1.`
           : 'Chưa có Graph object ID hợp lệ của live — dán link live đầy đủ ở Bước 1.1.' });
       }
       const wasRunning = st.runState === 'running'; const wasPaused = st.runState === 'paused';
-      st.runState = b.state;
+      if (b.state === 'running') startTool(st); else if (b.state === 'paused') pauseTool(st); else stopTool(st);
       if (b.state !== 'running') releaseCoordinationForAccount(s, email, streamCoordinationKey(st), st.platform);
       let clearedFlow = null;
       if (b.state === 'running' && !wasRunning) {
@@ -4555,13 +4595,13 @@ async function runHandler(req, res, parsedBody) {
       // Comment đã đăng công khai trên Facebook không bị xóa.
       if (!st.liveUrl) return send(400, { error: 'Chưa set phiên live — dán link livestream ở Bước 1.1 trước khi Đặt lại' });
       if (st.platform === 'facebook' && st.mode === 'eaa_live' && (!st.liveObjectId || st.liveObjectVerifyStatus === 'failed')) {
-        st.runState = 'stopped';
+        stopTool(st);
         return send(400, { error: st.liveObjectVerifyError
           ? `Mã live không comment được (${st.liveObjectVerifyError}). Dán link live đầy đủ hoặc Graph object ID đúng ở Bước 1.1.`
           : 'Chưa có Graph object ID hợp lệ của live — dán link live đầy đủ ở Bước 1.1.' });
       }
       const clearedFlow = clearSessionFlow(s, email, st);
-      st.runState = 'running';
+      startTool(st);
       log(st, 'ok', `Đã đặt lại lúc ${new Date(st.resetAt).toLocaleString('vi-VN')}: xóa ${clearedFlow.queue} comment/hàng đợi, ${clearedFlow.transcripts} transcript, ${clearedFlow.logs} log cũ, bộ đếm đã gửi/QC/Page đang giữ về 0. Giữ Page/token/kho/cấu hình/phiên live; comment đã đăng công khai không bị xóa. Đang chạy lại CC từ đoạn live mới nhất.`);
       extra = { resetAt: st.resetAt, clearedPending: clearedFlow.pending,
         clearedQueue: clearedFlow.queue, clearedSent: clearedFlow.sent,

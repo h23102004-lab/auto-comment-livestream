@@ -206,7 +206,7 @@ class TranscriptModeTest(unittest.TestCase):
         stats = worker.run_transcript_mode(
             client, worker.WorkerConfig(), iter(["mot", "hai"]),
             use_heartbeat_thread=False)
-        self.assertEqual(stats, {"pushed": 2, "buffered": 0, "dropped": 0})
+        self.assertEqual(stats, {"pushed": 2, "buffered": 0, "dropped": 0, "stopped_by_tool": False})
 
 
 class TiktokModeTest(unittest.TestCase):
@@ -667,3 +667,55 @@ class TiktokBrowserHookTest(unittest.TestCase):
                                     "items": [{"id": "j1", "text": "x"}]})
         self.assertEqual(jobs[0]["liveUrl"], "https://tiktok.com/@a/live")
         self.assertTrue(jobs[0]["dryRun"])
+
+
+class WorkerStopByToolTest(unittest.TestCase):
+    def test_payload_stopped_thi_tat_paused_thi_khong(self):
+        self.assertTrue(worker.payload_should_stop(
+            {"runState": "stopped", "workerShouldStop": True}))
+        self.assertTrue(worker.payload_should_stop(
+            {"config": {"workerDesiredState": "stopped"}}))
+        self.assertFalse(worker.payload_should_stop({"runState": "paused"}))
+        self.assertFalse(worker.payload_should_stop({"runState": "running"}))
+
+    def test_transcript_gap_tin_hieu_tat_thi_dung_khong_day_tiep(self):
+        opener = FakeOpener([
+            {"ok": True, "runState": "stopped", "workerShouldStop": True},
+        ])
+        client = make_client(opener, [], max_retries=0)
+        stats = worker.run_transcript_mode(
+            client, worker.WorkerConfig(), iter(["mot", "hai"]),
+            use_heartbeat_thread=False)
+        self.assertTrue(stats["stopped_by_tool"])
+        self.assertEqual(len(opener.requests), 1)
+
+    def test_watcher_tool_tat_thi_giet_worker_va_khong_khoi_dong_lai(self):
+        import importlib.util
+        path = os.path.join(os.path.dirname(os.path.dirname(
+            os.path.abspath(__file__))), "scripts", "worker_watcher.py")
+        spec = importlib.util.spec_from_file_location("worker_watcher", path)
+        watcher = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(watcher)
+        killed, started = [], []
+        with mock.patch.object(watcher, "worker_key", return_value="k"), \
+             mock.patch.object(watcher, "ACCOUNTS", ["a@test.vn"]), \
+             mock.patch.object(watcher, "peek", return_value={
+                 "runState": "stopped", "workerDesiredState": "stopped",
+                 "workerShouldStop": True, "liveUrl": "https://fb/live"}), \
+             mock.patch.object(watcher, "local_workers", return_value=[
+                 (123, "a@test.vn", "https://fb/live", "fb", "transcript"),
+                 (456, "a@test.vn", "https://tt/live", "tiktok", "tiktok-live")]), \
+             mock.patch.object(watcher, "load_state", return_value={
+                 "a@test.vn": {"starts": [9999999999]}}), \
+             mock.patch.object(watcher, "save_state") as save_state, \
+             mock.patch.object(watcher, "start_worker",
+                               side_effect=lambda *a: started.append(a)), \
+             mock.patch.object(watcher.os, "kill",
+                               side_effect=lambda pid, sig: killed.append(pid)):
+            acted = watcher.check_once()
+        self.assertEqual(killed, [123], "chỉ tắt worker FB, không đụng TikTok")
+        self.assertEqual(started, [], "tool tắt thì watcher không tự bật lại")
+        self.assertTrue(acted[0]["stopped"])
+        saved = save_state.call_args[0][0]
+        self.assertEqual(saved["a@test.vn"]["starts"], [],
+                         "xóa cooldown để bấm Chạy là bật ngay")

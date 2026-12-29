@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Watcher: phiên live FB đang chạy mà worker nghe host chưa chạy -> tự khởi động.
+"""Watcher: tool đang chạy mà worker chưa chạy -> tự khởi động; tool tắt hẳn -> tắt worker, không tự bật lại.
 
 Chạy --once (hook Muse gọi mỗi 30s) hoặc --loop (daemon dự phòng).
 - Đọc trạng thái bằng action workerPeek (chỉ đọc, không giả heartbeat).
@@ -42,7 +42,7 @@ def peek(key, email):
         return json.loads(r.read().decode())
 
 def local_workers():
-    """[(pid, email, url)] của tiến trình worker.py đang chạy."""
+    """[(pid, email, url, stream, mode)] của tiến trình worker.py đang chạy."""
     out = []
     for pid in os.listdir("/proc"):
         if not pid.isdigit(): continue
@@ -53,7 +53,7 @@ def local_workers():
         if not any(p.endswith("worker.py") for p in parts): continue
         def arg(name):
             return parts[parts.index(name) + 1] if name in parts and parts.index(name) + 1 < len(parts) else ""
-        out.append((int(pid), arg("--email"), arg("--url")))
+        out.append((int(pid), arg("--email"), arg("--url"), arg("--stream"), arg("--mode")))
     return out
 
 def load_state():
@@ -83,11 +83,32 @@ def check_once():
             info = peek(key, email)
         except Exception as e:
             log("peek lỗi %s: %s" % (email, e)); continue
-        if info.get("runState") != "running" or not info.get("liveUrl"):
+        mine_all = [(pid, u) for pid, e, u, stream, mode in workers
+                    if e == email and stream != "tiktok" and not mode.startswith("tiktok")]
+        should_stop = (info.get("workerShouldStop") is True
+                       or info.get("runState") == "stopped"
+                       or info.get("workerDesiredState") == "stopped")
+        if should_stop:
+            # Tắt hẳn: tắt luôn worker nghe host, watcher không tự bật lại.
+            # Chỉ khi chị bấm Chạy tool (runState=running) mới khởi động lại.
+            for pid, u in mine_all:
+                try:
+                    os.kill(pid, signal.SIGTERM)
+                    log("TẮT worker pid=%d email=%s url=%s (tool đã tắt hẳn)"
+                        % (pid, email, u))
+                    acted.append({"email": email, "url": u, "pid": pid,
+                                  "stopped": True})
+                except OSError:
+                    pass
+            # Xóa cooldown để bấm Chạy tool là worker bật ngay.
+            if email in state:
+                state[email] = {"starts": [], "url": info.get("liveUrl", "")}
             continue
+        if info.get("runState") != "running" or not info.get("liveUrl"):
+            continue  # paused: giữ worker nghe CC, không khởi động thêm
         url = info["liveUrl"]
         age = (info.get("serverNow", 0) - info.get("workerLastSeenAt", 0)) / 1000.0
-        mine = [(pid, u) for pid, e, u in workers if e == email]
+        mine = mine_all
         same = [pid for pid, u in mine if u == url]
         if same and age <= 180:
             continue  # worker đang chạy đúng phiên, heartbeat còn mới

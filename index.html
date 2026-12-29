@@ -413,9 +413,8 @@ table.tbl th{background:#071426;color:#fff}
 </div>
 <div class="stats" id="stats"></div>
 <div class="row">
-<button id="btnRun" onclick="act({action:'setRun',state:'running',stream:cur})">▶ Chạy toàn bộ workflow auto</button>
-<button class="alt" id="btnPause" onclick="act({action:'setRun',state:'paused',stream:cur})">Tạm dừng toàn bộ</button>
-<button class="red" id="btnStop" onclick="act({action:'setRun',state:'stopped',stream:cur})">DỪNG KHẨN CẤP</button>
+<button id="btnRun" onclick="toggleRun()">▶ Chạy tool</button>
+<button class="alt" id="btnPause" onclick="act({action:'setRun',state:'paused',stream:cur})">Tạm dừng</button>
 <button class="alt" id="btnReset" onclick="resetSession()">Đặt lại</button>
 </div>
 </div>
@@ -529,6 +528,12 @@ async function act(b,msg,btn){
  try{const j=await api(b);if(j.fb){DATA=j;render()}if(msg)toast(msg+' lúc '+new Date().toLocaleTimeString('vi-VN'));return j}
  catch(e){infoModal('Có lỗi xảy ra',e.message);return null}
  finally{inFlightActions.delete(key);if(targetBtn&&targetBtn.isConnected)targetBtn.disabled=false}
+}
+async function toggleRun(){
+ const st=DATA&&DATA[cur];if(!st)return;
+ const running=st.runState==='running';
+ return act({action:'setRun',state:running?'stopped':'running',stream:cur},
+  running?'Đã tắt tool, worker tắt theo':'Đã chạy tool, worker đang bật');
 }
 async function resetSession(){const ok=await confirmModal('Đặt lại','Xóa toàn bộ luồng cũ: transcript, log, hàng đợi, bộ đếm đã gửi/Page đang giữ về 0, rồi chạy lại CC từ đoạn live mới nhất. Page/token/kho/cấu hình/tỉ lệ/phiên live được giữ nguyên. Comment đã đăng công khai trên Facebook không bị xóa.','Đặt lại');
  if(!ok)return;const j=await act({action:'resetSession',stream:cur},null,$('btnReset'));
@@ -651,7 +656,7 @@ function renderAdmin(){
  <div><label>Nhập lại mật khẩu mới</label><input id="rpConfirm" data-save-field type="password" autocomplete="new-password"></div></div>
  <div class="adminactions"><button data-save-button onclick="adminAct({action:'adminResetPassword',targetEmail:adminAccount,currentPassword:$('rpCurrent').value,newPassword:$('rpNew').value,confirmPassword:$('rpConfirm').value},'Đã đặt lại mật khẩu')">Đặt lại mật khẩu</button>
  <button onclick="openChangePassword()">Đổi mật khẩu của tôi</button>
- <button class="red" onclick="adminAct({action:'adminEmergencyStop'},'Đã dừng khẩn cấp toàn bộ')">DỪNG KHẨN CẤP TOÀN BỘ</button></div></div></div>
+ <button class="red" onclick="adminAct({action:'adminEmergencyStop'},'Đã tắt toàn bộ, worker tắt theo')">TẮT TOÀN BỘ</button></div></div></div>
  <div class="adminbox"><h3>Nội dung và cấu hình luồng</h3>
  <div class="admingrid"><div><label>Tài khoản</label><select onchange="adminAccount=this.value;renderAdmin()">${adminData.accounts.map(x=>`<option value="${esc(x.email)}" ${x.email===adminAccount?'selected':''}>${esc(x.maskedEmail)} (${esc(x.role)})</option>`).join('')}</select></div>
  <div><label>Luồng</label><select onchange="adminStream=this.value;renderAdmin()"><option value="fb" ${adminStream==='fb'?'selected':''}>Facebook</option><option value="tiktok" ${adminStream==='tiktok'?'selected':''}>TikTok</option></select></div></div>
@@ -727,7 +732,7 @@ function restoreUi(snap,scrollTop){for(const f of snap.fields){const el=$(f.id);
  window.scrollTo({top:scrollTop?0:snap.scrollY})}
 function modalOpen(){return !$('editModal').hidden||!$('cfgModal').hidden||!$('msgModal').hidden}
 function typingNow(){const ae=document.activeElement;return ae&&/^(INPUT|TEXTAREA|SELECT)$/.test(ae.tagName)&&ae.closest('#app')}
-function pill(el,st){el.textContent=st.runState==='running'?'đang chạy':st.mode==='eaa_live'?'gửi thật':'dry-run';el.className='pill '+(st.runState==='running'?'run':st.runState==='stopped'?'stop':'wait')}
+function pill(el,st){el.textContent=st.runState==='running'?'đang chạy':st.runState==='paused'?'tạm dừng':'đã tắt';el.className='pill '+(st.runState==='running'?'run':st.runState==='stopped'?'stop':'wait')}
 function renderNav(){$('navOverview').className='navbtn'+(screen==='overview'?' on':'');
  $('navRun').className='navbtn'+(screen==='run'?' on':'');$('navAdmin').className='navbtn'+(screen==='admin'?' on':'');
  $('headFb').className='folderhead'+(screen==='fb'?' on':'');
@@ -781,7 +786,7 @@ function streamNotifications(key){
 }
 function allNotifications(){
  if(!DATA)return[];
- const items=[{id:'update:2026-12-29-dashboard-notifications',level:'update',title:'Bản cập nhật · Dashboard gọn + Thông báo',detail:'Dashboard chính chỉ giữ trạng thái cần xem. Lỗi gửi, verify Graph, cảnh báo worker/transcript, log hệ thống và bản cập nhật đều nằm ở mục Thông báo này.',at:Date.parse('2026-12-29T13:46:00+07:00'),stream:'Hệ thống'}];
+ const items=[{id:'update:2026-12-29-run-toggle-worker-off',level:'update',title:'Bản cập nhật · Nút Chạy/Tắt tool',detail:'Một nút toggle: đang tắt hiện Chạy tool, đang chạy hiện Tắt tool. Tắt tool là dừng hẳn và tắt worker nghe host; watcher không tự bật lại cho tới khi bấm Chạy tool.',at:Date.parse('2026-12-29T14:41:00+07:00'),stream:'Hệ thống'}];
  for(const k of['fb','tiktok'])items.push(...streamNotifications(k));
  const seenId=new Set();return items.filter(x=>!seenId.has(x.id)&&seenId.add(x.id)).sort((a,b)=>(b.at||0)-(a.at||0));
 }
@@ -822,9 +827,12 @@ function updateLiveBits(){if(!DATA)return;const st=DATA[cur],isFb=cur==='fb';
   da.innerHTML=(hasConfigErr?'⛔ Kẹt khâu gửi. ':'⚠ Worker mất heartbeat. ')+'<button type="button" class="ghost sm" onclick="goScreen(\'notifications\')">Xem thông báo</button>';
  }else{da.hidden=true;da.innerHTML=''}
  const ds=$('dashState');
- if(hasConfigErr&&st.runState!=='running'){ds.textContent='LỖI · ĐÃ DỪNG';ds.className='pill stop'}
- else{ds.textContent=st.runState==='running'?'ĐANG CHẠY':st.runState==='paused'?'TẠM DỪNG':'ĐÃ DỪNG';ds.className='pill '+(st.runState==='running'?'run':st.runState==='stopped'?'stop':'wait')}
- $('dashWorker').innerHTML=(workerAlive?'<span class="st ok">SỐNG</span>':'<span class="st err">CHẾT</span>')+(hbAgeSec!=null?' <span class="dashshort">'+hbAgeSec+'s trước</span>':'');
+ if(hasConfigErr&&st.runState!=='running'){ds.textContent='LỖI · ĐÃ TẮT';ds.className='pill stop'}
+ else{ds.textContent=st.runState==='running'?'ĐANG CHẠY':st.runState==='paused'?'TẠM DỪNG':'ĐÃ TẮT';ds.className='pill '+(st.runState==='running'?'run':st.runState==='stopped'?'stop':'wait')}
+ const workerOff=st.runState==='stopped'||h.workerShouldStop||h.workerDesiredState==='stopped';
+ $('dashWorker').innerHTML=workerOff
+  ?'<span class="st err">'+(workerAlive?'ĐANG TẮT THEO TOOL':'ĐÃ TẮT THEO TOOL')+'</span>'
+  :(workerAlive?'<span class="st ok">SỐNG</span>':'<span class="st err">CHẾT</span>')+(hbAgeSec!=null?' <span class="dashshort">'+hbAgeSec+'s trước</span>':'');
  const tr=st.transcripts[0];
  const trText=tr?String(tr.text||''):'';
  $('dashTr').textContent=tr?('“'+(trText.length>140?trText.slice(0,140)+'…':trText)+'” · '+Math.max(0,Math.round((Date.now()-tr.at)/1000))+'s trước'):'Chưa có transcript.';
@@ -834,7 +842,7 @@ function updateLiveBits(){if(!DATA)return;const st=DATA[cur],isFb=cur==='fb';
  const pendQ=st.queue.filter(q=>q.status==='pending');
  $('dashQueue').textContent='Chờ '+pendQ.length+'/5 · Đã gửi '+st.queue.filter(q=>q.status==='sent').length;
  $('stats').innerHTML=statsHtml(st);
- $('btnRun').disabled=st.runState==='running';$('btnPause').disabled=st.runState!=='running';$('btnStop').disabled=st.runState==='stopped';$('btnReset').disabled=!st.liveUrl;
+ const btnRun=$('btnRun');btnRun.textContent=st.runState==='running'?'⏻ Tắt tool':'▶ Chạy tool';btnRun.className=st.runState==='running'?'red':'';btnRun.setAttribute('aria-pressed',st.runState==='running'?'true':'false');$('btnPause').disabled=st.runState!=='running';$('btnReset').disabled=!st.liveUrl;
  updateNotifBadges();
  if(screen==='notifications')renderNotifications();
 }
@@ -1055,8 +1063,7 @@ ${tbl(qHead,qGroup(qCancel),'Không có comment đã huỷ.')}
 </div></details>`)
 +stepCard(5,'Bước 5 · '+(isFb?'Gửi EAA':'Gửi thật qua worker')+' + log',`
 <p class="connect">${isFb?(st.mode==='eaa_live'?'Đang EAA — Chạy toàn bộ là gửi thật bằng token từng Page, không VIA.':'Đang dry-run mô phỏng, chưa gửi thật.'):st.mode==='eaa_live'?'Đang gửi thật — worker trình duyệt poll hàng đợi và đăng comment bằng profile TikTok đã đăng nhập sẵn.':'Đang dry-run mô phỏng, chưa gửi thật.'}</p>
-<div class="row"><button onclick="act({action:'setRun',state:'running',stream:cur})">▶ Chạy toàn bộ workflow auto</button>
-<button class="red" onclick="act({action:'setRun',state:'stopped',stream:cur})">DỪNG KHẨN CẤP</button>
+<div class="row"><button class="${st.runState==='running'?'red':''}" onclick="toggleRun()">${st.runState==='running'?'⏻ Tắt tool':'▶ Chạy tool'}</button>
 <button class="alt" onclick="clearLogsAsk()">Xoá log</button></div>
 <details class="subsec" id="s5-log" open><summary><span class="n">5.1</span> Bảng log vận hành <span class="chev">›</span></summary><div class="subin">
 <div class="tblcap">Log vận hành <span class="count">${st.logs.length}</span></div>

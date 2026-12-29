@@ -2210,7 +2210,7 @@ test('UI dashboard gọn + Thông báo: lỗi/log/verify gom vào mục riêng, 
   assert.match(html, /Đã thử Page/);
   assert.match(html, /Worker mất heartbeat/);
   assert.match(html, /Transcript chậm/);
-  assert.match(html, /Bản cập nhật · Dashboard gọn \+ Thông báo/);
+  assert.match(html, /Bản cập nhật · Nút Chạy\/Tắt tool/);
   assert.match(html, /markNotificationsRead/);
   // Chữ thừa đã gỡ khỏi dashboard chính
   assert.doesNotMatch(html, /id="dashMode"/);
@@ -2489,4 +2489,42 @@ test('Prompt Gemini + luật cứng: mọi comment kết thúc đúng một dấ
   const fs = await import('node:fs');
   const html = fs.readFileSync(new URL('../index.html', import.meta.url), 'utf8');
   assert.match(html, /Điều kiện bắt buộc:<\/b> mọi comment phải kết thúc bằng đúng một dấu chấm cuối câu/);
+});
+
+test('toggle Chạy/Tắt: tắt hẳn báo worker tắt theo, heartbeat không làm giả sống, chạy lại mới bật worker', async () => {
+  const st = mkStream({ runState: 'running', workerDesiredState: 'running', mode: 'dry_run',
+    liveUrl: 'https://www.facebook.com/page/videos/123456789/', liveObjectId: '123456789',
+    workerLastSeenAt: Date.now(), workerStatus: 'transcript',
+    pages: [mkPage({ verificationStatus: 'verified' })], queue: [mkItem({ id: 'q-toggle' })] });
+  const store = freshStore({ users: {}, data: { 'admin@test.vn': { fb: st, tiktok: T.streamDef('tiktok') } } });
+  const cookie = await login();
+  let r = await call({ action: 'setRun', stream: 'fb', state: 'stopped' }, { cookie });
+  assert.equal(r.code, 200, JSON.stringify(r.json));
+  assert.equal(r.json.fb.runState, 'stopped');
+  assert.equal(r.json.fb.workerDesiredState, 'stopped');
+  assert.equal(r.json.fb.health.workerShouldStop, true);
+  assert.equal(r.json.fb.health.workerStoppedByTool, true);
+  assert.equal(store.state.data['admin@test.vn'].fb.queue[0].status, 'cancelled');
+  const seenBefore = store.state.data['admin@test.vn'].fb.workerLastSeenAt;
+  r = await call({ action: 'workerHeartbeat', key: 'worker-secret', email: 'admin@test.vn', stream: 'fb', status: 'transcript' });
+  assert.equal(r.json.workerShouldStop, true);
+  assert.equal(r.json.config.workerDesiredState, 'stopped');
+  assert.equal(store.state.data['admin@test.vn'].fb.workerLastSeenAt, seenBefore, 'heartbeat khi tắt không cập nhật sống giả');
+  r = await call({ action: 'workerPeek', key: 'worker-secret', email: 'admin@test.vn', stream: 'fb' });
+  assert.equal(r.json.workerShouldStop, true);
+  r = await call({ action: 'workerTranscript', key: 'worker-secret', email: 'admin@test.vn', stream: 'fb', text: 'host đang nói', chunkId: 'chunk-off' });
+  assert.equal(r.json.workerShouldStop, true);
+  assert.equal(r.json.transcriptSaved, false);
+  // Bấm Chạy tool lại: workerDesiredState=running để watcher bật worker.
+  r = await call({ action: 'setRun', stream: 'fb', state: 'running' }, { cookie });
+  assert.equal(r.code, 200, JSON.stringify(r.json));
+  assert.equal(r.json.fb.runState, 'running');
+  assert.equal(r.json.fb.workerDesiredState, 'running');
+  assert.equal(r.json.fb.health.workerShouldStop, false);
+  const fs = await import('node:fs');
+  const html = fs.readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  assert.match(html, /id="btnRun" onclick="toggleRun\(\)">▶ Chạy tool/);
+  assert.match(html, /st\.runState==='running'\?'⏻ Tắt tool':'▶ Chạy tool'/);
+  assert.match(html, /ĐÃ TẮT THEO TOOL/);
+  assert.doesNotMatch(html, /id="btnStop"/);
 });

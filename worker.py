@@ -71,6 +71,24 @@ class ApiError(RuntimeError):
         self.retryable = retryable
 
 
+def payload_should_stop(payload):
+    """Backend báo tool đã tắt hẳn -> worker nghe host phải tự tắt.
+
+    Chỉ 'stopped' mới tắt; 'paused' vẫn nghe CC chờ chạy lại.
+    """
+    if not isinstance(payload, dict):
+        return False
+    if payload.get("workerShouldStop") is True:
+        return True
+    cfg = payload.get("config") if isinstance(payload.get("config"), dict) else {}
+    if cfg.get("workerShouldStop") is True:
+        return True
+    return (payload.get("runState") == "stopped"
+            or payload.get("workerDesiredState") == "stopped"
+            or cfg.get("runState") == "stopped"
+            or cfg.get("workerDesiredState") == "stopped")
+
+
 class WorkerConfig:
     """Cấu hình worker: mặc định < API workerConfig < CLI ghi đè."""
 
@@ -320,13 +338,14 @@ class HeartbeatThread(threading.Thread):
     """Nhịp tim nền cho phiên dài; lỗi heartbeat không bao giờ giết phiên."""
 
     def __init__(self, client, interval_sec, status="running",
-                 on_config=None, base_config=None):
+                 on_config=None, base_config=None, exit_on_stop=True):
         super().__init__(daemon=True, name="worker-heartbeat")
         self.client = client
         self.interval = max(5, int(interval_sec))
         self.status = status
         self.on_config = on_config
         self.base_config = base_config
+        self.exit_on_stop = exit_on_stop
         self._stop_event = threading.Event()
 
     def stop(self):
@@ -336,6 +355,9 @@ class HeartbeatThread(threading.Thread):
         while not self._stop_event.wait(self.interval):
             try:
                 payload = self.client.heartbeat(status=self.status)
+                if self.exit_on_stop and payload_should_stop(payload):
+                    log("Tool đã tắt hẳn — worker nghe host tự tắt theo tool.")
+                    os._exit(0)
                 if payload is not None and self.on_config is not None:
                     self.on_config(WorkerConfig.from_api_payload(
                         payload, base=self.base_config))
@@ -356,7 +378,7 @@ def run_transcript_mode(client, config, source, heartbeat_sec=30,
     """
     state = config_holder if config_holder is not None else {"config": config}
     state["config"] = config
-    stats = {"pushed": 0, "buffered": 0, "dropped": 0}
+    stats = {"pushed": 0, "buffered": 0, "dropped": 0, "stopped_by_tool": False}
     pending = collections.deque()
 
     def apply_config(new_config):
@@ -402,6 +424,10 @@ def run_transcript_mode(client, config, source, heartbeat_sec=30,
             chunk_id = uuid.uuid4().hex
             try:
                 result = client.push_transcript(text, config=state["config"], chunk_id=chunk_id)
+                if payload_should_stop(result):
+                    stats["stopped_by_tool"] = True
+                    log("Tool đã tắt hẳn — worker nghe host dừng, không đẩy transcript nữa.")
+                    break
                 stats["pushed"] += 1
                 log("Đã đẩy transcript (%d ký tự) -> %s"
                     % (len(text), client.sanitize(result)[:200]))
@@ -414,7 +440,8 @@ def run_transcript_mode(client, config, source, heartbeat_sec=30,
                                 getattr(state["config"], "reset_at", 0)))
                 log("Push transcript lỗi, đã đệm để đẩy lại: %s"
                     % client.sanitize(exc))
-        flush_pending()
+        if not stats.get("stopped_by_tool"):
+            flush_pending()
     finally:
         if thread is not None:
             thread.stop()
@@ -742,7 +769,8 @@ def run_tiktok_mode(client, send_real=False, hook=None, poll_sec=10,
     tuyệt đối không thực thi lại (chống comment trùng khi gửi thật).
     """
     stats = {"polled": 0, "executed": 0, "acked": 0, "dry_run": 0,
-             "failed": 0, "needs_review": 0, "ack_pending": 0}
+             "failed": 0, "needs_review": 0, "ack_pending": 0,
+             "stopped_by_tool": False}
     pending_acks = {}   # job_id -> (status, ok, error, external_id)
     executed_ids = set()
     last_heartbeat = 0.0
@@ -774,7 +802,11 @@ def run_tiktok_mode(client, send_real=False, hook=None, poll_sec=10,
         if heartbeat_sec and now - last_heartbeat >= heartbeat_sec:
             last_heartbeat = now
             try:
-                client.heartbeat(status="tiktok-browser")
+                hb = client.heartbeat(status="tiktok-browser")
+                if payload_should_stop(hb):
+                    stats["stopped_by_tool"] = True
+                    log("Tool đã tắt hẳn — worker TikTok tự tắt theo tool.")
+                    break
             except Exception:
                 pass
         flush_acks()
@@ -945,7 +977,10 @@ def main(argv=None, opener=None, environ=None, sleep=time.sleep,
     config = apply_cli_overrides(client.fetch_config(WorkerConfig()), args)
     log("Worker mode=%s stream=%s cấu hình=%s" % (args.mode, stream, config))
     try:
-        client.heartbeat(status=args.mode)
+        hb = client.heartbeat(status=args.mode)
+        if payload_should_stop(hb):
+            log("Tool đang tắt — worker không khởi động, chờ bấm Chạy tool.")
+            return 0
     except Exception:
         pass
 
