@@ -339,7 +339,7 @@ test('Gemini mock: transcript Hido Ludo sinh ai-host bám ý, đúng 2', async (
     assert.match(body.contents[0].parts[0].text, /Hido Ludo/);
     return geminiResponse([calls === 1
       ? 'cj ơi Hido Ludo với Fuller khác nhau sao vậy cj.'
-      : 'chỉ định khác nhau là e chọn theo tình trạng nào vậy cj.']);
+      : 'chỉ định này hợp tình trạng nào vậy cj.']);
   });
   const transcript = 'Hido Ludo thì em này là Fuller, em này là H.I., nó khác nhau hết và chỉ định khác nhau hết, Ludo sử dụng để bù đắp thể tích trên mô';
   const made = await T.genQueue(st, transcript, 'auto-stt', { count: 20 });
@@ -491,12 +491,12 @@ test('handler: workerTranscript dùng autoCommentsPerChunk + dispatch queue cũ;
   const cookie = await login();
   await call({ action: 'saveAutoSettings', stream: 'fb', autoCommentsPerChunk: 20, commentsPerTranscript: 20, autoApprove: true }, { cookie });
   await call({ action: 'setRun', stream: 'fb', state: 'running' }, { cookie });
-  const short = await call({ action: 'workerTranscript', key: 'worker-secret', email: 'admin@test.vn', stream: 'fb', text: 'giá hôm nay giảm nhiều chị ơi' });
+  const short = await call({ action: 'workerTranscript', key: 'worker-secret', email: 'admin@test.vn', stream: 'fb', resetAt: store.state.data['admin@test.vn'].fb.resetAt, text: 'giá hôm nay giảm nhiều chị ơi' });
   assert.equal(short.code, 200);
   assert.equal(short.json.made.length, 1, 'transcript ngắn sinh 1');
   assert.equal(short.json.config.autoCommentsPerChunk, 2, 'cấu hình cũ 20 kẹp về trần 2');
   assert.equal(short.json.config.commentsPerTranscript, 2);
-  const r = await call({ action: 'workerTranscript', key: 'worker-secret', email: 'admin@test.vn', stream: 'fb', text: 'giá hôm nay giảm nhiều chị ơi, ưu đãi còn bao nhiêu, ship về tỉnh mất mấy ngày và có freeship không chị' });
+  const r = await call({ action: 'workerTranscript', key: 'worker-secret', email: 'admin@test.vn', stream: 'fb', resetAt: store.state.data['admin@test.vn'].fb.resetAt, text: 'giá hôm nay giảm nhiều chị ơi, ưu đãi còn bao nhiêu, ship về tỉnh mất mấy ngày và có freeship không chị' });
   assert.equal(r.code, 200);
   assert.equal(r.json.made.length, 2, 'transcript dài/nhiều ý sinh 2, không vượt trần');
   // ép item tới giờ rồi cron quét
@@ -1427,13 +1427,13 @@ test('24/12 phong cách: prompt/validator đa dạng cấu trúc, xưng hô, tee
     page: mkPage({ personaVoice: 'chi-35' }),
     recentComments: ['may combo nay nhieu v.'],
   });
-  for (const phrase of ['mỗi comment khác nhau 100%', 'xưng “chị”, gọi host “em”',
+  for (const phrase of ['mỗi comment khác nhau về cách mở/cách hỏi', 'xưng “chị”, gọi host “em”',
     'KHÓA VAI XƯNG HÔ', 'khoảng 1 lần/lô',
     'không trộn persona Page khác', 'mỗi Page giữ một cặp xưng hô cố định',
-    'có giá cho hs sv k chị.']) assert.match(prompt, new RegExp(phrase.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')), phrase);
+    'hỏi giá/ưu đãi tối đa 1 trong 5']) assert.match(prompt, new RegExp(phrase.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')), phrase);
   const page = mkPage({ personaVoice: 'chi-35' });
   const good = T.validateAiComments({ comments: [
-    'mày chị thưa vs trổ đỏ, combo này em sửa đc k.',
+    'mày chị thưa vs trổ đỏ, combo này hợp trường hợp của chị k em.',
     'trước chị làm chỗ khác bị trổ xanh, đang ngó phun xăm bên em nè.',
   ] }, { text: 'Phun xăm mày combo hôm nay ưu đãi, sửa mày trổ đỏ và dặm lại.', count: 2, page });
   assert.equal(good.ok, true, JSON.stringify(good));
@@ -1756,12 +1756,16 @@ test('OTP email ưu tiên Brevo khi cấu hình, gửi được tới admin ngo�
   }
 });
 test('saveSession autoStart: dán link đủ điều kiện tự chạy; thiếu Page/kho báo rõ không chạy', async () => {
-  const fb = mkStream({ bankRatio: 0, pages: [mkPage({ graphId: '111222333', verificationStatus: 'verified' })] });
+  const fb = mkStream({ bankRatio: 50, bank: [{ id: 'b1', text: 'gia nay con giam k cj.', enabled: true, used: false }], pages: [mkPage({ graphId: '111222333', verificationStatus: 'verified', sentCount: 7 })], queue: [{ id: 'old', status: 'sent', text: 'cũ', qc: { score: 90 }, createdAt: Date.now() - 1000, sentAt: Date.now() - 500 }], transcripts: [{ id: 't-old', text: 'cũ' }], logs: [{ id: 'l-old', message: 'cũ' }] });
   const store = freshStore({ users: {}, data: { 'admin@test.vn': { fb, tiktok: T.streamDef('tiktok') } } });
   const cookie = await login();
   let r = await call({ action: 'saveSession', stream: 'fb', autoStart: true, liveUrl: 'https://www.facebook.com/seoulcenter/videos/1844255770028180' }, { cookie });
   assert.equal(r.json.autoStarted, true); assert.equal(r.json.liveObjectId, '1844255770028180');
   assert.ok(r.json.liveTitle); assert.equal(store.state.data['admin@test.vn'].fb.runState, 'running');
+  assert.equal(r.json.clearedFlow.queue, 1); assert.equal(store.state.data['admin@test.vn'].fb.queue.length, 0);
+  assert.equal(store.state.data['admin@test.vn'].fb.transcripts.length, 0);
+  assert.equal(store.state.data['admin@test.vn'].fb.pages[0].sentCount, 0);
+  assert.equal(store.state.data['admin@test.vn'].fb.bankRatio, 50); assert.equal(store.state.data['admin@test.vn'].fb.bank.length, 1);
   const fb2 = mkStream({ bankRatio: 50, pages: [] });
   const store2 = freshStore({ users: {}, data: { 'admin@test.vn': { fb: fb2, tiktok: T.streamDef('tiktok') } } });
   const cookie2 = await login();
@@ -1802,13 +1806,13 @@ test('savedAt: mọi mục lưu đều ghi thời gian + persona mặc định l
   assert.ok(st.rules.at(-1).updatedAt > 0);
 });
 test('resetSession: xóa comment chờ/transcript/log cũ, giữ Page/kho/phiên live, chạy lại; transcript cũ bị chặn', async () => {
-  const page = mkPage({ graphId: '111222333', verificationStatus: 'verified' });
-  const fb = mkStream({ bankRatio: 50, runState: 'paused',
+  const page = mkPage({ graphId: '111222333', verificationStatus: 'verified', sentCount: 9, lastUsedAt: 123 });
+  const fb = mkStream({ bankRatio: 50, runState: 'paused', hostCount: 4, bankCount: 3, lastPageIdx: 0,
     liveUrl: 'https://www.facebook.com/thammyvienseoulcenter/videos/1350941010496540',
     liveObjectId: '1350941010496540', liveTitle: 'Seoul Center', pages: [page],
     bank: [{ id: 'b1', text: 'gia nay con giam k cj.', enabled: true, used: false }],
     queue: [
-      { id: 'q1', status: 'pending', text: 'comment chờ cũ', pageId: page.id, createdAt: 1, scheduledAt: Date.now() + 60000 },
+      { id: 'q1', status: 'pending', text: 'comment chờ cũ', pageId: page.id, createdAt: Date.now() - 1000, scheduledAt: Date.now() + 60000 },
       { id: 'q2', status: 'sent', text: 'comment đã đăng', pageId: page.id, createdAt: Date.now() - 1000, sentAt: Date.now() - 500 },
     ],
     transcripts: [{ id: 't1', text: 'transcript cũ', at: 1, source: 'auto-stt' }],
@@ -1825,13 +1829,14 @@ test('resetSession: xóa comment chờ/transcript/log cũ, giữ Page/kho/phiên
   const st = store.state.data['admin@test.vn'].fb;
   assert.equal(st.runState, 'running');
   assert.equal(st.resetAt, r.json.resetAt);
-  assert.deepEqual(st.queue.map(q => q.id), ['q2']); // đã đăng giữ nguyên, không xóa công khai
+  assert.deepEqual(st.queue, []); // luồng cũ trong tool bị xóa toàn bộ, comment công khai không bị xóa
   assert.equal(st.transcripts.length, 0);
   assert.equal(st.logs.length, 1);
   assert.match(st.logs[0].message, /Đã đặt lại lúc/);
   assert.equal(st.pages.length, 1);
   assert.equal(st.bank.length, 1);
   assert.equal(st.liveObjectId, '1350941010496540');
+  assert.equal(st.pages[0].sentCount, 0); assert.equal(st.hostCount, 0); assert.equal(st.bankCount, 0);
   // Transcript sinh trước mốc đặt lại bị chặn; transcript mới qua được.
   const stale = await call({ action: 'workerTranscript', key: 'worker-secret', email: 'admin@test.vn', stream: 'fb', text: 'host nói đoạn cũ trước reset', resetAt: 0 }, { cookie });
   assert.equal(stale.json.skipped, true);
@@ -1901,27 +1906,17 @@ test('25/12 tạm dừng: vẫn lưu CC mới nhất, không sinh/gửi; chạy 
   st.queue.push(mkItem({ id: 'old-pending', createdAt: Date.now() - 60000, scheduledAt: Date.now() + 60000 }));
   r = await call({ action: 'setRun', stream: 'fb', state: 'running' }, { cookie });
   st = store.state.data['admin@test.vn'].fb;
-  assert.equal(st.queue.find(q => q.id === 'old-pending').status, 'cancelled');
+  assert.equal(st.queue.length, 0); // chạy lại mặc định xóa luồng cũ
   assert.ok(st.resetAt > 0);
 });
-test('QC comment: câu vô nghĩa “hoặc vs dạ khác nhau” bị chặn, câu cụ thể đạt', async () => {
-  const page = mkPage({ id: 'qc-page', graphId: '1489669244239999', personaVoice: 'tung-lam' });
-  const bad = T.qcComment('hoặc vs dạ khác nhau sao v b.', {
-    transcript: 'Hoặc là mình chọn combo phun xăm mày, dạ chị nghe em nói hai gói khác nhau',
-    page, recentComments: [],
-  });
-  assert.equal(bad.pass, false);
-  assert.ok(bad.score < T.QC_THRESHOLD, JSON.stringify(bad));
-  assert.match(bad.reasons.join('; '), /so sánh mơ hồ|thiếu chủ thể/);
-  const good = T.qcComment('mk sợ đau nên phun xăm mày có bị sưng hay kiêng gì k b.', {
-    transcript: 'Phun xăm mày combo hôm nay, làm xong có sưng và kiêng gì không',
-    page, recentComments: [],
-  });
+test('luật cứng thay QC điểm: chỉ chặn 8 trắng/lặp ý/trần giá, không chấm điểm', async () => {
+  const page = mkPage({ id: 'qc-page', graphId: '1489669244239999', personaVoice: 'sinh-vien' });
+  const good = T.qcComment('e sợ đau nên phun xăm mày có bị sưng hay kiêng gì k cj.', {
+    transcript: 'Phun xăm mày combo hôm nay', page, recentComments: [] });
   assert.equal(good.pass, true, JSON.stringify(good));
-  assert.ok(good.score >= T.QC_THRESHOLD);
-  // Pending cũ vô nghĩa bị QC chặn ngay trước dispatch, không gọi Graph.
+  // Pending chứa 8 trắng bị chặn ngay trước dispatch, không gọi Graph.
   const st = mkStream({ mode: 'eaa_live', liveObjectId: '123456789', pages: [page] });
-  const item = mkItem({ pageId: page.id, pageName: 'Trịnh Tú Uyên', text: 'hoặc vs dạ khác nhau sao v b.', transcript: 'combo phun xăm mày khác nhau' });
+  const item = mkItem({ pageId: page.id, pageName: 'Trịnh Tú Uyên', text: 'e sợ làm 8 trắng xong da mỏng đi cj.', transcript: 'deal 8 trắng hôm nay' });
   delete item.qc;
   st.queue = [item];
   let called = 0; T.setFetch(async () => { called++; return { ok: true, json: async () => ({ id: 'x' }) }; });
@@ -1929,13 +1924,164 @@ test('QC comment: câu vô nghĩa “hoặc vs dạ khác nhau” bị chặn, c
   T.setFetch(null);
   assert.equal(r.cancelled, true); assert.equal(called, 0);
   assert.equal(item.status, 'cancelled'); assert.equal(item.qc.pass, false);
-  assert.match(item.error, /QC \d+\/70 chặn/);
 });
-test('QC comment: genQueue chỉ đưa comment đạt QC vào pending kèm điểm/lý do', async () => {
+test('genQueue đưa comment qua luật cứng vào pending kèm ý định', async () => {
   const st = mkStream({ bankRatio: 0, spacingMin: 120, spacingMax: 120, pages: [mkPage()] });
   const made = await T.genQueue(st, 'Phun xăm mày combo hôm nay ưu đãi, làm xong bao lâu bong và kiêng gì vậy', 'host', { count: 1 });
   assert.equal(made.length, 1);
   assert.equal(made[0].qc.pass, true);
-  assert.ok(made[0].qc.score >= T.QC_THRESHOLD);
-  assert.ok(made[0].qc.reasons.length > 0);
+  assert.ok(made[0].qc.intent);
+});
+
+test('thuật ngữ STT: comment chứa 8 trắng bị QC chặn bỏ, không tự đoán sửa', () => {
+  const page = mkPage();
+  const c1 = T.normalize('e sinh viên sợ làm dịch vụ 8 trắng này xong da bị mỏng yếu đi cj', null, page);
+  assert.match(c1, /8 trắng/, 'normalize không tự đoán sửa thành tắm trắng');
+  const bad = T.qcComment(c1, {
+    transcript: 'host nói dịch vụ 8 trắng nhau thai cừu ưu đãi', page, recentComments: [] });
+  assert.equal(bad.pass, false); assert.match(bad.reasons.join(';'), /STT nghe sai|8 trắng/);
+  const v = T.validateAiComments({ comments: ['e sợ làm 8 trắng xong da mỏng đi cj.'] },
+    { text: 'host nói 8 trắng nhau thai cừu', count: 1, page });
+  assert.equal(v.ok, false); assert.match(v.error, /STT nghe sai|bỏ comment/);
+  // ủ trắng là thuật ngữ thật khi host nói ủ trắng: không chặn
+  assert.equal(T.strangeServiceTermError('ủ trắng body có kiêng nắng k cj.', 'host nói ủ trắng body'), '');
+  assert.ok(T.strangeServiceTermError('làm ủ trắng có rát k cj.', 'host nói tắm trắng nhau thai'));
+});
+
+test('đa dạng ý định: hỏi giá tối đa 1/5, không lặp ý liên tiếp', () => {
+  assert.equal(T.commentAspect('b ơi giá này còn giảm nữa k ạ'), 'price');
+  assert.notEqual(T.commentAspect('sau tắm trắng có kiêng nắng nhiu kh em'), 'price');
+  assert.notEqual(T.commentAspect('e sinh viên sợ tắm trắng xong da mỏng đi cj'), 'price');
+  const recent = ['chị ơi giá này còn giảm nữa không ạ'];
+  assert.match(T.intentGateError('ưu đãi hôm nay còn bao nhiêu vậy chị', recent), /hỏi giá|liên tiếp/);
+  assert.equal(T.intentGateError('sau tắm trắng kiêng nắng bao lâu vậy chị', recent), '');
+  assert.match(T.intentGateError('kiêng makeup mấy ngày vậy chị', ['sau làm kiêng gì vậy chị']), /liên tiếp/);
+  const page = mkPage();
+  const qc = T.qcComment('b ơi giá này còn giảm nữa k ạ.', {
+    transcript: 'ưu đãi tắm trắng hôm nay', page,
+    recentComments: ['da e khô làm tắm trắng có rát k cj.', 'giá tắm trắng hôm nay sao vậy chị.'] });
+  assert.equal(qc.pass, false);
+});
+
+test('học cấu trúc kho: profile ý định/mở đầu và mẫu xoay vòng không lặp', () => {
+  const bank = [
+    'giá tắm trắng hôm nay bao nhiêu vậy chị', 'sau tắm trắng kiêng nắng mấy ngày chị',
+    'e ở tỉnh xa chi nhánh nào gần vậy cj', 'mk mới làm tắm trắng hôm qua da mềm ghê b',
+    'đặt lịch cuối tuần còn suất không chị', 'quy trình tắm trắng gồm mấy bước vậy chị',
+    'làm tắm trắng mấy buổi thì thấy sáng da chị', 'bạn e làm rồi khen da đều màu nè cj',
+  ].map((text, i) => ({ id: 'b' + i, text, enabled: true, used: false, updatedAt: i }));
+  const pr = T.bankStructureProfile(bank);
+  assert.equal(pr.total, 8); assert.ok(pr.byIntent.price >= 1);
+  assert.ok(pr.avgWords > 3); assert.ok(Array.isArray(pr.topOpenings));
+  const { examples } = T.pickBankStructureExamples(bank, ['giá này còn giảm nữa không chị'], 6);
+  assert.ok(examples.length >= 4);
+  assert.ok(!examples.some(ex => ex.intent === 'price'), 'giá đầy trần thì mẫu không đưa ý giá');
+  const openings = examples.map(ex => ex.opening);
+  assert.equal(new Set(openings).size, openings.length, 'mẫu không lặp mở đầu');
+  const prompt = T.buildGeminiPrompt({ text: 'host nói tắm trắng nhau thai cừu', count: 1,
+    recentComments: ['giá này còn giảm nữa không chị'], pages: [mkPage()], page: mkPage(), bank });
+  assert.match(prompt, /Mẫu cấu trúc học từ kho/);
+  assert.match(prompt, /hỏi giá\/ưu đãi tối đa 1 trong 5/);
+  assert.match(prompt, /8 trắng/);
+});
+
+test('resolveFbUrl + verifyFbLiveObject: thử ứng viên redirect/HTML và kiểm chứng Graph fields=id', async () => {
+  const fb = mkStream({ bankRatio: 0, mode: 'eaa_live', pages: [mkPage({ graphId: '111222333', verificationStatus: 'verified' })] });
+  const store = freshStore({ users: {}, data: { 'admin@test.vn': { fb, tiktok: T.streamDef('tiktok') } } });
+  const cookie = await login();
+  T.setFetch(async (url) => {
+    const s = String(url);
+    if (s.includes('facebook.com/share/v/1EjqQPoYK4')) {
+      return { ok: true, status: 302, headers: { get: k => k.toLowerCase() === 'location' ? 'https://www.facebook.com/thammyvienseoulcenter/videos/1816722812950998/' : '' } };
+    }
+    if (s.includes('facebook.com/thammyvienseoulcenter/videos/1816722812950998')) {
+      return { ok: true, status: 200, url: s, headers: { get: () => '' }, text: async () => '<html><meta property="og:url" content="https://www.facebook.com/thammyvienseoulcenter/videos/1816722812950998/"><script>{"post_id":"1922022405637912"}</script></html>' };
+    }
+    if (s.includes('graph.facebook.com/v21.0/1816722812950998?fields=id')) {
+      return { ok: false, status: 400, json: async () => ({ error: { code: 100, error_subcode: 33, message: "Unsupported post request. Object with ID '1816722812950998' does not exist" } }) };
+    }
+    if (s.includes('graph.facebook.com/v21.0/1922022405637912?fields=id')) {
+      return { ok: true, status: 200, json: async () => ({ id: '1922022405637912' }) };
+    }
+    throw Error('unexpected fetch: ' + s);
+  });
+  try {
+    const r = await call({ action: 'saveSession', stream: 'fb', autoStart: true, liveUrl: 'https://www.facebook.com/share/v/1EjqQPoYK4/' }, { cookie });
+    assert.equal(r.code, 200);
+    assert.equal(r.json.autoStarted, true);
+    assert.equal(r.json.liveObjectId, '1922022405637912');
+    assert.equal(r.json.fb.liveObjectVerifyStatus, 'verified');
+    assert.equal(r.json.fb.liveObjectVerifyTrace.length, 2);
+    assert.equal(r.json.fb.liveObjectVerifyTrace[0].ok, false);
+    assert.equal(r.json.fb.liveObjectVerifyTrace[1].ok, true);
+    assert.match(r.json.fb.liveObjectVerifyReason, /1922022405637912/);
+  } finally { T.setFetch(null); }
+});
+
+test('saveSession: chặn autoStart khi Graph GET fields=id thất bại cho mọi ứng viên', async () => {
+  const fb = mkStream({ bankRatio: 0, mode: 'eaa_live', pages: [mkPage({ graphId: '111222333', verificationStatus: 'verified' })] });
+  const store = freshStore({ users: {}, data: { 'admin@test.vn': { fb, tiktok: T.streamDef('tiktok') } } });
+  const cookie = await login();
+  T.setFetch(async (url) => {
+    const s = String(url);
+    if (s.includes('graph.facebook.com/')) {
+      return { ok: false, status: 400, json: async () => ({ error: { code: 100, error_subcode: 33, message: "Unsupported post request. Object with ID '1816722812950998' does not exist" } }) };
+    }
+    return { ok: true, status: 200, url: s, headers: { get: () => '' }, text: async () => '<html></html>' };
+  });
+  try {
+    const r = await call({ action: 'saveSession', stream: 'fb', autoStart: true, liveUrl: 'https://www.facebook.com/thammyvienseoulcenter/videos/1816722812950998/' }, { cookie });
+    assert.equal(r.code, 200);
+    assert.equal(r.json.autoStarted, false);
+    assert.equal(store.state.data['admin@test.vn'].fb.runState, 'stopped');
+    assert.equal(r.json.fb.liveObjectVerifyStatus, 'failed');
+    assert.ok(r.json.missing.some(m => m.includes('không load/comment được')));
+  } finally { T.setFetch(null); }
+});
+
+test('dispatch: lỗi Graph 100/33 dừng dispatch, không retry đốt attempts, ghi lastDispatchError và chặn setRun', async () => {
+  const page = mkPage({ graphId: '111222333', verificationStatus: 'verified' });
+  const item = mkItem({ pageId: page.id, pageName: page.name });
+  const fb = mkStream({ mode: 'eaa_live', runState: 'running', liveUrl: 'https://www.facebook.com/videos/1816722812950998', liveObjectId: '1816722812950998', pages: [page], queue: [item] });
+  const store = freshStore({ users: {}, data: { 'admin@test.vn': { fb, tiktok: T.streamDef('tiktok') } } });
+  const cookie = await login();
+  T.setFetch(async () => ({
+    ok: false, status: 400,
+    json: async () => ({ error: { code: 100, error_subcode: 33, message: "Unsupported post request. Object with ID '1816722812950998' does not exist" } }),
+  }));
+  try {
+    const res = await T.dispatch(store.state.data['admin@test.vn'].fb, store.state.data['admin@test.vn'].fb.queue[0]);
+    assert.equal(res.stopped, true);
+    assert.equal(res.configError, true);
+    const st = store.state.data['admin@test.vn'].fb;
+    assert.equal(st.runState, 'stopped');
+    assert.equal(st.queue[0].status, 'failed');
+    assert.equal(st.queue[0].attempts, 1);
+    assert.equal(st.lastDispatchError.code, 100);
+    assert.equal(st.lastDispatchError.subcode, 33);
+    assert.equal(st.lastDispatchError.configError, true);
+    assert.equal(st.liveObjectVerifyStatus, 'failed');
+    const blocked = await call({ action: 'setRun', stream: 'fb', state: 'running' }, { cookie });
+    assert.equal(blocked.code, 400);
+    assert.match(blocked.json.error, /không comment được/);
+  } finally { T.setFetch(null); }
+});
+
+test('pubStream health: báo workerAlive, tuổi heartbeat, cảnh báo >180s, transcript cuối và lastDispatchError', () => {
+  const tNow = Date.now();
+  const st = mkStream({
+    runState: 'running',
+    workerLastSeenAt: tNow - 200e3,
+    transcripts: [{ id: 't1', text: 'host nói', at: tNow - 30e3, source: 'auto-stt' }],
+    lastDispatchError: { at: tNow - 10e3, code: 100, subcode: 33, message: 'Unsupported post request', configError: true },
+    liveObjectVerifyStatus: 'failed',
+    liveObjectVerifyError: 'Graph 100/33',
+  });
+  const pub = T.pubStream(st);
+  assert.equal(pub.health.workerAlive, false);
+  assert.ok(pub.health.workerHeartbeatAgeSec >= 199);
+  assert.equal(pub.health.workerStale180, true);
+  assert.equal(pub.health.lastTranscriptAt, st.transcripts[0].at);
+  assert.equal(pub.health.lastDispatchError.code, 100);
+  assert.equal(pub.health.liveObjectVerifyStatus, 'failed');
 });

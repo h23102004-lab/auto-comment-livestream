@@ -188,3 +188,13 @@ Thiếu AUTH_SECRET/TOKEN_KEY server trả 503; đặt mật khẩu lần đầu
 - Đổi mật khẩu: nhập mật khẩu hiện tại + mật khẩu mới trong ô password; server hash scrypt, thu hồi session cũ và phát session mới. Admin reset mật khẩu tài khoản khác phải nhập lại mật khẩu admin.
 - Admin CRUD tài khoản (tạo, phân quyền admin/user, khóa/mở, xóa tài khoản không thuộc cấu hình hệ thống), Page/token dạng che, kho comment, prompt/persona/rules, Gemini/model/key dạng che, hàng chờ/log, tỉ lệ kho/host và dừng khẩn cấp toàn bộ.
 - Mọi thao tác admin ghi audit log. Trước mỗi chỉnh sửa admin, hệ thống lưu snapshot phiên bản đã loại bỏ mật khẩu/token/API key rõ; khôi phục tạo phiên bản mới và giữ nguyên secret hiện tại, không xóa lịch sử.
+
+## Tự khởi động worker (29/12/2026)
+Hook Muse `auto-cmt-worker-watcher` poll 30s chạy `scripts/worker_watcher.py`:
+đọc phiên bằng action `workerPeek` (chỉ đọc, không giả heartbeat), phiên FB
+`running` + có liveUrl mà không có worker đúng email/url (hoặc heartbeat cũ
+>180s) thì tự khởi động `worker.py` bằng venv `~/workspace/.venv-yt`, khóa từ
+`.env.worker.local`, `YTDLP_NO_CHECK_CERT=1`. Chống trùng bằng flock + kiểm
+tra tiến trình, cooldown 120s, tối đa 5 lần/giờ/url. Log:
+`/tmp/auto-cmt-watcher.log`, `/tmp/auto-cmt-worker-auto.log`. Chỉ FB; TikTok
+cần profile trình duyệt đăng nhập sẵn nên chưa tự khởi động.

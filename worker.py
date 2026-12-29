@@ -36,6 +36,7 @@ trong `ps`), không ghi vào log. Không token/mật khẩu nào nằm trong cod
 """
 import argparse
 import collections
+import http.client
 import importlib
 import json
 import os
@@ -208,7 +209,7 @@ class ApiClient:
         for attempt in range(retries + 1):
             req = urllib.request.Request(
                 self.api + "/api/app", data=data,
-                headers={"Content-Type": "application/json"})
+                headers={"Content-Type": "application/json", "Accept-Encoding": "identity"})
             try:
                 with self.opener(req, timeout=self.timeout) as resp:
                     payload = json.loads(resp.read().decode("utf-8") or "{}")
@@ -230,7 +231,7 @@ class ApiClient:
                     status=exc.code, retryable=retryable)
                 if not retryable:
                     raise last_error
-            except (urllib.error.URLError, OSError, TimeoutError) as exc:
+            except (urllib.error.URLError, OSError, TimeoutError, http.client.IncompleteRead) as exc:
                 last_error = ApiError(
                     self.sanitize("API %s lỗi mạng: %s" % (action, exc)),
                     retryable=True)
