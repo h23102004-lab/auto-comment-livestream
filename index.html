@@ -829,7 +829,7 @@ function updateLiveBits(){if(!DATA)return;const st=DATA[cur],isFb=cur==='fb';
  const trText=tr?String(tr.text||''):'';
  $('dashTr').textContent=tr?('“'+(trText.length>140?trText.slice(0,140)+'…':trText)+'” · '+Math.max(0,Math.round((Date.now()-tr.at)/1000))+'s trước'):'Chưa có transcript.';
  const nx=nextPending(st);
- $('dashNext').innerHTML=nx?esc((nx.pageName||'chưa gán Page')+' · “'+nx.text+'”'):'Không có comment chờ.';
+ $('dashNext').innerHTML=nx?esc(((nx.pageName||(nx.suggestedPageName?nx.suggestedPageName+' (dự kiến)':'chưa gán Page')))+' · “'+nx.text+'”'):'Không có comment chờ.';
  $('dashCd').textContent=nx?fmtCountdown((nx.scheduledAt||0)-Date.now()):'—';
  const pendQ=st.queue.filter(q=>q.status==='pending');
  $('dashQueue').textContent='Chờ '+pendQ.length+'/5 · Đã gửi '+st.queue.filter(q=>q.status==='sent').length;
@@ -927,7 +927,7 @@ const ruleRows=(st.rules||[]).map(r=>`<tr><td>${esc(r.fromText)}</td><td>${(r.to
 <td><span class="st ${r.enabled?'ok':'off'}">${r.enabled?'Mở':'Tắt'}</span><br><span class="muted">${r.updatedAt?'Đã lưu '+fmtSavedAt(r.updatedAt):'Đã lưu trong bảng'}</span></td>
 <td class="act"><button class="alt sm" onclick="editRule('${r.id}')">Sửa</button>
 <button class="red sm" onclick="deleteRuleAsk('${r.id}')">Xoá</button></td></tr>`).join('');
-const qRow=q=>`<tr><td><b>${esc(q.pageName||'chưa gán')}</b></td>
+const qRow=q=>`<tr><td><b>${esc(q.pageName||(q.suggestedPageName?q.suggestedPageName+' (dự kiến)':'chưa gán'))}</b>${q.status==='pending'?'<br><span class="muted">gán Page lúc gửi</span>':''}</td>
 <td><span class="st src">${q.source==='bank'?'Kho':'Theo host'}</span></td>
 <td><span class="st ${q.status==='sent'?'ok':q.status==='pending'?'wait':'off'}">${q.status}</span></td>
 <td class="num">${q.scheduledAt?new Date(q.scheduledAt).toLocaleTimeString('vi-VN'):''}<br><span class="muted">giãn ${q.gapSec||''}s</span></td>
@@ -1021,6 +1021,7 @@ ${tbl([['Giờ','num'],['Nguồn'],['Nội dung host nói']],trRows,'Chưa có t
 <p class="connect">Nhận transcript Bước 2 → trộn ${st.bankRatio}% kho / ${100-st.bankRatio}% host, không lặp kho, persona hiểu biết thấp, cấm thuật ngữ hoá học → xếp Bước 4.</p>
 <details class="subsec" id="s3-prompt" data-save-form open><summary><span class="n">3.0</span> Prompt Gemini <span class="chev">›</span></summary><div class="subin">
 ${savedLine('Prompt Gemini',savedAtOf(st,'ai'),'Prompt này nạp vào Gemini cùng dịch vụ cố định, persona, kho và transcript host. Sửa xong bấm Lưu Prompt Gemini.')}
+<p class="muted"><b>Điều kiện bắt buộc:</b> mọi comment phải kết thúc bằng đúng một dấu chấm cuối câu (.). Luật cứng hệ thống tự kiểm tra/chuẩn hoá trước khi xếp hàng gửi.</p>
 <label>Prompt Gemini tùy chỉnh</label>
 <textarea id="geminiPrompt" data-save-field rows="8" style="width:100%">${esc(st.geminiPrompt||st.geminiPromptDefault||'')}</textarea>
 <div class="row"><button data-save-button onclick="saveGeminiPrompt()">Lưu Prompt Gemini</button>
@@ -1036,7 +1037,13 @@ ${tbl([['Từ gốc'],['Cách viết thay — chọn ngẫu nhiên'],['Trạng t
 <div class="row" style="margin-top:8px"><input id="preview" placeholder="Xem trước chuẩn hoá, vd: Chị ơi em không được?"><button class="alt" onclick="previewNorm()">Xem trước</button></div>
 <p class="muted" id="previewOut"></p></div></details>`)
 +stepCard(4,'Bước 4 · Hàng đợi luân phiên giãn cách',`
-<p class="connect">Nhận comment Bước 3 → Page luân phiên, giãn ${st.spacingMin}–${st.spacingMax} giây, giới hạn ${st.hourlyLimit}/giờ, chống trùng → Bước 5. Khi đang chạy, comment tới giờ tự được gửi.</p>
+<p class="connect">Nhận comment Bước 3 → giãn ${st.spacingMin}–${st.spacingMax} giây, giới hạn ${st.hourlyLimit}/giờ, chống trùng → Bước 5. Page chỉ gán lúc tới lượt gửi; comment chờ không khóa Page/tài khoản.</p>
+<div class="subsec" style="padding:12px"><b>4.0 Hủy comment chờ theo thời gian</b>
+<p class="muted">Comment pending quá thời gian này sẽ tự hủy. Chỉ hủy comment — không mất lượt gửi, quota hay cooldown của Page; Page vẫn giữ lượt cho comment tiếp theo.</p>
+<div class="row"><label>Phút <input id="pendingCancelMin" data-save-field type="number" min="0" max="60" value="${Math.floor((st.pendingCancelAfterSec||300)/60)}"></label>
+<label>Giây <input id="pendingCancelSec" data-save-field type="number" min="0" max="59" value="${(st.pendingCancelAfterSec||300)%60}"></label>
+<button data-save-button onclick="savePendingCancel()">Lưu thời gian hủy</button></div>
+<p class="muted">Đang áp dụng: <b>${Math.floor((st.pendingCancelAfterSec||300)/60)} phút ${(st.pendingCancelAfterSec||300)%60} giây</b>. Nên đặt lớn hơn giãn tối đa ${st.spacingMax} giây để comment kịp tới lượt gửi.</p></div>
 <div class="tblcap">⏳ Chờ gửi <span class="count">${qPend.length}</span></div>
 ${tbl(qHead,qGroup(qPend),'Không có comment chờ gửi.')}
 <button class="alt" onclick="act({action:'dispatchDue',stream:cur})">Gửi các comment tới giờ</button>
@@ -1105,6 +1112,7 @@ async function saveServiceFocus(){const list=collectServiceFocusList();await act
 async function saveBankSettings(){const payload={action:'saveBankSettings',stream:cur,text:$('bank').value,bankRatio:+$('ratio').value,mode:$('mode').value,spacingMin:+$('spacingMin').value,spacingMax:+$('spacingMax').value,hourlyLimit:+$('hourly').value};
  clearDirty(['bank','ratio','mode','spacingMin','spacingMax','hourly']);await act(payload,'Đã lưu kho comment + tỉ lệ/cài đặt')}
 async function saveRatio(){await act({action:'saveSettings',stream:cur,bankRatio:+$('ratio').value},'Đã lưu tỉ lệ kho '+$('ratio').value+'%')}
+async function savePendingCancel(){const sec=Math.max(30,Math.min(3600,(+$('pendingCancelMin').value||0)*60+(+$('pendingCancelSec').value||0)));clearDirty(['pendingCancelMin','pendingCancelSec']);await act({action:'saveSettings',stream:cur,pendingCancelAfterSec:sec},'Đã lưu hủy comment chờ sau '+Math.floor(sec/60)+' phút '+(sec%60)+' giây')}
 function saveAuto(){clearDirty(['chunkSec','stt','perChunk','perTr','lower','autoApprove']);act({action:'saveAutoSettings',stream:cur,autoChunkSec:+$('chunkSec').value,autoSttEngine:$('stt').value,autoCommentsPerChunk:Math.min(2,Math.max(1,+$('perChunk').value||2)),commentsPerTranscript:Math.min(2,Math.max(1,+$('perTr').value||2)),lowercaseStart:$('lower').checked,autoApprove:$('autoApprove').checked},'Đã lưu cấu hình worker')}
 function addManual(){const text=$('manual').value;clearDirty(['manual']);act({action:'addTranscript',stream:cur,text})}
 function addRule(){const payload={action:'saveRule',stream:cur,fromText:$('ruleFrom').value,toText:$('ruleTo').value};

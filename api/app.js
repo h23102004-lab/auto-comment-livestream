@@ -36,14 +36,15 @@ const MAX_ATTEMPTS = 3;
 const CLAIM_LEASE_MS = 5 * 60e3;      // dispatching quá hạn này coi như crash -> thu hồi
 const WORKER_LEASE_MS = 2 * 60e3;     // lease cho worker TikTok pull
 const RATIO_WINDOW = 20;
-const OVERDUE_MS = 60e3; // tới giờ gửi quá 60s chưa gửi được -> hủy, tránh comment cũ lệch ngữ cảnh
-const QUEUE_TTL_MS = 5 * 60e3; // comment chờ thực tế tối đa 5 phút từ lúc sinh
-const QUEUE_SCHEDULE_HORIZON_MS = 4.5 * 60e3; // chỉ sinh khi comment cuối hẹn trong 4,5 phút
+const DEFAULT_PENDING_CANCEL_AFTER_SEC = 300; // mặc định hủy comment pending sau 5 phút
+const MIN_PENDING_CANCEL_AFTER_SEC = 30;
+const MAX_PENDING_CANCEL_AFTER_SEC = 3600;
+const QUEUE_TTL_MS = DEFAULT_PENDING_CANCEL_AFTER_SEC * 1000; // tương thích export/test cũ
 const GRAPH_TIMEOUT_MS = 10000;
 const MAX_PAGES = 200;              // quy mô dự kiến ~80 Page, chừa trần an toàn
 const MAX_BANK = 5000;
 const MAX_PENDING = 5;              // chị chốt: hàng đợi giữ tối đa 5 comment chờ
-const BACKLOG_HORIZON_MS = QUEUE_SCHEDULE_HORIZON_MS;
+const BACKLOG_HORIZON_MS = QUEUE_TTL_MS; // mặc định; genQueue dùng pendingCancelAfterSec của luồng
 const COORD_PAGE_LEASE_MS = 10 * 60e3; // giữ Page đích cho 1 tài khoản trên 1 live; hết hạn tự nhả
 const COORD_TRANSCRIPT_WINDOW_MS = 90e3; // cùng transcript/worker lặp trong cửa sổ này chỉ sinh 1 lần/tài khoản
 const COORD_CONTENT_WINDOW_MS = 30 * 60e3; // chống trùng nội dung giữa các tài khoản cùng live // không hẹn comment xa hơn 12 phút (host đã đổi chủ đề)              // tỉ lệ kho/host tính trên cửa sổ gần nhất, không cộng dồn vĩnh viễn
@@ -299,10 +300,14 @@ const DEFAULT_GEMINI_PROMPT = [
   'Luôn bám dịch vụ cố định đã setup và nội dung host vừa nói; host nói giá thì ưu tiên hỏi trải nghiệm, quy trình, đau/sưng, kết quả, chăm sóc sau làm hoặc đặt lịch.',
   'Hỏi giá tối đa 1/5 comment, không lặp ý/cấu trúc với comment gần đây.',
   'Giữ đúng persona, cặp xưng hô và kiểu gõ của Page; không tự tư vấn, báo giá hay trả lời thay host.',
+  'ĐIỀU KIỆN BẮT BUỘC: mọi comment phải kết thúc bằng đúng một dấu chấm cuối câu (.).',
 ].join('\n');
+const GEMINI_PERIOD_RULE = 'ĐIỀU KIỆN BẮT BUỘC: mọi comment phải kết thúc bằng đúng một dấu chấm cuối câu (.).';
 function normalizeGeminiPrompt(v) {
-  const text = String(v || '').trim().slice(0, 4000);
-  return text || DEFAULT_GEMINI_PROMPT;
+  let text = String(v || '').trim().slice(0, 4000);
+  if (!text) return DEFAULT_GEMINI_PROMPT;
+  if (!/dấu chấm cuối câu/i.test(text)) text = (text + '\n' + GEMINI_PERIOD_RULE).slice(0, 4000);
+  return text;
 }
 function streamDef(platform) {
   return {
@@ -310,7 +315,7 @@ function streamDef(platform) {
     liveObjectVerifyStatus: 'unverified', liveObjectVerifyError: '', liveObjectVerifyAt: 0, liveObjectVerifyReason: '', liveObjectVerifyTrace: [],
     lastDispatchError: null,
     runState: 'stopped', mode: 'dry_run', bankRatio: 50, bank: [], bankUpdatedAt: 0, pages: [],
-    queue: [], transcripts: [], logs: [], spacingMin: 45, spacingMax: 90, hourlyLimit: 30,
+    queue: [], transcripts: [], logs: [], spacingMin: 45, spacingMax: 90, hourlyLimit: 30, pendingCancelAfterSec: DEFAULT_PENDING_CANCEL_AFTER_SEC,
     lastPageIdx: -1, hostCount: 0, bankCount: 0, sessionStartedAt: 0, lastScheduledAt: 0, resetAt: 0,
     autoApprove: true, autoChunkSec: 20, autoSttEngine: 'faster-whisper', autoCommentsPerChunk: 2,
     commentsPerTranscript: 2, lowercaseStart: true, speed: 1,
@@ -341,6 +346,46 @@ function ruleVariants(r) {
   const v = parseVariants(r?.toVariants?.length ? r.toVariants : r?.toText);
   return v.length ? v : [String(r?.toText || '')].filter(Boolean);
 }
+function normalizePendingCancelAfterSec(v) {
+  const n = Math.round(Number(v));
+  return Number.isFinite(n) && n > 0
+    ? Math.max(MIN_PENDING_CANCEL_AFTER_SEC, Math.min(MAX_PENDING_CANCEL_AFTER_SEC, n))
+    : DEFAULT_PENDING_CANCEL_AFTER_SEC;
+}
+function pendingCancelAfterMs(st) { return normalizePendingCancelAfterSec(st?.pendingCancelAfterSec) * 1000; }
+function formatPendingCancelAfter(sec) {
+  sec = normalizePendingCancelAfterSec(sec);
+  const m = Math.floor(sec / 60), r = sec % 60;
+  return m && r ? `${m} phút ${r} giây` : m ? `${m} phút` : `${r} giây`;
+}
+function pendingExpiresAt(st, q) {
+  if (Number(q?.expiresAt || 0)) return Number(q.expiresAt);
+  const starts = [q?.createdAt || 0, q?.scheduledAt || 0].filter(Boolean);
+  return (starts.length ? Math.min(...starts) : now()) + pendingCancelAfterMs(st);
+}
+function cancelPendingComment(st, q, at, error) {
+  // Chỉ hủy chính comment. Không chạm sentCount/cooldown/lastUsedAt/
+  // lastAssignedAt/quota của Page: Page vẫn giữ nguyên lượt cho comment sau.
+  if (q.pageId && !q.suggestedPageId) { q.suggestedPageId = q.pageId; q.suggestedPageName = q.pageName || ''; }
+  q.status = 'cancelled'; q.failedAt = at; q.claimedAt = 0; q.claimId = ''; q.claimExpiresAt = 0; q.retryAt = 0;
+  q.pageId = null; q.pageName = '';
+  if (q.coordination) q.coordination = { ...q.coordination, graphId: '', username: '', targetKey: '' };
+  q.error = error;
+  return q;
+}
+function cancelExpiredPending(st, at = now()) {
+  let count = 0;
+  for (const q of st.queue || []) {
+    if (q.status !== 'pending') continue;
+    const dueAt = Math.max(q.scheduledAt || 0, q.retryAt || 0);
+    if (q.createdAt && at > pendingExpiresAt(st, q) && at >= dueAt) {
+      cancelPendingComment(st, q, at,
+        `Comment chờ quá ${formatPendingCancelAfter(st.pendingCancelAfterSec)}, tự hủy comment (không mất lượt Page)`);
+      count++;
+    }
+  }
+  return count;
+}
 function pruneStream(st, at = now()) {
   // queue: pending quá 24h -> failed (hết hạn); terminal giữ tối đa 200 và 7 ngày; tổng cap 600
   for (const q of st.queue) {
@@ -351,21 +396,12 @@ function pruneStream(st, at = now()) {
       q.error = 'Claim hết hạn, kết quả gửi không rõ — kiểm tra live trước khi gửi lại tay';
       log(st, 'warn', `Comment kẹt dispatching chuyển failed (không tự gửi lại): “${q.text}”`);
     }
-    if (q.status === 'pending' && q.createdAt && q.createdAt < at - QUEUE_TTL_MS) {
-      q.status = 'cancelled'; q.failedAt = at; q.error = 'Comment chờ quá 5 phút, tự hủy để không lệch ngữ cảnh host';
-    }
-    if (q.status === 'pending' && Math.max(q.scheduledAt || 0, q.retryAt || 0)
-        && Math.max(q.scheduledAt || 0, q.retryAt || 0) < at - OVERDUE_MS) {
-      q.status = 'cancelled'; q.failedAt = at; q.error = 'Quá giờ gửi hơn 60 giây, tự hủy để không gửi comment cũ';
-    }
-    if (q.status === 'pending' && q.scheduledAt && q.scheduledAt < at - 24 * 3600e3) {
-      q.status = 'failed'; q.failedAt = at; q.error = q.error || 'Hết hạn chờ (>24h)';
-    }
   }
+  cancelExpiredPending(st, at);
   const pendingSorted = st.queue.filter(q => q.status === 'pending')
     .sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
   for (const q of pendingSorted.slice(0, Math.max(0, pendingSorted.length - MAX_PENDING))) {
-    q.status = 'cancelled'; q.failedAt = at; q.error = 'Hàng đợi vượt tối đa 5 comment chờ, hủy comment cũ nhất';
+    cancelPendingComment(st, q, at, 'Hàng đợi vượt tối đa 5 comment chờ, hủy comment cũ nhất (không mất lượt Page)');
   }
   const live = st.queue.filter(q => q.status === 'pending' || q.status === 'dispatching');
   const terminal = st.queue.filter(q => q.status !== 'pending' && q.status !== 'dispatching')
@@ -387,6 +423,14 @@ function ws(s, email) {
     st.autoCommentsPerChunk = clampCommentLimit(st.autoCommentsPerChunk);
     st.commentsPerTranscript = clampCommentLimit(st.commentsPerTranscript);
     st.geminiModel = validGeminiModel(st.geminiModel);
+    st.pendingCancelAfterSec = normalizePendingCancelAfterSec(st.pendingCancelAfterSec);
+    for (const q of st.queue || []) {
+      if (q.status !== 'pending') continue;
+      if (q.pageId && !q.suggestedPageId) { q.suggestedPageId = q.pageId; q.suggestedPageName = q.pageName || ''; }
+      q.pageId = null; q.pageName = '';
+      if (q.coordination) q.coordination = { ...q.coordination, graphId: '', username: '', targetKey: '' };
+      q.expiresAt ||= (q.createdAt || now()) + pendingCancelAfterMs(st);
+    }
     st.serviceFocus = normalizeServiceFocus(st.serviceFocus);
     syncServiceFocus(st);
     st.geminiPrompt = normalizeGeminiPrompt(st.geminiPrompt);
@@ -1065,8 +1109,10 @@ function itemIdentityKeys(st, item) {
   if (item.coordination?.username) keys.add('username:' + item.coordination.username);
   if (item.pageId) keys.add('id:' + item.pageId);
   if (item.pageName) keys.add('name:' + textKey(item.pageName));
+  if (item.status === 'pending' && item.suggestedPageId) keys.add('id:' + item.suggestedPageId);
+  if (item.status === 'pending' && item.suggestedPageName) keys.add('name:' + textKey(item.suggestedPageName));
   const stream = item._stream || st;
-  const mapped = (stream?.pages || []).find(p => p.id === item.pageId);
+  const mapped = (stream?.pages || []).find(p => p.id === (item.pageId || (item.status === 'pending' ? item.suggestedPageId : null)));
   for (const key of pageIdentityKeys(mapped, platform)) keys.add(key);
   return keys;
 }
@@ -1130,15 +1176,13 @@ function recheckBeforeDispatch(st, item, ctx = null) {
   if (isRecentDuplicateText(item.text, precedingTexts)
     || pendingOthers.slice(-RECENT_DUPLICATE_WINDOW)
       .some(q => isRecentDuplicateText(item.text, [q.text]))) {
-    item.status = 'cancelled'; item.failedAt = now(); item.claimedAt = 0; item.retryAt = 0;
-    item.error = 'Chống lặp: trùng/gần trùng ý hoặc câu với comment gần đây/đang chờ — huỷ trước khi gửi';
+    cancelPendingComment(st, item, now(), 'Chống lặp: trùng/gần trùng ý hoặc câu với comment gần đây/đang chờ — huỷ comment trước khi gửi (không mất lượt Page)');
     log(st, 'warn', `${item.error}: “${item.text}”`);
     return { cancelled: true, duplicateContent: true, error: item.error };
   }
   const intentError = intentGateError(item.text, precedingTexts);
   if (intentError) {
-    item.status = 'cancelled'; item.failedAt = now(); item.claimedAt = 0; item.retryAt = 0;
-    item.error = `Chống lặp ý trước khi gửi: ${intentError}`;
+    cancelPendingComment(st, item, now(), `Chống lặp ý trước khi gửi: ${intentError} (không mất lượt Page)`);
     log(st, 'warn', `${item.error}: “${item.text}”`);
     return { cancelled: true, duplicateContent: true, error: item.error };
   }
@@ -1157,16 +1201,15 @@ function avoidRepeatPageBeforeDispatch(st, item, assignedPage, ctx = null) {
   if (!alternatives.length) return { page: assignedPage }; // không còn Page khả dụng khác
   const compatible = alternatives.filter(page => !pronounRoleError(item.text, page));
   if (!compatible.length) {
-    item.status = 'cancelled'; item.failedAt = now(); item.claimedAt = 0; item.retryAt = 0;
-    item.error = `Chống lặp Page: ${assignedPage.name} vừa gửi comment trước, Page khác không hợp xưng hô của câu này — huỷ để không gửi 2 comment liên tiếp cùng Page`;
+    cancelPendingComment(st, item, now(),
+      `Chống lặp Page: ${assignedPage.name} vừa gửi comment trước, Page khác không hợp xưng hô của câu này — huỷ comment để không gửi 2 comment liên tiếp cùng Page (không mất lượt Page)`);
     log(st, 'warn', `${item.error}: “${item.text}”`);
     return { cancelled: true, duplicatePage: true, error: item.error };
   }
   const nextPage = choosePageForComment(st, compatible, preceding);
   item.triedPageIds = [...new Set([...(item.triedPageIds || []), assignedPage.id].filter(Boolean))];
   if (ctx) releaseCoordinationLease(ctx, assignedPage);
-  item.pageId = nextPage.id; item.pageName = nextPage.name;
-  nextPage.lastAssignedAt = now();
+  item.pageId = nextPage.id; item.pageName = nextPage.name; item.suggestedPageId = nextPage.id; item.suggestedPageName = nextPage.name;
   item.error = '';
   log(st, 'info', `Chống lặp Page: ${assignedPage.name} vừa gửi comment trước, gán lại ${nextPage.name}.`);
   return { page: nextPage, reassigned: true };
@@ -2226,6 +2269,7 @@ function qcComment(text, { transcript = '', recentTranscripts = [], recentCommen
   const hard = [];
   const { effective } = qcTranscriptContext(transcript || '', recentTranscripts);
   const intent = commentAspect(raw);
+  if (!raw.endsWith('.') || raw.endsWith('..')) hard.push('comment phải kết thúc bằng đúng một dấu chấm cuối câu');
   const termError = strangeServiceTermError(raw, effective);
   if (termError) hard.push(termError);
   const intentError = intentGateError(raw, recentComments);
@@ -2369,6 +2413,7 @@ function buildGeminiPrompt({ text, count, recentTranscripts = [], recentComments
     'Mỗi comment chỉ hỏi đúng một ý/thực thể host vừa nói trong transcript mới nhất. Nếu transcript mới nhất chỉ là CTA nhưng ngữ cảnh gần đây có dịch vụ/sản phẩm/giá/ưu đãi cụ thể, hỏi đúng thực thể/ý trong ngữ cảnh đó.',
     'Persona hiểu biết thấp VỀ DỊCH VỤ/SẢN PHẨM/QUY TRÌNH/GIÁ/ĐIỀU KIỆN ÁP DỤNG: hỏi ngây ngô nhưng có ích, ví dụ dịch vụ hợp da/trường hợp nào, làm mấy buổi, có đau hay kiêng gì không, giá áp dụng điều kiện nào, khác dòng kia chỗ nào, bao lâu thấy kết quả. Không bịa thông tin ngoài transcript/ngữ cảnh.',
     'CTA vận hành live không phải chủ đề: inbox, comment, thả tim, chia sẻ, còn thắc mắc gì không, cần tư vấn/hỗ trợ thêm, nhanh tay đăng ký. Nếu transcript chỉ có CTA và ngữ cảnh gần đây không có dịch vụ/sản phẩm/giá/ưu đãi/ý cụ thể thì trả {"comments":[]} để SKIP. Tuyệt đối không hỏi tào lao thao tác ai cũng biết như “inbox hỗ trợ là sao”, “có cần inbox không”, “comment là sao”, “hỗ trợ là sao”.',
+    GEMINI_PERIOD_RULE,
     'Phong cách: ngắn, tự nhiên như khách thật gõ nhanh, thân thiện chân thành, không mỉa mai, không khen rỗng. Thường không dùng teencode quá nhiều vì nhìn giả: mỗi comment chỉ khoảng 1–3 viết tắt/teencode nhẹ tùy độ dài và kiểu gõ Page, phần còn lại viết gần đúng chính tả, dễ đọc; không viết tắt mọi từ, không bỏ dấu toàn câu theo mặc định, không dùng chuỗi khó đọc kiểu “lm s hêts”. Page tắt vừa cũng chỉ thỉnh thoảng tắt hơn, không phải mọi comment. Giữ kiểu gõ cố định của Page, kết thúc bằng dấu chấm.',
     `Viết tắt đời thường được chọn đúng ngữ cảnh: ${COMMON_ABBREVIATIONS.join('; ')}. Chỉ chọn vài từ hợp câu, không nhồi danh sách này vào một comment.`,
     'Không lặp cấu trúc câu, cách mở hay ý định với comment gần đây; mỗi comment khác nhau về cách mở/cách hỏi. Không biến mọi câu thành “… là sao cj.” Đa dạng diễn đạt giữa các Page: cùng một dịch vụ, mỗi Page hỏi một góc và một cấu trúc khác nhau.',
@@ -2668,9 +2713,9 @@ async function genQueue(st, text, source, opts = {}) {
   const spacingMaxSec = Math.max(st.spacingMin || 45, st.spacingMax || 90);
   const projectedLastAt = Math.max(now(), horizon) + count * spacingMaxSec * 1000;
   // Chỉ sinh khi sắp tới lượt gửi: còn chỗ cho trọn lô mới trong trần 5
-  // và comment cuối hẹn trong 4,5 phút. Với giãn 120s, lô 2 comment hẹn
-  // +2/+4 phút nên không bị hạn chờ 5 phút hủy trước giờ gửi.
-  if (pendingNow.length + count > MAX_PENDING || projectedLastAt > now() + BACKLOG_HORIZON_MS) {
+  // và comment cuối hẹn trước hạn hủy pending đã setup (chừa 30s đệm).
+  const horizonMs = Math.max(spacingMaxSec * 1000, pendingCancelAfterMs(st) - 30e3);
+  if (pendingNow.length + count > MAX_PENDING || projectedLastAt > now() + horizonMs) {
     // Sinh (1 chunk/15-30s) nhanh hơn gửi (giãn 45-90s) thì backlog phình vô hạn,
     // comment hẹn 1 tiếng sau mới gửi sẽ lạc chủ đề host. Dừng sinh tới khi hàng chờ rút.
     if (!st.lastBacklogLogAt || now() - st.lastBacklogLogAt > 60e3) {
@@ -2721,12 +2766,10 @@ async function genQueue(st, text, source, opts = {}) {
     const page = pages.length
       ? choosePageForComment(st, pages, queueSequenceItems(st, ctx))
       : null;
-    if (page) {
-      page.lastAssignedAt = now() + n; st.lastPageIdx = st.pages.indexOf(page);
-      // Giữ lease ngay trước khi sinh (Gemini async) để tài khoản kia không
-      // giành Page này giữa chừng; hạn lease cập nhật lại khi xếp hàng.
-      if (ctx && !reserveCoordinationPage(ctx, page, {})) continue;
-    }
+    // Page ở khâu sinh chỉ là gợi ý persona. Không khóa Page, không lease,
+    // không cập nhật lastAssignedAt: comment pending bị hủy theo thời gian
+    // thì Page vẫn nguyên lượt/quota/cooldown cho comment tiếp theo.
+    if (page) st.lastPageIdx = st.pages.indexOf(page);
     let txt = '', src = '', generationSource = '', qc = null;
     if (!hostAnalysis.hasCta && shouldUseBank(st)) {
       const avail = st.bank.filter(b => b.enabled && !b.used)
@@ -2786,15 +2829,14 @@ async function genQueue(st, text, source, opts = {}) {
     }
     st.lastScheduledAt = scheduledAt;
     const item = {
-      id: id(), text: txt, source: src, generationSource, pageId: page?.id || null, pageName: page?.name || '',
-      status: 'pending', approved: st.autoApprove !== false, createdAt: now(), scheduledAt, gapSec: gap,
+      id: id(), text: txt, source: src, generationSource, pageId: null, pageName: '',
+      suggestedPageId: page?.id || null, suggestedPageName: page?.name || '',
+      status: 'pending', approved: st.autoApprove !== false, createdAt: now(), scheduledAt,
+      expiresAt: now() + pendingCancelAfterMs(st), gapSec: gap,
       transcript: String(text || '').slice(0, 500), qc, externalId: '', error: '', attempts: 0,
       idempotencyKey: id(),
-      coordination: ctx && page ? { platform: ctx.platform, liveKey: ctx.liveKey, liveId: ctx.liveId, graphId: page.graphId || '', username: ctx.platform === 'tiktok' ? tiktokUsername(page) : '', targetKey: pageCoordKey(page, ctx.platform), ownerLabel: ctx.ownerLabel } : undefined,
+      coordination: ctx ? { platform: ctx.platform, liveKey: ctx.liveKey, liveId: ctx.liveId, graphId: '', username: '', targetKey: '', ownerLabel: ctx.ownerLabel } : undefined,
     };
-    if (ctx && page && !reserveCoordinationPage(ctx, page, {
-      itemId: item.id, expiresAt: Math.max(now() + COORD_PAGE_LEASE_MS, scheduledAt + CLAIM_LEASE_MS),
-    })) continue; // lease vừa bị tài khoản khác giữ trong cùng lượt xử lý
     st.queue.push(item); made.push(item);
   }
   const win = ratioWindow(st);
@@ -2805,7 +2847,7 @@ async function genQueue(st, text, source, opts = {}) {
   log(st, made.length ? 'ok' : 'warn', `Transcript (${source}/${sourceSummary}) → ${made.length} comment: ` + made.map(m => m.text).join(' '));
   if (!pages.length && made.length) log(st, 'warn', 'Chưa có Page/tài khoản bật — comment chờ gán Page');
   if (ctx && made.length)
-    log(st, 'info', `Điều phối cùng live ${ctx.liveKey}: ${ctx.ownerLabel} giữ ${[...new Set(made.map(m => m.coordination?.username ? '@' + m.coordination.username : m.pageName).filter(Boolean))].join(', ') || 'chưa gán đích'}`);
+    log(st, 'info', `Điều phối cùng live ${ctx.liveKey}: ${ctx.ownerLabel} sinh ${made.length} comment pending (Page chỉ gán lúc dispatch)`);
   return made;
 }
 
@@ -2819,11 +2861,36 @@ function failItem(st, item, message) {
     return { error: item.error, failed: true };
   }
   const backoffSec = Math.min(300, 60 * 2 ** ((item.attempts || 1) - 1));
-  item.status = 'pending';
+  item.status = 'pending'; unassignPendingPage(item);
   item.retryAt = now() + backoffSec * 1000;
   item.scheduledAt = Math.max(item.scheduledAt || 0, item.retryAt);
   log(st, 'error', `Gửi lỗi (lần ${item.attempts}/${MAX_ATTEMPTS}, thử lại sau ${backoffSec}s): ${item.error}`);
   return { error: item.error, retryAt: item.retryAt };
+}
+function assignPageAtDispatch(st, item, ctx = null, { excludePageIds = [] } = {}) {
+  // Page thật chỉ gán tại dispatch/claim. Ưu tiên Page gợi ý lúc sinh nếu
+  // còn khả dụng + hợp xưng hô + không lặp Page vừa gửi; nếu không, chọn
+  // Page khác. Không cập nhật lastAssignedAt/quota/cooldown ở bước gán.
+  const available = availablePagesForItem(st, item, ctx, { excludePageIds })
+    .filter(page => !pronounRoleError(item.text, page));
+  if (!available.length) return null;
+  const preceding = precedingSentItems(st, item, ctx);
+  const last = preceding[preceding.length - 1];
+  const notLast = last ? available.filter(page =>
+    !identityOverlap(pageIdentityKeys(page, st.platform), itemIdentityKeys(st, last))) : available;
+  const pool = notLast.length ? notLast : available;
+  const suggested = pool.find(page => page.id === item.suggestedPageId);
+  const page = suggested || choosePageForComment(st, pool, preceding);
+  if (!page) return null;
+  item.pageId = page.id; item.pageName = page.name;
+  item.suggestedPageId = page.id; item.suggestedPageName = page.name;
+  return page;
+}
+function unassignPendingPage(item, suggestedPage = null) {
+  if (suggestedPage) { item.suggestedPageId = suggestedPage.id; item.suggestedPageName = suggestedPage.name; }
+  else if (item.pageId && !item.suggestedPageId) { item.suggestedPageId = item.pageId; item.suggestedPageName = item.pageName || ''; }
+  item.pageId = null; item.pageName = '';
+  if (item.coordination) item.coordination = { ...item.coordination, graphId: '', username: '', targetKey: '' };
 }
 async function dispatch(st, item, opts = {}) {
   const saveFn = opts.save || (async () => {});
@@ -2835,83 +2902,31 @@ async function dispatch(st, item, opts = {}) {
   if (item.approved === false && !opts.force) return { held: true };
   if (item.retryAt && item.retryAt > now() && !opts.force) return { postponed: true, retryAt: item.retryAt };
   if (st.platform === 'tiktok') return { waitingWorker: true }; // TikTok chỉ worker trình duyệt pull/ack, nút tay không giành job/đốt attempts
-  // Page tắt sau khi xếp hàng -> huỷ, không gửi; item chưa có Page -> gán Page đang bật
-  let assignedPage = st.pages.find(p => p.id === item.pageId);
-  if (item.pageId && (!assignedPage || !assignedPage.enabled)) {
-    item.status = 'cancelled'; item.failedAt = now();
-    item.error = assignedPage ? 'Page đã tắt trước khi gửi' : 'Page đã bị xoá trước khi gửi';
-    return { cancelled: true, error: item.error };
-  }
-  if (item.createdAt && item.createdAt < now() - QUEUE_TTL_MS) {
-    item.status = 'cancelled'; item.failedAt = now();
-    item.error = 'Comment chờ quá 5 phút, tự hủy để không lệch ngữ cảnh host';
-    return { cancelled: true, error: item.error };
-  }
-  if (assignedPage && pronounRoleError(item.text, assignedPage)) {
-    item.status = 'cancelled'; item.failedAt = now();
-    item.error = pronounRoleError(item.text, assignedPage);
-    return { cancelled: true, error: item.error };
-  }
-  // Kiểm tra lại trùng ý/câu ngay trước dispatch, kể cả QC lúc sinh đã đạt:
-  // comment khác có thể đã gửi chen vào sau khi item này vào hàng đợi.
+  // Hủy theo thời gian trước khi gán Page: chỉ mất comment, Page không
+  // mất lượt/quota/cooldown. Page tắt/xóa/cooldown cũng không hủy comment;
+  // tới dispatch sẽ gán Page khả dụng khác, chưa có thì chờ tới hạn hủy.
+  if (item.pageId && !item.suggestedPageId) { item.suggestedPageId = item.pageId; item.suggestedPageName = item.pageName || ''; }
+  unassignPendingPage(item);
+  cancelExpiredPending(st);
+  if (item.status === 'cancelled') return { cancelled: true, expired: true, error: item.error };
   const duplicateRecheck = recheckBeforeDispatch(st, item, ctx);
   if (duplicateRecheck) return duplicateRecheck;
-  // Comment pending cũ (trước QC) hoặc vừa sửa tay: chấm lại trước khi gửi.
   if (!item.qc?.pass) {
+    const suggestedPage = st.pages.find(p => p.id === item.suggestedPageId) || null;
     const qc = qcComment(item.text, {
-      transcript: item.transcript || '', page: assignedPage, source: item.source || 'host',
+      transcript: item.transcript || '', page: suggestedPage, source: item.source || 'host',
       recentComments: precedingSentItems(st, item, ctx).map(q => q.text),
     });
     item.qc = qc;
     if (!qc.pass) {
-      item.status = 'cancelled'; item.failedAt = now();
-      item.error = `Luật cứng chặn trước khi gửi: ${qc.reasons.join('; ')}`;
+      cancelPendingComment(st, item, now(), `Luật cứng chặn trước khi gửi: ${qc.reasons.join('; ')}`);
       log(st, 'warn', `Luật cứng chặn comment pending cũ: “${item.text}” · ${item.error}`);
       return { cancelled: true, error: item.error, qc };
     }
   }
-  if (ctx && assignedPage) {
-    const lease = activeLease(ctx, pageCoordKey(assignedPage, ctx.platform));
-    if (lease && lease.ownerId !== ctx.ownerId) {
-      // Lease của mình đã hết hạn và tài khoản kia đã giữ Page này: gán lại
-      // Page khác trong pool, không claim/gửi trùng Graph Page ID.
-      const replacement = choosePageForComment(st,
-        availablePagesForItem(st, item, ctx, { excludePageIds: [assignedPage.id] })
-          .filter(p => !pronounRoleError(item.text, p)),
-        precedingSentItems(st, item, ctx));
-      if (!replacement) {
-        item.scheduledAt = now() + 30e3; item.retryAt = item.scheduledAt;
-        item.error = `Page ${assignedPage.name} đang được ${lease.ownerLabel} giữ trên cùng live — chờ lease hết hạn hoặc bật thêm Page`;
-        log(st, 'warn', `Điều phối cùng live: hoãn comment, ${item.error}`);
-        return { postponed: true, coordination: true, error: item.error, retryAt: item.retryAt };
-      }
-      log(st, 'info', `Điều phối cùng live: ${assignedPage.name} đang do ${lease.ownerLabel} giữ, gán lại ${replacement.name} cho ${ctx.ownerLabel}`);
-      assignedPage = replacement; item.pageId = replacement.id; item.pageName = replacement.name;
-      replacement.lastAssignedAt = now();
-    }
-  }
-  if (!assignedPage) {
-    const available = availablePagesForItem(st, item, ctx);
-    assignedPage = choosePageForComment(st,
-      available.filter(p => !pronounRoleError(item.text, p)),
-      precedingSentItems(st, item, ctx));
-    if (!assignedPage && st.mode === 'eaa_live' && st.platform === 'facebook')
-      return { postponed: true, error: available.length
-        ? 'Chưa có Page khả dụng hợp xưng hô của comment để gán'
-        : 'Chưa có Page bật để gán' }; // không đốt attempts
-    if (assignedPage) {
-      item.pageId = assignedPage.id; item.pageName = assignedPage.name;
-      assignedPage.lastAssignedAt = now();
-    }
-  }
-  // Page vừa gửi comment ngay trước thì gán Page khác (nếu còn Page khả
-  // dụng hợp xưng hô), không để một Page xuất hiện 2 lần liên tiếp.
-  const repeatCheck = avoidRepeatPageBeforeDispatch(st, item, assignedPage, ctx);
-  if (repeatCheck.cancelled) return repeatCheck;
-  assignedPage = repeatCheck.page;
-  const sentHour = st.queue.filter(q => q.status === 'sent' && q.sentMode !== 'dry_run'
+  const sentHourPre = st.queue.filter(q => q.status === 'sent' && q.sentMode !== 'dry_run'
     && q.sentAt > now() - 3600e3).length;
-  if (sentHour >= st.hourlyLimit) { item.error = 'Đạt giới hạn/giờ'; return { postponed: true }; }
+  if (sentHourPre >= st.hourlyLimit) { item.error = 'Đạt giới hạn/giờ'; return { postponed: true }; }
   if (ctx) {
     const limits = coordinationLimits(ctx);
     const globalQueue = coordinationQueue(ctx);
@@ -2920,8 +2935,7 @@ async function dispatch(st, item, opts = {}) {
       && isNearDuplicateText(item.text, q.text)
       && ((q.createdAt || 0) < (item.createdAt || 0) || q.status !== 'pending'));
     if (duplicate) {
-      item.status = 'cancelled'; item.failedAt = now();
-      item.error = `Trùng nội dung với ${duplicate._ownerLabel} trên cùng live — huỷ để không đăng trùng`;
+      cancelPendingComment(st, item, now(), `Trùng nội dung với ${duplicate._ownerLabel} trên cùng live — huỷ comment để không đăng trùng (không mất lượt Page)`);
       log(st, 'warn', `Điều phối cùng live: ${item.error}: “${item.text}”`);
       return { cancelled: true, coordination: true, error: item.error };
     }
@@ -2941,21 +2955,35 @@ async function dispatch(st, item, opts = {}) {
       item.error = `Chờ giãn cách toàn cục ${limits.spacingSec}s trên cùng live`;
       return { postponed: true, coordination: true, error: item.error, retryAt: item.retryAt };
     }
-    if (assignedPage && !reserveCoordinationPage(ctx, assignedPage, {
+  }
+  let assignedPage = assignPageAtDispatch(st, item, ctx);
+  if (!assignedPage) {
+    const available = availablePagesForItem(st, item, ctx);
+    item.error = available.length
+      ? 'Chưa có Page khả dụng hợp xưng hô của comment để gán lúc gửi'
+      : 'Chưa có Page bật để gán lúc gửi';
+    return { postponed: true, coordination: !!ctx, error: item.error }; // chờ Page khác hoặc hạn hủy theo thời gian
+  }
+  if (ctx && assignedPage) {
+    if (!reserveCoordinationPage(ctx, assignedPage, {
       itemId: item.id, expiresAt: now() + CLAIM_LEASE_MS,
     })) {
+      unassignPendingPage(item, assignedPage);
       item.scheduledAt = now() + 30e3; item.retryAt = item.scheduledAt;
-      item.error = 'Page đích vừa được tài khoản khác giữ trên cùng live — hoãn để gán lại';
+      item.error = 'Page đích vừa được tài khoản khác giữ trên cùng live — hoãn để gán lại lúc gửi';
       return { postponed: true, coordination: true, error: item.error, retryAt: item.retryAt };
     }
-    item.coordination = { platform: ctx.platform, liveKey: ctx.liveKey, liveId: ctx.liveId, graphId: assignedPage?.graphId || '', username: ctx.platform === 'tiktok' ? tiktokUsername(assignedPage) : '', targetKey: assignedPage ? pageCoordKey(assignedPage, ctx.platform) : '', ownerLabel: ctx.ownerLabel };
+    item.coordination = { platform: ctx.platform, liveKey: ctx.liveKey, liveId: ctx.liveId, graphId: assignedPage.graphId || '', username: '', targetKey: pageCoordKey(assignedPage, ctx.platform), ownerLabel: ctx.ownerLabel };
   }
+  const sentHour = st.queue.filter(q => q.status === 'sent' && q.sentMode !== 'dry_run'
+    && q.sentAt > now() - 3600e3).length;
+  if (sentHour >= st.hourlyLimit) { item.error = 'Đạt giới hạn/giờ'; return { postponed: true }; }
   // Claim + lưu TRƯỚC khi gọi Graph: crash/race sau bước này không gửi trùng lặng lẽ
   item.status = 'dispatching'; item.claimedAt = now(); item.claimId = id();
   item.attempts = (item.attempts || 0) + 1;
   item.idempotencyKey ||= item.id;
   try { await saveFn(); } catch (e) {
-    item.status = 'pending'; item.attempts--; item.claimedAt = 0;
+    item.status = 'pending'; item.attempts--; item.claimedAt = 0; unassignPendingPage(item);
     return { error: 'Không lưu được claim, chưa gửi: ' + String(e.message || e) };
   }
   try {
@@ -3039,7 +3067,7 @@ async function dispatch(st, item, opts = {}) {
       if (ctx && pg) releaseCoordinationLease(ctx, pg);
       item.status = 'pending'; item.claimedAt = 0;
       item.attempts = Math.max(0, (item.attempts || 1) - 1);
-      item.pageId = nextPage.id; item.pageName = nextPage.name; nextPage.lastAssignedAt = now();
+      unassignPendingPage(item, nextPage); // pending không khóa Page; dispatch sau mới gán thật
       item.retryAt = now() + 1000;
       item.scheduledAt = Math.max(item.scheduledAt || 0, item.retryAt);
       item.error = `Page ${pg?.name || ''} bị Graph từ chối (${GRAPH_KIND_LABEL[kind]}) — đang thử Page ${nextPage.name} (đã thử: ${st.lastDispatchError.triedPages.join(', ')})`;
@@ -3061,20 +3089,20 @@ async function dispatch(st, item, opts = {}) {
     if (pg && kind === 'token_invalid') {
       pg.enabled = false; pg.verificationStatus = 'token_invalid'; pg.tokenError = String(e.message || e);
       if (ctx) releaseCoordinationLease(ctx, pg);
-      item.status = 'pending'; item.pageId = null; item.pageName = ''; item.claimedAt = 0;
+      item.status = 'pending'; item.pageId = null; item.pageName = ''; item.suggestedPageId = null; item.suggestedPageName = ''; item.claimedAt = 0;
       item.attempts = Math.max(0, (item.attempts || 1) - 1); item.retryAt = now() + 1000;
       item.scheduledAt = Math.max(item.scheduledAt || 0, item.retryAt);
-      item.error = 'Page token hết hạn/bị thu hồi — đã tắt Page, comment chờ gán Page khác';
+      item.error = 'Page token hết hạn/bị thu hồi — đã tắt Page, comment chờ gán Page khác lúc gửi';
       log(st, 'error', `Tắt Page ${pg.name}: token lỗi (${code}). Comment trả hàng chờ gán Page khác.`);
       return { postponed: true, reassigned: true, error: item.error };
     }
     if (pg && kind === 'rate_limit') {
       pg.cooldownUntil = now() + 15 * 60e3; pg.tokenError = 'Graph rate-limit, nghỉ 15 phút';
       if (ctx) releaseCoordinationLease(ctx, pg);
-      item.status = 'pending'; item.pageId = null; item.pageName = ''; item.claimedAt = 0;
+      item.status = 'pending'; item.pageId = null; item.pageName = ''; item.suggestedPageId = null; item.suggestedPageName = ''; item.claimedAt = 0;
       item.attempts = Math.max(0, (item.attempts || 1) - 1); item.retryAt = now() + 1000;
       item.scheduledAt = Math.max(item.scheduledAt || 0, item.retryAt);
-      item.error = 'Page bị Graph rate-limit — Page nghỉ 15 phút, comment chờ gán Page khác';
+      item.error = 'Page bị Graph rate-limit — Page nghỉ 15 phút, comment chờ gán Page khác lúc gửi';
       log(st, 'warn', `Page ${pg.name} rate-limit (${code}), cooldown 15 phút, comment gán lại Page khác.`);
       return { postponed: true, reassigned: true, error: item.error };
     }
@@ -3119,18 +3147,7 @@ async function dispatchDue(st, opts = {}) {
 function claimTikTokJob(st, opts = {}) {
   pruneStream(st);
   const ctx = coordinationContext(st, opts);
-  for (const q of st.queue) {
-    if (q.status === 'pending' && q.pageId) {
-      const pg = st.pages.find(x => x.id === q.pageId);
-      if (!pg || !pg.enabled || pg.cooldownUntil > now()) {
-        if (ctx && pg && !pg.enabled) releaseCoordinationLease(ctx, pg);
-        q.pageId = null; q.pageName = '';
-        q.error = !pg ? 'Tài khoản TikTok đã bị xoá — chờ gán tài khoản khác'
-          : !pg.enabled ? 'Tài khoản TikTok đã tắt — chờ gán tài khoản khác'
-            : 'Tài khoản TikTok đang cooldown — chờ gán tài khoản khác';
-      }
-    }
-  }
+  for (const q of st.queue) if (q.status === 'pending') unassignPendingPage(q);
   if (st.runState !== 'running') return { items: [], coordination: ctx ? coordinationStatus(ctx) : null };
   const sentHour = st.queue.filter(q => q.status === 'sent' && q.sentMode !== 'dry_run'
     && q.sentAt > now() - 3600e3).length;
@@ -3144,22 +3161,16 @@ function claimTikTokJob(st, opts = {}) {
   const globalQueue = ctx ? coordinationQueue(ctx) : [];
   let claimed = null;
   for (const item of due) {
-    let assignedPage = st.pages.find(pg => pg.id === item.pageId);
-    if (assignedPage && pronounRoleError(item.text, assignedPage)) {
-      item.status = 'cancelled'; item.failedAt = now();
-      item.error = pronounRoleError(item.text, assignedPage);
-      continue;
-    }
+    let assignedPage = null;
     if (recheckBeforeDispatch(st, item, ctx)) continue;
     if (!item.qc?.pass) {
       const qc = qcComment(item.text, {
-        transcript: item.transcript || '', page: assignedPage, source: item.source || 'host',
+        transcript: item.transcript || '', page: st.pages.find(pg => pg.id === item.suggestedPageId) || null, source: item.source || 'host',
         recentComments: precedingSentItems(st, item, ctx).map(q => q.text),
       });
       item.qc = qc;
       if (!qc.pass) {
-        item.status = 'cancelled'; item.failedAt = now();
-        item.error = `Luật cứng chặn trước khi gửi: ${qc.reasons.join('; ')}`;
+        cancelPendingComment(st, item, now(), `Luật cứng chặn trước khi gửi: ${qc.reasons.join('; ')}`);
         log(st, 'warn', `QC chặn comment TikTok pending cũ: “${item.text}” · ${item.error}`);
         continue;
       }
@@ -3170,8 +3181,7 @@ function claimTikTokJob(st, opts = {}) {
         && isNearDuplicateText(item.text, q.text)
         && ((q.createdAt || 0) < (item.createdAt || 0) || q.status !== 'pending'));
       if (duplicate) {
-        item.status = 'cancelled'; item.failedAt = now();
-        item.error = `Trùng nội dung với ${duplicate._ownerLabel} trên cùng live TikTok — huỷ để không đăng trùng`;
+        cancelPendingComment(st, item, now(), `Trùng nội dung với ${duplicate._ownerLabel} trên cùng live TikTok — huỷ comment để không đăng trùng (không mất lượt tài khoản)`);
         log(st, 'warn', `Điều phối TikTok cùng live: ${item.error}: “${item.text}”`);
         continue;
       }
@@ -3195,46 +3205,19 @@ function claimTikTokJob(st, opts = {}) {
         break;
       }
     }
-    if (assignedPage && ctx) {
-      const lease = activeLease(ctx, pageCoordKey(assignedPage, ctx.platform));
-      if (lease && lease.ownerId !== ctx.ownerId) {
-        const replacement = choosePageForComment(st,
-          availablePagesForItem(st, item, ctx, { excludePageIds: [assignedPage.id] })
-            .filter(pg => !pronounRoleError(item.text, pg)),
-          precedingSentItems(st, item, ctx));
-        if (!replacement) {
-          item.scheduledAt = now() + 30e3; item.retryAt = item.scheduledAt;
-          item.error = `Tài khoản TikTok ${tiktokUsername(assignedPage) ? '@' + tiktokUsername(assignedPage) : assignedPage.name} đang được ${lease.ownerLabel} giữ trên cùng live — chờ lease hết hạn hoặc bật thêm tài khoản`;
-          log(st, 'warn', `Điều phối TikTok cùng live: hoãn claim, ${item.error}`);
-          continue;
-        }
-        log(st, 'info', `Điều phối TikTok cùng live: ${assignedPage.name} đang do ${lease.ownerLabel} giữ, gán lại ${replacement.name} cho ${ctx.ownerLabel}`);
-        assignedPage = replacement; item.pageId = replacement.id; item.pageName = replacement.name;
-        replacement.lastAssignedAt = now();
-      }
-    }
+    assignedPage = assignPageAtDispatch(st, item, ctx);
     if (!assignedPage) {
-      assignedPage = choosePageForComment(st,
-        availablePagesForItem(st, item, ctx)
-          .filter(pg => !pronounRoleError(item.text, pg)),
-        precedingSentItems(st, item, ctx));
-      if (!assignedPage) {
-        item.scheduledAt = now() + 30e3; item.retryAt = item.scheduledAt;
-        item.error = ctx
-          ? 'Mọi tài khoản TikTok khả dụng đang được tài khoản tool khác giữ trên cùng live — hoãn claim'
-          : 'Chưa có tài khoản TikTok bật để gán';
-        log(st, 'warn', `TikTok workerPoll: ${item.error}`);
-        continue;
-      }
-      item.pageId = assignedPage.id; item.pageName = assignedPage.name;
-      assignedPage.lastAssignedAt = now();
+      item.scheduledAt = now() + 30e3; item.retryAt = item.scheduledAt;
+      item.error = ctx
+        ? 'Mọi tài khoản TikTok khả dụng đang được tài khoản tool khác giữ trên cùng live — hoãn claim'
+        : 'Chưa có tài khoản TikTok bật/hợp xưng hô để gán lúc claim';
+      log(st, 'warn', `TikTok workerPoll: ${item.error}`);
+      continue;
     }
-    const repeatCheck = avoidRepeatPageBeforeDispatch(st, item, assignedPage, ctx);
-    if (repeatCheck.cancelled) continue;
-    assignedPage = repeatCheck.page;
     if (ctx && !reserveCoordinationPage(ctx, assignedPage, {
       itemId: item.id, expiresAt: now() + Math.max(COORD_PAGE_LEASE_MS, WORKER_LEASE_MS),
     })) {
+      unassignPendingPage(item, assignedPage);
       item.scheduledAt = now() + 30e3; item.retryAt = item.scheduledAt;
       item.error = 'Tài khoản TikTok đích vừa được tài khoản tool khác giữ trên cùng live — hoãn claim';
       continue;
@@ -3245,7 +3228,6 @@ function claimTikTokJob(st, opts = {}) {
     item.status = 'dispatching'; item.claimedAt = now(); item.claimId = id();
     item.claimExpiresAt = now() + WORKER_LEASE_MS;
     item.attempts = (item.attempts || 0) + 1; item.idempotencyKey ||= item.id;
-    assignedPage.lastAssignedAt = now();
     claimed = item;
     break;
   }
@@ -3543,7 +3525,7 @@ function adminStreamSummary(st) {
     queue: (st.queue || []).filter(q => ['pending', 'dispatching'].includes(q.status)).slice(0, 100)
       .map(q => ({ id: q.id, text: q.text, status: q.status, pageName: q.pageName || '', scheduledAt: q.scheduledAt || 0, source: q.source || '', qc: q.qc || null })),
     logs: (st.logs || []).slice(0, 100).map(x => ({ id: x.id, at: x.at, level: x.level, message: x.message })),
-    settings: { serviceFocus: normalizeServiceFocus(st.serviceFocus), serviceFocusList: normalizeServiceFocusList(st.serviceFocusList, st.serviceFocus), geminiPrompt: normalizeGeminiPrompt(st.geminiPrompt), bankRatio: st.bankRatio, spacingMin: st.spacingMin, spacingMax: st.spacingMax, hourlyLimit: st.hourlyLimit, autoChunkSec: st.autoChunkSec, commentsPerTranscript: st.commentsPerTranscript, autoCommentsPerChunk: st.autoCommentsPerChunk, defaultPersonaKnowledge: st.defaultPersonaKnowledge || 'low', defaultPersonaSpelling: st.defaultPersonaSpelling || 'natural' },
+    settings: { serviceFocus: normalizeServiceFocus(st.serviceFocus), serviceFocusList: normalizeServiceFocusList(st.serviceFocusList, st.serviceFocus), geminiPrompt: normalizeGeminiPrompt(st.geminiPrompt), bankRatio: st.bankRatio, spacingMin: st.spacingMin, spacingMax: st.spacingMax, hourlyLimit: st.hourlyLimit, pendingCancelAfterSec: normalizePendingCancelAfterSec(st.pendingCancelAfterSec), autoChunkSec: st.autoChunkSec, commentsPerTranscript: st.commentsPerTranscript, autoCommentsPerChunk: st.autoCommentsPerChunk, defaultPersonaKnowledge: st.defaultPersonaKnowledge || 'low', defaultPersonaSpelling: st.defaultPersonaSpelling || 'natural' },
     rules: (st.rules || []).map(r => ({ id: r.id, fromText: r.fromText, toText: r.toText, toVariants: r.toVariants || [], enabled: r.enabled !== false, updatedAt: r.updatedAt || 0 })),
     gemini: { configured: ai.configured, source: ai.source, last4: ai.last4, model: ai.model },
   };
@@ -3590,7 +3572,7 @@ async function emergencyStop(req, res, b) {
       releaseCoordinationForAccount(s, sess.email, streamCoordinationKey(st), st.platform);
       let cancelled = 0;
       for (const q of st.queue) if (q.status === 'pending') {
-        q.status = 'cancelled'; q.failedAt = now(); q.error = 'Dừng khẩn cấp'; cancelled++;
+        cancelPendingComment(st, q, now(), 'Dừng khẩn cấp — hủy comment, không mất lượt Page'); cancelled++;
       }
       log(st, 'warn', `DỪNG KHẨN CẤP: đã huỷ ${cancelled} comment chờ gửi`);
       pruneAll(s);
@@ -3928,7 +3910,7 @@ async function runHandler(req, res, parsedBody) {
         releaseCoordinationForAccount(s, email, streamCoordinationKey(st), st.platform);
         let cancelled = 0;
         for (const q of st.queue) if (q.status === 'pending') {
-          q.status = 'cancelled'; q.failedAt = now(); q.error = 'Tạm dừng khẩn cấp (workerStop)'; cancelled++;
+          cancelPendingComment(st, q, now(), 'Tạm dừng khẩn cấp (workerStop) — hủy comment, không mất lượt Page'); cancelled++;
         }
         log(st, 'warn', `TẠM DỪNG KHẨN CẤP (workerStop): đã huỷ ${cancelled} comment chờ gửi, không sinh/gửi thêm`);
         pruneAll(s); await save(s);
@@ -4154,7 +4136,7 @@ async function runHandler(req, res, parsedBody) {
             streams++; st.runState = 'stopped';
             releaseCoordinationForAccount(s, accountEmail, streamCoordinationKey(st), st.platform);
             for (const q of st.queue) if (q.status === 'pending') {
-              q.status = 'cancelled'; q.failedAt = now(); q.error = 'Dừng khẩn cấp từ quản trị'; cancelled++;
+              cancelPendingComment(targetStream, q, now(), 'Dừng khẩn cấp từ quản trị — hủy comment, không mất lượt Page'); cancelled++;
             }
             log(st, 'warn', `DỪNG KHẨN CẤP TỪ QUẢN TRỊ: đã huỷ comment chờ gửi`);
           }
@@ -4212,6 +4194,7 @@ async function runHandler(req, res, parsedBody) {
           if (x.spacingMin !== undefined) targetStream.spacingMin = Math.max(5, Math.min(3600, +x.spacingMin || targetStream.spacingMin));
           if (x.spacingMax !== undefined) targetStream.spacingMax = Math.max(targetStream.spacingMin, Math.min(3600, +x.spacingMax || targetStream.spacingMax));
           if (x.hourlyLimit !== undefined) targetStream.hourlyLimit = Math.max(1, Math.min(1000, +x.hourlyLimit || targetStream.hourlyLimit));
+          if (x.pendingCancelAfterSec !== undefined) targetStream.pendingCancelAfterSec = normalizePendingCancelAfterSec(x.pendingCancelAfterSec);
           if (x.mode) targetStream.mode = x.mode === 'eaa_live' ? 'eaa_live' : 'dry_run';
           if (x.liveUrl !== undefined) targetStream.liveUrl = String(x.liveUrl || '').slice(0, 1000);
           if (x.liveTitle !== undefined) targetStream.liveTitle = String(x.liveTitle || '').slice(0, 300);
@@ -4275,7 +4258,7 @@ async function runHandler(req, res, parsedBody) {
             const item = targetStream.queue.find(x => x.id === b.id);
             if (!item) return send(404, { error: 'Không thấy comment hàng chờ' });
             if (b.op === 'delete') targetStream.queue = targetStream.queue.filter(x => x.id !== b.id);
-            else if (b.op === 'cancel' && item.status === 'pending') { item.status = 'cancelled'; item.failedAt = now(); item.error = 'Hủy từ quản trị'; }
+            else if (b.op === 'cancel' && item.status === 'pending') cancelPendingComment(targetStream, item, now(), 'Hủy comment từ quản trị — không mất lượt Page');
             else if (b.op === 'update' && item.status === 'pending') item.text = String(b.text || item.text).slice(0, 500);
           }
         } else if (b.action === 'adminClearLogs') targetStream.logs = [];
@@ -4428,6 +4411,7 @@ async function runHandler(req, res, parsedBody) {
       if (b.spacingMin !== undefined) st.spacingMin = Math.max(5, Math.min(3600, +b.spacingMin || st.spacingMin || 45));
       if (b.spacingMax !== undefined) st.spacingMax = Math.max(st.spacingMin, Math.min(3600, +b.spacingMax || st.spacingMax || 90));
       if (b.hourlyLimit !== undefined) st.hourlyLimit = Math.max(1, Math.min(1000, +b.hourlyLimit || st.hourlyLimit || 30));
+      if (b.pendingCancelAfterSec !== undefined) st.pendingCancelAfterSec = normalizePendingCancelAfterSec(b.pendingCancelAfterSec);
       if (b.mode) st.mode = b.mode === 'eaa_live' ? 'eaa_live' : 'dry_run';
       markSaved(st, 'bank', 'settings');
       log(st, 'ok', `Lưu kho cố định: +${added} câu mới, tổng ${st.bank.length} câu, tỉ lệ kho ${st.bankRatio}%`);
@@ -4474,8 +4458,9 @@ async function runHandler(req, res, parsedBody) {
         if (bulkCtx) for (const pg of st.pages.filter(x => ids.has(x.id))) releaseCoordinationLease(bulkCtx, pg);
         const before = st.pages.length;
         st.pages = st.pages.filter(x => !ids.has(x.id)); changed = before - st.pages.length;
-        for (const q of st.queue) if (q.status === 'pending' && ids.has(q.pageId)) {
-          q.status = 'cancelled'; q.failedAt = now(); q.error = 'Page đã bị xoá trước khi gửi';
+        for (const q of st.queue) if (q.status === 'pending' && (ids.has(q.pageId) || ids.has(q.suggestedPageId))) {
+          q.pageId = null; q.pageName = ''; q.suggestedPageId = null; q.suggestedPageName = '';
+          q.error = 'Page gợi ý đã bị xoá — comment chờ gán Page khác lúc gửi';
         }
       } else {
         for (const p of st.pages) if (ids.has(p.id)) {
@@ -4527,8 +4512,8 @@ async function runHandler(req, res, parsedBody) {
       const deleting = st.pages.find(x => x.id === b.id);
       if (deleting) { const c = coordinationContext(st, coordOpts(s, email)); if (c) releaseCoordinationLease(c, deleting); }
       st.pages = st.pages.filter(x => x.id !== b.id); markSaved(st, 'pages');
-      for (const q of st.queue) if (q.status === 'pending' && q.pageId === b.id) {
-        q.status = 'cancelled'; q.failedAt = now(); q.error = 'Page đã bị xoá trước khi gửi';
+      for (const q of st.queue) if (q.status === 'pending' && (q.pageId === b.id || q.suggestedPageId === b.id)) {
+        q.pageId = null; q.pageName = ''; q.suggestedPageId = null; q.suggestedPageName = ''; q.error = 'Page gợi ý đã bị xoá — comment chờ gán Page khác lúc gửi';
       }
     } else if (b.action === 'saveBank') {
       const added = addBankLines(st, b.text);
@@ -4741,7 +4726,7 @@ export const _test = {
   encryptToken, decryptToken, isEncrypted, hashPassword, verifyPassword, legacyHash,
   makeSession, parseSession, streamDef, ws, pubStream, pruneStream, shouldUseBank,
   ratioWindow, nextScheduledAt, textKey, normalizeState, ACCOUNTS, isSkippableTranscript, verifyFbToken, hasPhrase, isStateConflict, strongEtag, addBankLines, dupGraphId, MAX_PAGES, MAX_PENDING,
-  clampCommentLimit, transcriptCommentCount, clearSessionFlow, QUEUE_TTL_MS, extractHostEntities, hostSpecificComments,
+  clampCommentLimit, transcriptCommentCount, clearSessionFlow, QUEUE_TTL_MS, DEFAULT_PENDING_CANCEL_AFTER_SEC, normalizePendingCancelAfterSec, pendingCancelAfterMs, cancelExpiredPending, cancelPendingComment, assignPageAtDispatch, unassignPendingPage, extractHostEntities, hostSpecificComments,
   analyzeHostTranscript, isCtaOnlyTranscript, isCtaNonsenseComment,
   MIN_COMMENTS_PER_TRANSCRIPT, MAX_COMMENTS_PER_TRANSCRIPT,
   geminiKeyInfo, validGeminiModel, markSaved, buildGeminiPrompt, normalizeServiceFocus, normalizeGeminiPrompt, DEFAULT_GEMINI_PROMPT, activeServiceFocus, normalizeServiceFocusList, activeServiceFocusList, primaryServiceFocus, pickServiceFocus, syncServiceFocus, serviceFocusComments, validateAiComments,

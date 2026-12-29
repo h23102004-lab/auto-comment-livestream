@@ -501,6 +501,7 @@ test('handler: workerTranscript dùng autoCommentsPerChunk + dispatch queue cũ;
   assert.equal(r.json.made.length, 2, 'transcript dài/nhiều ý sinh 2, không vượt trần');
   // ép item tới giờ rồi cron quét
   const s = store.state;
+  s.data['admin@test.vn'].fb.pages = [mkPage()];
   s.data['admin@test.vn'].fb.queue.forEach(q => { q.scheduledAt = Date.now() - 1000; });
   T.setStore({ load: async () => structuredClone(s), save: async v => { store.snapshots.push(structuredClone(v)); Object.assign(s, structuredClone(v)); } });
   const noSecret = await call(undefined, { method: 'GET', url: '/api/app?cron=dispatchDue' });
@@ -608,7 +609,7 @@ test('audit3+4: workerTranscript stopped/rỗng thì SKIP; đổi live dọn que
 test('audit5: page tắt không gửi; item chưa page được gán lại', async () => {
   const st = mkStream({ mode: 'dry_run', pages: [mkPage({ enabled: false })] });
   const item = mkItem(); st.queue = [item];
-  assert.equal((await T.dispatch(st, item, { save: async () => {} })).cancelled, true);
+  assert.equal((await T.dispatch(st, item, { save: async () => {} })).postponed, true, 'Page tắt không hủy comment, chờ Page khác/hạn hủy'); assert.equal(item.status, 'pending');
   const st2 = mkStream({ mode: 'dry_run', pages: [mkPage()] });
   const item2 = mkItem({ pageId: null, pageName: '' }); st2.queue = [item2];
   assert.equal((await T.dispatch(st2, item2, { save: async () => {} })).ok, true);
@@ -772,7 +773,7 @@ test('audit-v2: workerAck bắt claimId + dispatching; workerTranscript dedupe c
   const t2 = await call({ action: 'workerTranscript', key: 'worker-secret', email: 'admin@test.vn', stream: 'fb', text: 'host đang nói về giá ưu đãi hôm nay', chunkId: 'chunk-1' });
   assert.equal(t1.json.made.length, 1); assert.equal(t2.json.duplicate, true); assert.equal(t2.json.made.length, 0);
 });
-test('audit-v2: deletePage huỷ pending của Page; saveSession chặn Graph ID lạ; setRun chặn state lạ', async () => {
+test('audit-v2: deletePage không huỷ pending của Page; saveSession chặn Graph ID lạ; setRun chặn state lạ', async () => {
   const fb = T.streamDef('facebook'); fb.pages = [mkPage()]; fb.queue = [mkItem({ id: 'q-del' })];
   const store = freshStore({ users: {}, data: { 'admin@test.vn': { fb, tiktok: T.streamDef('tiktok') } } });
   const cookie = await login();
@@ -781,7 +782,7 @@ test('audit-v2: deletePage huỷ pending của Page; saveSession chặn Graph ID
   const badRun = await call({ action: 'setRun', stream: 'fb', state: 'hack' }, { cookie });
   assert.equal(badRun.code, 400);
   await call({ action: 'deletePage', stream: 'fb', id: 'p1' }, { cookie });
-  assert.equal(store.state.data['admin@test.vn'].fb.queue[0].status, 'cancelled');
+  assert.equal(store.state.data['admin@test.vn'].fb.queue[0].status, 'pending', 'xóa Page không hủy comment'); assert.equal(store.state.data['admin@test.vn'].fb.queue[0].pageId, null);
 });
 test('live 23/12: strongEtag bỏ prefix W/ của Blob get để put ifMatch không 409', () => {
   assert.equal(T.strongEtag('W/"abc123"'), '"abc123"');
@@ -807,7 +808,7 @@ test('scale80: backlog horizon chặn sinh comment hẹn quá xa (lạc ngữ c�
   assert.ok(made < 60, 'phải dừng sinh khi hàng chờ hẹn quá xa, made=' + made);
   const horizon = Math.max(...st.queue.map(q => q.scheduledAt));
   assert.ok(horizon < Date.now() + 20 * 60e3, 'horizon không phình tới hàng giờ');
-  assert.equal(new Set(st.queue.map(q => q.pageId)).size, made, 'LRU chia đều, không Page nào bị dùng 2 lần trước khi hết vòng');
+  assert.equal(new Set(st.queue.map(q => q.suggestedPageId)).size, made, 'Page dự kiến chia đều, pending không khóa Page'); assert.ok(st.queue.every(q => q.pageId === null));
 });
 test('scale80: token chết tự tắt Page + trả comment gán Page khác, không đốt attempts', async () => {
   const st = mkStream({ mode: 'eaa_live', liveObjectId: '123456', hourlyLimit: 100,
@@ -996,12 +997,12 @@ test('coordination: 2 tài khoản cùng live + pool giống nhau nhận Page đ
   const madeA = await T.genQueue(fbA, transcript, 'auto-stt', { count: 1, ...ctxA });
   const madeB = await T.genQueue(fbB, transcript, 'auto-stt', { count: 1, ...ctxB });
   assert.equal(madeA.length, 1); assert.equal(madeB.length, 1);
-  assert.notEqual(madeA[0].coordination.graphId, madeB[0].coordination.graphId);
+  assert.equal(madeA[0].pageId, null); assert.equal(madeB[0].pageId, null); assert.notEqual(madeA[0].suggestedPageId, madeB[0].suggestedPageId, 'Page dự kiến khác nhau, gán thật lúc dispatch');
   assert.notEqual(T.textKey(madeA[0].text), T.textKey(madeB[0].text));
   assert.ok(madeB[0].scheduledAt - madeA[0].scheduledAt >= 45000, 'rate toàn cục không nhân đôi');
   const status = T.coordinationStatus(T.coordinationContext(fbB, ctxB));
   assert.equal(status.participants, 2);
-  assert.equal(status.leases.length, 2);
+  assert.equal(status.leases.length, 0, 'pending không giữ lease Page');
   assert.equal(status.globalSpacingSec, 45);
   assert.equal(status.globalHourlyLimit, 30);
   assert.doesNotMatch(JSON.stringify(status), /admin@test|user2@test|EAAtoken/);
@@ -1075,9 +1076,9 @@ test('coordination handler: hai worker cùng transcript/live sinh hai queue khá
   assert.equal(a.json.made.length, 1); assert.equal(b.json.made.length, 1);
   const qa = store.state.data['admin@test.vn'].fb.queue[0];
   const qb = store.state.data['user2@test.vn'].fb.queue[0];
-  assert.notEqual(qa.coordination.graphId, qb.coordination.graphId);
+  assert.equal(qa.pageId, null); assert.equal(qb.pageId, null); assert.notEqual(qa.suggestedPageId, qb.suggestedPageId);
   assert.notEqual(T.textKey(qa.text), T.textKey(qb.text));
-  assert.equal(b.json.config.coordination.leases.length, 2);
+  assert.equal(b.json.config.coordination.leases.length, 0, 'pending không giữ lease Page/tài khoản');
   assert.doesNotMatch(JSON.stringify(b.json.config.coordination), /admin@test|user2@test/);
   // Worker A gửi lại cùng transcript (chunkId khác) không sinh trùng vô hạn.
   const again = await call({ action: 'workerTranscript', key: 'worker-secret', email: 'admin@test.vn',
@@ -1113,7 +1114,7 @@ test('coordination: transcript dài, 2 tài khoản/2 Page mỗi lượt 1 comme
   const madeA = await T.genQueue(fbA, transcript, 'auto-stt', { count: 2, ...ctxA });
   const madeB = await T.genQueue(fbB, transcript, 'auto-stt', { count: 2, ...ctxB });
   assert.equal(madeA.length, 1); assert.equal(madeB.length, 1);
-  assert.notEqual(madeA[0].coordination.graphId, madeB[0].coordination.graphId);
+  assert.equal(madeA[0].pageId, null); assert.equal(madeB[0].pageId, null); assert.notEqual(madeA[0].suggestedPageId, madeB[0].suggestedPageId, 'Page dự kiến khác nhau, gán thật lúc dispatch');
   assert.equal(new Set([...madeA, ...madeB].map(x => T.textKey(x.text))).size, 2);
 });
 
@@ -1173,14 +1174,13 @@ test('tiktok coordination: 2 tài khoản cùng live + pool giống nhau nhận 
   const madeA = await T.genQueue(ttA, transcript, 'auto-stt', { count: 1, ...ctxA });
   const madeB = await T.genQueue(ttB, transcript, 'auto-stt', { count: 1, ...ctxB });
   assert.equal(madeA.length, 1); assert.equal(madeB.length, 1);
-  assert.notEqual(madeA[0].coordination.username, madeB[0].coordination.username);
-  assert.notEqual(madeA[0].coordination.targetKey, madeB[0].coordination.targetKey);
+  assert.equal(madeA[0].pageId, null); assert.equal(madeB[0].pageId, null); assert.notEqual(madeA[0].suggestedPageId, madeB[0].suggestedPageId, 'tài khoản dự kiến khác nhau, gán thật lúc claim');
   assert.notEqual(T.textKey(madeA[0].text), T.textKey(madeB[0].text));
   assert.ok(madeB[0].scheduledAt - madeA[0].scheduledAt >= 45000, 'rate toàn cục TikTok không nhân đôi');
   const status = T.coordinationStatus(T.coordinationContext(ttB, ctxB));
   assert.equal(status.platform, 'tiktok');
   assert.equal(status.participants, 2);
-  assert.deepEqual(status.leases.map(x => x.username).sort(), ['acc.one', 'acc.two']);
+  assert.deepEqual(status.leases, [], 'pending TikTok không giữ lease tài khoản');
   assert.doesNotMatch(JSON.stringify(status), /admin@test|user2@test|session|password/i);
   assert.equal((await T.genQueue(ttA, transcript, 'auto-stt', { count: 1, ...ctxA })).length, 0,
     'worker lặp transcript cho chính tài khoản A bị SKIP');
@@ -1192,7 +1192,7 @@ test('tiktok coordination: transcript dài, 2 tài khoản/2 username mỗi lư�
   const madeA = await T.genQueue(ttA, transcript, 'auto-stt', { count: 2, ...ctxA });
   const madeB = await T.genQueue(ttB, transcript, 'auto-stt', { count: 2, ...ctxB });
   assert.equal(madeA.length, 1); assert.equal(madeB.length, 1);
-  assert.notEqual(madeA[0].coordination.username, madeB[0].coordination.username);
+  assert.notEqual(madeA[0].suggestedPageId, madeB[0].suggestedPageId);
   assert.equal(new Set([...madeA, ...madeB].map(x => T.textKey(x.text))).size, 2);
 });
 test('tiktok coordination claim: trùng username gán lại, hết đích hoãn, lease hết hạn/dừng nhả', () => {
@@ -1215,7 +1215,7 @@ test('tiktok coordination claim: trùng username gán lại, hết đích hoãn,
   only.ttB.queue = [blocked];
   assert.equal(T.claimTikTokJob(only.ttB, only.ctxB).items.length, 0);
   assert.equal(blocked.status, 'pending');
-  assert.match(blocked.error, /đang được Tài khoản A giữ/);
+  assert.match(blocked.error, /đang được tài khoản tool khác giữ/);
   assert.equal(T.releaseCoordinationForAccount(only.state, 'admin@test.vn',
     T.streamCoordinationKey(only.ttA), 'tiktok'), 1, 'dừng tài khoản A nhả username');
   assert.equal(T.coordinationStatus(T.coordinationContext(only.ttB, only.ctxB)).leases.length, 0);
@@ -1265,9 +1265,9 @@ test('tiktok coordination handler: hai worker cùng transcript/poll khác userna
   assert.equal(a.json.made.length, 1); assert.equal(b.json.made.length, 1);
   const qa = store.state.data['admin@test.vn'].tiktok.queue[0];
   const qb = store.state.data['user2@test.vn'].tiktok.queue[0];
-  assert.notEqual(qa.coordination.username, qb.coordination.username);
+  assert.equal(qa.pageId, null); assert.equal(qb.pageId, null); assert.notEqual(qa.suggestedPageId, qb.suggestedPageId);
   assert.notEqual(T.textKey(qa.text), T.textKey(qb.text));
-  assert.equal(b.json.config.coordination.leases.length, 2);
+  assert.equal(b.json.config.coordination.leases.length, 0, 'pending không giữ lease Page/tài khoản');
   assert.doesNotMatch(JSON.stringify(b.json.config.coordination), /admin@test|user2@test/);
   const again = await call({ action: 'workerTranscript', key: 'worker-secret', email: 'admin@test.vn',
     stream: 'tiktok', chunkId: 'tt-chunk-a-retry', text: transcript });
@@ -1882,7 +1882,7 @@ test('25/12 hàng đợi: tối đa 5 chờ, giãn 120s không hủy trước gi
   old.queue[0].createdAt = nowMs - 6 * 60e3;
   T.pruneStream(old, nowMs);
   assert.equal(old.queue[0].status, 'cancelled');
-  assert.match(old.queue[0].error, /quá 5 phút/);
+  assert.match(old.queue[0].error, /quá 5 phút.*không mất lượt Page/);
   const full = mkStream({ runState: 'running', bankRatio: 0,
     pages: [mkPage({ token: 'x' })],
     queue: Array.from({ length: 5 }, (_, i) => mkItem({
@@ -2145,7 +2145,7 @@ test('dispatch nhiều Page: Page đầu Graph #10 thì thử Page sau, không d
     assert.equal(r1.reassigned, true);
     assert.equal(st.runState, 'running');
     assert.equal(st.queue[0].status, 'pending');
-    assert.equal(st.queue[0].pageId, 'pb');
+    assert.equal(st.queue[0].pageId, null, 'pending không khóa Page'); assert.equal(st.queue[0].suggestedPageId, 'pb');
     assert.equal(st.queue[0].attempts, 0, 'lỗi cấu hình không đốt attempts');
     assert.equal(st.lastDispatchError.kind, 'permission');
     assert.equal(st.lastDispatchError.pageName, 'Page A');
@@ -2253,7 +2253,7 @@ test('Prompt Gemini: hiện mặc định, lưu bền, khôi phục mặc địn
   const cookie = await login();
   let r = await call({ action: 'saveGeminiPrompt', stream: 'fb', geminiPrompt: 'Ưu tiên hỏi cảm giác sau làm, không hỏi giá.' }, { cookie });
   assert.equal(r.code, 200);
-  assert.equal(r.json.fb.geminiPrompt, 'Ưu tiên hỏi cảm giác sau làm, không hỏi giá.');
+  assert.match(r.json.fb.geminiPrompt, /Ưu tiên hỏi cảm giác sau làm, không hỏi giá\.[\s\S]*dấu chấm cuối câu/);
   assert.match(r.json.fb.geminiPromptDefault, /khách thật/);
   const prompt = T.buildGeminiPrompt({ text: 'host đang nói giá', count: 1, page: mkPage(), serviceFocus: { enabled: true, name: 'phun xăm mày' }, customPrompt: r.json.fb.geminiPrompt });
   assert.match(prompt, /PROMPT GEMINI TÙY CHỈNH/);
@@ -2320,13 +2320,13 @@ test('chống lặp: genQueue giãn Page, không Page nào 2 comment liên tiế
       createdAt: Date.now() - 120e3, scheduledAt: Date.now() - 60e3 })] });
   const made = await T.genQueue(st, 'host nói ưu đãi phun xăm mày hôm nay, cách chăm sóc mỗi ngày và đặt lịch cuối tuần', 'auto-stt', { count: 2 });
   assert.equal(made.length, 2);
-  assert.notEqual(made[0].pageId, 'huong-lan', 'Page vừa gửi không gửi tiếp ngay');
-  assert.notEqual(made[0].pageId, made[1].pageId, 'hai comment trong lô khác Page');
+  assert.equal(made[0].pageId, null, 'pending chưa gán Page thật'); assert.notEqual(made[0].suggestedPageId, 'huong-lan', 'Page vừa gửi không gửi tiếp ngay');
+  assert.notEqual(made[0].suggestedPageId, made[1].suggestedPageId, 'hai comment trong lô khác Page dự kiến');
   const more = await T.genQueue(st, 'host nói tiếp chăm sóc sau phun xăm mày, kiêng makeup và đặt lịch cuối tuần', 'auto-stt', { count: 1 });
   assert.equal(more.length, 1);
-  assert.ok(![made[0].pageId, made[1].pageId].includes(more[0].pageId),
+  assert.ok(![made[0].suggestedPageId, made[1].suggestedPageId].includes(more[0].suggestedPageId),
     'giãn vòng qua Page chưa dùng gần đây trước khi quay lại');
-  const sequence = ['huong-lan', ...made.map(x => x.pageId), more[0].pageId];
+  const sequence = ['huong-lan', ...made.map(x => x.suggestedPageId), more[0].suggestedPageId];
   for (let i = 1; i < sequence.length; i++) assert.notEqual(sequence[i], sequence[i - 1]);
 });
 test('chống lặp ý: câu diễn đạt khác nhưng cùng ý/dịch vụ trong cửa sổ gần bị chặn', () => {
@@ -2410,4 +2410,83 @@ test('chống lặp TikTok: claim gán username khác nếu username vừa gửi
   const claim = T.claimTikTokJob(st, {});
   assert.equal(claim.items.length, 1);
   assert.equal(item.pageId, 'tt2');
+});
+
+test('hủy pending theo thời gian setup: chỉ hủy comment, Page giữ lượt/quota/cooldown', async () => {
+  const nowMs = Date.now();
+  const page = mkPage({ id: 'p-turn', name: 'Page Giữ Lượt', sentCount: 7,
+    lastUsedAt: nowMs - 3600e3, lastAssignedAt: nowMs - 3600e3, cooldownUntil: 0 });
+  const before = { sentCount: page.sentCount, lastUsedAt: page.lastUsedAt,
+    lastAssignedAt: page.lastAssignedAt, cooldownUntil: page.cooldownUntil };
+  const st = mkStream({ pendingCancelAfterSec: 90, pages: [page], hourlyLimit: 1,
+    queue: [mkItem({ id: 'expire-me', pageId: null, pageName: '',
+      suggestedPageId: 'p-turn', suggestedPageName: 'Page Giữ Lượt',
+      createdAt: nowMs - 91e3, scheduledAt: nowMs - 1000, expiresAt: nowMs - 1000 })] });
+  T.pruneStream(st, nowMs);
+  assert.equal(st.queue[0].status, 'cancelled');
+  assert.equal(st.queue[0].pageId, null);
+  assert.match(st.queue[0].error, /quá 1 phút 30 giây.*không mất lượt Page/);
+  assert.deepEqual({ sentCount: page.sentCount, lastUsedAt: page.lastUsedAt,
+    lastAssignedAt: page.lastAssignedAt, cooldownUntil: page.cooldownUntil }, before,
+    'hủy comment không chạm quota/cooldown/lượt Page');
+  // Comment tiếp theo vẫn dùng đúng Page đó và chỉ lúc dispatch mới gán thật.
+  const next = mkItem({ id: 'next-turn', pageId: null, pageName: '',
+    suggestedPageId: 'p-turn', suggestedPageName: 'Page Giữ Lượt',
+    text: 'đặt lịch cuối tuần còn suất không.', createdAt: nowMs, scheduledAt: nowMs - 1000 });
+  st.queue.push(next);
+  const r = await T.dispatch(st, next, { save: async () => {} });
+  assert.equal(r.ok, true); assert.equal(next.pageId, 'p-turn');
+  assert.equal(page.sentCount, before.sentCount + 1, 'quota chỉ tăng khi gửi thật');
+});
+
+test('pending không khóa Page: sinh comment chỉ gợi ý, Page tắt/xóa không hủy comment', async () => {
+  const pages = [mkPage({ id: 'pa', name: 'Page A' }), mkPage({ id: 'pb', name: 'Page B' })];
+  const st = mkStream({ pages, bankRatio: 100, spacingMin: 45, spacingMax: 45,
+    bank: [{ id: 'b1', text: 'đặt lịch cuối tuần còn suất không.', enabled: true, used: false }] });
+  const made = await T.genQueue(st, 'host nói đặt lịch cuối tuần và chăm sóc sau làm', 'auto-stt', { count: 1 });
+  assert.equal(made.length, 1);
+  assert.equal(made[0].pageId, null, 'pending chưa gán Page thật');
+  assert.ok(made[0].suggestedPageId);
+  assert.equal(pages[0].lastAssignedAt || 0, 0);
+  assert.equal(pages[1].lastAssignedAt || 0, 0);
+  // Page gợi ý tắt trước dispatch: comment không bị hủy vì Page, gán Page còn lại lúc gửi.
+  const suggested = pages.find(p => p.id === made[0].suggestedPageId);
+  suggested.enabled = false;
+  made[0].scheduledAt = Date.now() - 1000;
+  const r = await T.dispatch(st, made[0], { save: async () => {} });
+  assert.equal(r.ok, true);
+  assert.notEqual(made[0].pageId, suggested.id);
+  assert.equal(made[0].status, 'sent');
+});
+
+test('setup thời gian hủy pending lưu qua saveSettings và UI Bước 4 có phút/giây', async () => {
+  const store = freshStore(); const cookie = await login();
+  const r = await call({ action: 'saveSettings', stream: 'fb', pendingCancelAfterSec: 150 }, { cookie });
+  assert.equal(r.code, 200);
+  assert.equal(store.state.data['admin@test.vn'].fb.pendingCancelAfterSec, 150);
+  assert.equal(r.json.fb.pendingCancelAfterSec, 150);
+  const fs = await import('node:fs');
+  const html = fs.readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  assert.match(html, /Hủy comment chờ theo thời gian/);
+  assert.match(html, /pendingCancelMin/);
+  assert.match(html, /pendingCancelSec/);
+  assert.match(html, /không mất lượt gửi, quota hay cooldown của Page/);
+  assert.match(html, /gán Page lúc gửi/);
+});
+
+test('Prompt Gemini + luật cứng: mọi comment kết thúc đúng một dấu chấm cuối câu', async () => {
+  assert.match(T.DEFAULT_GEMINI_PROMPT, /ĐIỀU KIỆN BẮT BUỘC: mọi comment phải kết thúc bằng đúng một dấu chấm cuối câu/);
+  assert.match(T.normalizeGeminiPrompt('Ưu tiên hỏi trải nghiệm.'), /dấu chấm cuối câu/);
+  const prompt = T.buildGeminiPrompt({ text: 'host nói phun xăm mày hôm nay', count: 1, page: mkPage(), customPrompt: 'Hỏi ngắn thôi' });
+  assert.match(prompt, /ĐIỀU KIỆN BẮT BUỘC: mọi comment phải kết thúc bằng đúng một dấu chấm cuối câu/);
+  assert.equal(T.qcComment('làm mày có đau không chị', {}).pass, false);
+  assert.match(T.qcComment('làm mày có đau không chị', {}).reasons.join(' '), /dấu chấm cuối câu/);
+  const st = mkStream({ pages: [mkPage()], bankRatio: 100, spacingMin: 45, spacingMax: 45,
+    bank: [{ id: 'bp1', text: 'đặt lịch cuối tuần còn suất không', enabled: true, used: false }] });
+  const made = await T.genQueue(st, 'host nói đặt lịch cuối tuần và chăm sóc sau làm', 'auto-stt', { count: 1 });
+  assert.equal(made.length, 1);
+  assert.ok(made[0].text.endsWith('.') && !made[0].text.endsWith('..'), made[0].text);
+  const fs = await import('node:fs');
+  const html = fs.readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  assert.match(html, /Điều kiện bắt buộc:<\/b> mọi comment phải kết thúc bằng đúng một dấu chấm cuối câu/);
 });
