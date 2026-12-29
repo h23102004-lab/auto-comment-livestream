@@ -2200,12 +2200,28 @@ test('classifyGraphError + verify lỗi hỗn hợp không chặn oan, chỉ 100
   assert.ok(v.trace.every(t => t.kind && t.pageName));
 });
 
-test('UI dashboard: errInfo IIFE phải được gọi, không hiện code JS thô', async () => {
+test('UI dashboard gọn + Thông báo: lỗi/log/verify gom vào mục riêng, dashboard chỉ badge', async () => {
   const fs = await import('node:fs');
   const html = fs.readFileSync(new URL('../index.html', import.meta.url), 'utf8');
-  assert.doesNotMatch(html, /Chưa ghi nhận lỗi gửi'\}\);/);
-  assert.match(html, /Chưa ghi nhận lỗi gửi'\}\)\(\);/);
+  assert.doesNotMatch(html, /()=>\{const f=st\.queue/);
+  assert.match(html, /id="screen-notifications"/);
+  assert.match(html, /id="navNotif"/);
+  assert.match(html, /id="notifBadge"/);
+  assert.match(html, /id="dashNotifBadge"/);
+  assert.match(html, /function allNotifications\(\)/);
+  assert.match(html, /function streamNotifications\(key\)/);
+  assert.match(html, /Lỗi gửi comment/);
   assert.match(html, /Đã thử Page/);
+  assert.match(html, /Worker mất heartbeat/);
+  assert.match(html, /Transcript chậm/);
+  assert.match(html, /Bản cập nhật · Dashboard gọn \+ Thông báo/);
+  assert.match(html, /markNotificationsRead/);
+  // Chữ thừa đã gỡ khỏi dashboard chính
+  assert.doesNotMatch(html, /id="dashMode"/);
+  assert.doesNotMatch(html, /Mặc định auto xuyên suốt/);
+  assert.doesNotMatch(html, /Log mới nhất:/);
+  assert.doesNotMatch(html, /Điều phối cùng live:/);
+  assert.doesNotMatch(html, /comment chờ lâu nhất/);
 });
 
 test('serviceFocus: prompt luôn ghim dịch vụ setup sẵn, host nói giá vẫn chuyển góc không hỏi giá', () => {

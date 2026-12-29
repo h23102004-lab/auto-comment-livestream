@@ -124,6 +124,15 @@ table.tbl td.empty{text-align:center;color:#64748b;padding:20px}
 .dashalert{border:2px solid #dc2626;background:#fef2f2;color:#991b1b;border-radius:12px;padding:12px 14px;margin:10px 0;line-height:1.55;font-size:13.5px;font-weight:700;overflow-wrap:anywhere;word-break:break-word}
 .dashalert.warn{border-color:#d97706;background:#fffbeb;color:#92400e}
 .dashsession{overflow-wrap:anywhere}
+.notifbtn{position:relative}
+.notifbadge{display:inline-flex;min-width:20px;height:20px;padding:0 6px;border-radius:999px;background:#dc2626;color:#fff;font-size:12px;font-weight:800;align-items:center;justify-content:center;margin-left:6px}
+.notifitem{background:#fff;border:1px solid #e8eef7;border-left:5px solid #94a3b8;border-radius:12px;padding:12px 14px;margin:10px 0}
+.notifitem.error{border-left-color:#dc2626}.notifitem.warn{border-left-color:#d97706}.notifitem.ok{border-left-color:#16a34a}.notifitem.update{border-left-color:#2563eb}
+.notifitem summary{cursor:pointer;font-weight:800;color:#0b2e5f;list-style:none}
+.notifitem summary::-webkit-details-marker{display:none}
+.notifmeta{font-size:12px;color:#64748b;margin-top:3px}
+.notifdetail{margin-top:9px;color:#334155;line-height:1.6;overflow-wrap:anywhere;white-space:pre-wrap}
+.dashshort{color:#475569;font-size:13px}
 details.subsec>.subin label input,details.subsec>.subin label select{width:100%;margin-top:4px}
 .savestate{font-size:13.5px;border-radius:10px;padding:10px 13px;line-height:1.6;margin:10px 0;border:1px solid #bbf7d0;background:#f0fdf4;color:#14532d}
 .savestate.dirty{border-color:#f59e0b;background:#fffbeb;color:#92400e;font-weight:700}
@@ -322,7 +331,8 @@ table.tbl th{background:#071426;color:#fff}
 <div class="sidelogo"><span class="logomark"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M21 11.5a8.5 8.5 0 0 1-12.4 7.5L3 21l2-5.6A8.5 8.5 0 1 1 21 11.5Z"/><circle cx="8.2" cy="11.5" r="1.35"/><circle cx="12" cy="11.5" r="1.35"/><circle cx="15.8" cy="11.5" r="1.35"/></svg></span><span>Auto Comment<br>Livestream</span></div>
 <div class="sub" id="whoSide">Chưa đăng nhập</div>
 <button class="navbtn" id="navOverview" onclick="goScreen('overview')">▦ Tổng quan<small>So sánh 2 luồng</small></button>
-<button class="navbtn" id="navRun" onclick="goScreen('run')">▶ Chạy tool<small>Dashboard live · chạy/dừng · hàng đợi</small></button>
+<button class="navbtn" id="navRun" onclick="goScreen('run')">▶ Chạy tool<small>Dashboard live</small></button>
+<button class="navbtn notifbtn" id="navNotif" onclick="goScreen('notifications')">🔔 Thông báo<span class="notifbadge" id="notifBadge" hidden></span><small>Lỗi · cập nhật · log</small></button>
 <div class="folder"><button class="folderhead" id="headFb" onclick="goScreen('fb')">f Auto cmt fb <span class="pill" id="sidePillFb"></span><span class="badge" id="badgeFb" hidden></span><span class="chev" id="chevFb">▸</span></button>
 <div class="folderbody" id="folderFb" hidden></div></div>
 <div class="folder"><button class="folderhead" id="headTt" onclick="goScreen('tiktok')">♪ Auto cmt tiktok <span class="pill" id="sidePillTt"></span><span class="badge" id="badgeTt" hidden></span><span class="chev" id="chevTt">▸</span></button>
@@ -391,15 +401,12 @@ table.tbl th{background:#071426;color:#fff}
 </div>
 
 <div id="screen-run" class="screen" hidden>
-<div class="hero"><span class="livebadge"><span class="livedot"></span>CHẠY TOOL</span>
-<h2>Chạy tool</h2>
-<p>Dashboard live và console vận hành tại một màn: trạng thái worker, transcript mới nhất, comment sắp gửi kèm đếm ngược, chạy / tạm dừng / dừng khẩn cấp và hàng đợi.</p></div>
 <div class="card" id="liveDash">
-<div class="tblcap" style="margin-top:0">Dashboard live · <span id="dashStream"></span> <span class="pill" id="dashState"></span></div>
+<div class="tblcap" style="margin-top:0">Dashboard live · <span id="dashStream"></span> <span class="pill" id="dashState"></span> <button type="button" class="ghost sm notifbtn" onclick="goScreen('notifications')">Thông báo<span class="notifbadge" id="dashNotifBadge" hidden></span></button></div>
 <div class="dashalert" id="dashAlert" hidden></div>
 <div class="dashsession" id="dashSession"></div>
 <div class="dashgrid">
-<div class="dashbox"><div class="cap">Worker nghe host</div><span id="dashWorker"></span><br><span class="muted" id="dashMode"></span></div>
+<div class="dashbox"><div class="cap">Worker</div><span id="dashWorker"></span></div>
 <div class="dashbox"><div class="cap">Transcript mới nhất</div><span id="dashTr"></span></div>
 <div class="dashbox"><div class="cap">Comment sắp gửi</div><span id="dashNext"></span></div>
 <div class="dashbox"><div class="cap">Đếm ngược tới lượt gửi</div><span class="cd" id="dashCd">—</span><br><span class="muted" id="dashQueue"></span></div>
@@ -411,9 +418,15 @@ table.tbl th{background:#071426;color:#fff}
 <button class="red" id="btnStop" onclick="act({action:'setRun',state:'stopped',stream:cur})">DỪNG KHẨN CẤP</button>
 <button class="alt" id="btnReset" onclick="resetSession()">Đặt lại</button>
 </div>
-<p class="muted">Mặc định auto xuyên suốt: nghe host → sinh comment trộn kho/host → hàng đợi giãn cách → gửi. Khi đang chạy, hệ thống tự gửi các comment tới giờ, không cần bấm thêm.</p>
 </div>
 <div id="consoleMax"></div>
+</div>
+
+<div id="screen-notifications" class="screen" hidden>
+<div class="card"><div class="tblcap" style="margin-top:0">Thông báo</div>
+<p class="muted">Lỗi, cập nhật và log hệ thống. Bấm từng mục để xem chi tiết.</p>
+<div class="row"><button type="button" class="alt sm" onclick="markNotificationsRead()">Đánh dấu đã đọc</button><button type="button" class="ghost sm" onclick="goScreen('run')">← Dashboard</button></div>
+<div id="notifList"></div></div>
 </div>
 
 <div id="screen-stream" class="screen" hidden>
@@ -462,7 +475,7 @@ table.tbl th{background:#071426;color:#fff}
 <div id="toast" role="status"></div>
 <script>
 let cur='fb',DATA=null,curStep=1,screen='overview';const $=id=>document.getElementById(id);
-const SCREENS=['overview','run','fb','tiktok','admin'];
+const SCREENS=['overview','run','notifications','fb','tiktok','admin'];
 let otpChallenge=null,forgotChallenge=null,otpMethod='password',adminData=null,adminAccount='',adminStream='fb';
 const STEP_LABELS=['','1 · Setup auto','2 · Tự nghe host (auto)','3 · Sinh comment kho/host','4 · Hàng đợi luân phiên','5 · Gửi + log'];
 const STEP_DESCS=['','Link live · Page/token · kho & tỉ lệ','Thu audio · STT · feed transcript','Persona · teencode · dấu chấm cuối','Giãn cách · giới hạn','Gửi / dừng khẩn cấp · nhật ký'];
@@ -725,8 +738,7 @@ function renderNav(){$('navOverview').className='navbtn'+(screen==='overview'?' 
   const pend=DATA[s].queue.filter(q=>q.status==='pending').length,b=$(s==='fb'?'badgeFb':'badgeTt');b.hidden=!pend;b.textContent=pend}}
 function qcHtml(q){return ''}
 function statsHtml(st){const sent=st.queue.filter(q=>q.status==='sent'),pend=st.queue.filter(q=>q.status==='pending');
- return[['Comment đã gửi',sent.length],['Đang chờ',pend.length],['Kho chưa dùng',st.bank.filter(b=>!b.used&&b.enabled!==false).length+'/'+st.bank.length],['Transcript',st.transcripts.length],
- ['Nguồn kho',st.queue.filter(q=>q.source==='bank').length],['Theo host',st.queue.filter(q=>q.source==='host').length],['Page/tài khoản Mở',st.pages.filter(p=>p.enabled).length],['Giới hạn/giờ',st.hourlyLimit]]
+ return[['Đã gửi',sent.length],['Đang chờ',pend.length],['Kho chưa dùng',st.bank.filter(b=>!b.used&&b.enabled!==false).length+'/'+st.bank.length],['Page mở',st.pages.filter(p=>p.enabled).length]]
  .map(x=>`<div class="stat"><b>${x[1]}</b>${x[0]}</div>`).join('')}
 function leaseTargetLabel(x){return x.username?'@'+x.username:x.pageName}
 function leaseForPage(st,p){return (st.coordination?.leases||[]).find(x=>
@@ -734,74 +746,106 @@ function leaseForPage(st,p){return (st.coordination?.leases||[]).find(x=>
  ||(x.username&&x.username===p.username)||(x.graphId&&String(x.graphId)===String(p.graphId||'')))}
 function nextPending(st){return st.queue.filter(q=>q.status==='pending').sort((a,b)=>(a.scheduledAt||0)-(b.scheduledAt||0))[0]||null}
 function fmtCountdown(ms){if(ms<=0)return'tới giờ gửi';const s=Math.ceil(ms/1000);return Math.floor(s/60)+':'+String(s%60).padStart(2,'0')}
-function updateLiveBits(){if(!DATA)return;const st=DATA[cur],isFb=cur==='fb';
- pill($('pillfb'),DATA.fb);pill($('pilltt'),DATA.tiktok);pill($('sidePillFb'),DATA.fb);pill($('sidePillTt'),DATA.tiktok);
- for(const s of['fb','tiktok']){const pend=DATA[s].queue.filter(q=>q.status==='pending').length,b=$(s==='fb'?'badgeFb':'badgeTt');b.hidden=!pend;b.textContent=pend}
- $('dashStream').textContent=isFb?'Auto cmt fb':'Auto cmt tiktok';
- const sessLine=(x,label)=>x.liveUrl?('<b>'+label+':</b> '+esc(x.liveTitle||'Phiên live')+' · mã live <b>'+esc(x.liveObjectId||'chưa tách được')+'</b> · '+(x.runState==='running'?'ĐANG CHẠY':x.runState==='paused'?'TẠM DỪNG':'ĐÃ LƯU, CHƯA CHẠY')+(savedAtOf(x,'live')?' · đã lưu lúc '+fmtSavedAt(savedAtOf(x,'live')):'')+'<br><a href="'+esc(x.liveUrl)+'" target="_blank" rel="noopener">'+esc(x.liveUrl)+'</a>'):('<b>'+label+':</b> chưa set phiên live');
- const h=st.health||{};
+
+/* Thông báo: gom lỗi/cập nhật/log, dashboard chỉ hiện badge */
+const NOTIF_SEEN_KEY='autoCmtNotifSeenV1';
+function notifSeen(){try{return new Set(JSON.parse(localStorage.getItem(NOTIF_SEEN_KEY)||'[]'))}catch(_){return new Set()}}
+function saveNotifSeen(set){try{localStorage.setItem(NOTIF_SEEN_KEY,JSON.stringify([...set].slice(-500)))}catch(_){}}
+function streamNotifications(key){
+ const st=DATA[key],label=key==='fb'?'Facebook':'TikTok',h=st.health||{},items=[];
+ const push=(id,level,title,detail,at)=>items.push({id:key+':'+id,level,title,detail:String(detail||''),at:at||0,stream:label});
+ for(const l of (st.logs||[]).slice(0,60))push('log:'+(l.id||l.at+':'+l.message),l.level==='error'?'error':l.level==='warn'?'warn':l.level==='ok'?'ok':'info',label+' · '+(l.level==='error'?'Lỗi hệ thống':l.level==='warn'?'Cảnh báo':'Log hệ thống'),l.message,l.at);
+ const lastErr=h.lastDispatchError||st.lastDispatchError;
+ if(lastErr)push('dispatch:'+lastErr.at,'error',label+' · Lỗi gửi comment',
+  [lastErr.pageName?'Page: '+lastErr.pageName:'',lastErr.kindLabel?'Loại: '+lastErr.kindLabel:'',(lastErr.code!=null?'Graph '+lastErr.code+(lastErr.subcode!=null?'/'+lastErr.subcode:''):''),lastErr.message||'',lastErr.triedPages&&lastErr.triedPages.length?'Đã thử Page: '+lastErr.triedPages.join(', '):'',lastErr.configError&&!lastErr.exhausted?'Đang thử Page tiếp theo, chưa dừng phiên.':''].filter(Boolean).join('\n'),lastErr.at);
  const vStatus=h.liveObjectVerifyStatus||st.liveObjectVerifyStatus||'unverified';
  const vError=h.liveObjectVerifyError||st.liveObjectVerifyError||'';
  const vReason=h.liveObjectVerifyReason||st.liveObjectVerifyReason||'';
+ const vAt=h.liveObjectVerifyAt||st.liveObjectVerifyAt||0;
+ if(key==='fb'&&st.liveUrl&&(vStatus!=='verified'||vError||vReason)){
+  const trace=(h.liveObjectVerifyTrace||st.liveObjectVerifyTrace||[]).map(t=>[t.pageName||'',t.id||'',t.kind||'',t.error||t.message||''].filter(Boolean).join(' · ')).join('\n');
+  push('verify:'+vStatus+':'+vAt+':'+(st.liveObjectId||''),vStatus==='failed'?'error':'warn',
+   label+' · '+(vStatus==='failed'?'Lỗi verify mã live':'Chưa verify Graph ID'),
+   [vError,vReason,st.liveObjectId?'Mã live: '+st.liveObjectId:'',trace?'Chi tiết thử:\n'+trace:''].filter(Boolean).join('\n'),vAt);
+ }
+ if(st.runState==='running'){
+  const hbAge=st.workerLastSeenAt?Date.now()-st.workerLastSeenAt:Infinity;
+  if(!st.workerLastSeenAt||hbAge>180000)push('worker-stale:'+(st.workerLastSeenAt||0)+':'+(st.liveObjectId||''),'warn',label+' · Worker mất heartbeat',
+   st.workerLastSeenAt?'Heartbeat cuối: '+new Date(st.workerLastSeenAt).toLocaleString('vi-VN')+' ('+Math.round(hbAge/1000)+'s trước).':'Chưa từng có heartbeat trong phiên đang chạy.',st.workerLastSeenAt||Date.now());
+  const tr=st.transcripts&&st.transcripts[0];
+  const trAt=h.lastTranscriptAt||(tr&&tr.at)||0;
+  if(!trAt||Date.now()-trAt>180000)push('transcript-stale:'+trAt+':'+(st.liveObjectId||''),'warn',label+' · Transcript chậm',
+   trAt?'Transcript cuối: '+new Date(trAt).toLocaleString('vi-VN')+'. CC/STT có thể đang chậm.':'Chưa có transcript trong phiên đang chạy.',trAt||Date.now());
+ }
+ return items;
+}
+function allNotifications(){
+ if(!DATA)return[];
+ const items=[{id:'update:2026-12-29-dashboard-notifications',level:'update',title:'Bản cập nhật · Dashboard gọn + Thông báo',detail:'Dashboard chính chỉ giữ trạng thái cần xem. Lỗi gửi, verify Graph, cảnh báo worker/transcript, log hệ thống và bản cập nhật đều nằm ở mục Thông báo này.',at:Date.parse('2026-12-29T13:46:00+07:00'),stream:'Hệ thống'}];
+ for(const k of['fb','tiktok'])items.push(...streamNotifications(k));
+ const seenId=new Set();return items.filter(x=>!seenId.has(x.id)&&seenId.add(x.id)).sort((a,b)=>(b.at||0)-(a.at||0));
+}
+function unreadNotifications(){const seen=notifSeen();return allNotifications().filter(x=>!seen.has(x.id))}
+function updateNotifBadges(){
+ const n=DATA?unreadNotifications().length:0;
+ for(const id of['notifBadge','dashNotifBadge']){const el=$(id);if(el){el.hidden=!n;el.textContent=n>99?'99+':String(n)}}
+ const nav=$('navNotif');if(nav)nav.className='navbtn notifbtn'+(screen==='notifications'?' on':'');
+}
+function renderNotifications(){
+ const box=$('notifList');if(!box||!DATA)return;
+ const seen=notifSeen(),items=allNotifications();
+ box.innerHTML=items.length?items.map(x=>`<details class="notifitem ${esc(x.level)}"><summary>${seen.has(x.id)?'':'● '}${esc(x.title)}</summary><div class="notifmeta">${esc(x.stream)}${x.at?' · '+new Date(x.at).toLocaleString('vi-VN'):''}</div><div class="notifdetail">${esc(x.detail||'Không có chi tiết thêm.')}</div></details>`).join('')
+  :'<p class="muted">Chưa có thông báo.</p>';
+ updateNotifBadges();
+}
+function markNotificationsRead(){
+ const seen=notifSeen();for(const x of allNotifications())seen.add(x.id);saveNotifSeen(seen);renderNotifications();toast('Đã đánh dấu đã đọc tất cả thông báo.');
+}
+function updateLiveBits(){if(!DATA)return;const st=DATA[cur],isFb=cur==='fb';
+ pill($('pillfb'),DATA.fb);pill($('pilltt'),DATA.tiktok);pill($('sidePillFb'),DATA.fb);pill($('sidePillTt'),DATA.tiktok);
+ for(const s of['fb','tiktok']){const pend=DATA[s].queue.filter(q=>q.status==='pending').length,b=$(s==='fb'?'badgeFb':'badgeTt');b.hidden=!pend;b.textContent=pend}
+ $('dashStream').textContent=isFb?'Facebook':'TikTok';
+ const h=st.health||{};
+ const vStatus=h.liveObjectVerifyStatus||st.liveObjectVerifyStatus||'unverified';
  const lastErr=h.lastDispatchError||st.lastDispatchError||null;
- const verifyBadge=isFb?(vStatus==='verified'?'<span class="st ok">✓ Đã verify Graph ID</span>':vStatus==='failed'?'<span class="st err">✕ Lỗi verify object live</span>':'<span class="st wait">○ Chưa verify Graph ID</span>'):'';
- $('dashSession').innerHTML='<div class="cap">Phiên live đang set · '+(isFb?'Facebook':'TikTok')+'</div>'
-  +(st.liveUrl?'<div class="title">'+esc(st.liveTitle||'Phiên live')+'</div>'
-   +'<div>Link livestream: <a href="'+esc(st.liveUrl)+'" target="_blank" rel="noopener">'+esc(st.liveUrl)+'</a></div>'
-   +'<div>Mã live: <b>'+esc(st.liveObjectId||'chưa tách được')+'</b> '+verifyBadge+' · Trạng thái: <b>'+(st.runState==='running'?'ĐANG CHẠY':st.runState==='paused'?'TẠM DỪNG':'ĐÃ LƯU, CHƯA CHẠY')+'</b>'
-   +(savedAtOf(st,'live')?' · Đã lưu lúc <b>'+fmtSavedAt(savedAtOf(st,'live'))+'</b>':' · Chưa ghi nhận thời gian lưu')
-   +(st.resetAt?' · Đã đặt lại lúc <b>'+fmtSavedAt(st.resetAt)+'</b>':'')+'</div>'
-   +(isFb&&(vError||vReason)?'<div class="muted" style="margin-top:4px;'+(vStatus==='failed'?'color:#b91c1c;font-weight:700':'')+'">'+(vError?'Lỗi verify: '+esc(vError)+' — Dán link live đầy đủ hoặc Graph object ID đúng ở Bước 1.1. ':esc(vReason))+'</div>':'')
-   :'<div class="title">Chưa set phiên live</div><div>Dán link livestream ở Bước 1.1 để tool lưu phiên và tự chạy.</div>')
-  +'<div class="other">'+sessLine(isFb?DATA.tiktok:DATA.fb,isFb?'TikTok':'Facebook')+'</div>';
+ const svc=(st.serviceFocus&&st.serviceFocus.name&&st.serviceFocus.enabled!==false)?st.serviceFocus.name:'';
+ $('dashSession').innerHTML=st.liveUrl
+  ?'<div class="title">'+esc(st.liveTitle||'Phiên live')+'</div><div class="dashshort">Mã live <b>'+esc(st.liveObjectId||'—')+'</b>'+(svc?' · Dịch vụ: <b>'+esc(svc)+'</b>':'')+' · <a href="'+esc(st.liveUrl)+'" target="_blank" rel="noopener">Mở live</a></div>'
+  :'<div class="title">Chưa set phiên live</div><div class="dashshort">Dán link ở Bước 1.1.</div>';
  const hasConfigErr=isFb&&(vStatus==='failed'||!!(lastErr?.configError&&lastErr.exhausted!==false&&st.runState!=='running'));
  const hbAge=st.workerLastSeenAt?Date.now()-st.workerLastSeenAt:Infinity, workerAlive=hbAge<90000;
  const hbAgeSec=Number.isFinite(hbAge)?Math.max(0,Math.round(hbAge/1000)):null;
  const stale180=st.runState==='running'&&(!st.workerLastSeenAt||hbAge>180000);
- const alerts=[];
- if(hasConfigErr){
-  const msg=vError||(lastErr?((lastErr.code!=null?'[Graph '+lastErr.code+(lastErr.subcode!=null?'/'+lastErr.subcode:'')+'] ':'')+lastErr.message):'Mã live không comment được');
-  alerts.push('⛔ Kẹt khâu gửi Facebook: '+esc(msg)+' — Dán link livestream đầy đủ (vd /videos/ID hoặc /posts/ID) hoặc Graph object ID đúng ở Bước 1.1 rồi bấm Lưu + tự chạy.');
- }
- if(stale180){
-  alerts.push('⚠ Cảnh báo worker: heartbeat đã cũ '+(hbAgeSec!=null?hbAgeSec+'s (>180s)':'chưa từng có')+' trong khi phiên đang chạy!');
- }
  const da=$('dashAlert');
- if(alerts.length){da.hidden=false;da.className='dashalert'+(hasConfigErr?'':' warn');da.innerHTML=alerts.join('<br>')}
- else{da.hidden=true;da.innerHTML=''}
+ if(hasConfigErr||stale180){
+  da.hidden=false;da.className='dashalert'+(hasConfigErr?'':' warn');
+  da.innerHTML=(hasConfigErr?'⛔ Kẹt khâu gửi. ':'⚠ Worker mất heartbeat. ')+'<button type="button" class="ghost sm" onclick="goScreen(\'notifications\')">Xem thông báo</button>';
+ }else{da.hidden=true;da.innerHTML=''}
  const ds=$('dashState');
- if(hasConfigErr&&st.runState!=='running'){ds.textContent='LỖI MÃ LIVE · ĐÃ DỪNG';ds.className='pill stop'}
+ if(hasConfigErr&&st.runState!=='running'){ds.textContent='LỖI · ĐÃ DỪNG';ds.className='pill stop'}
  else{ds.textContent=st.runState==='running'?'ĐANG CHẠY':st.runState==='paused'?'TẠM DỪNG':'ĐÃ DỪNG';ds.className='pill '+(st.runState==='running'?'run':st.runState==='stopped'?'stop':'wait')}
- const hbText=hbAgeSec!=null?('heartbeat '+hbAgeSec+'s trước'):'chưa từng có heartbeat';
- $('dashWorker').innerHTML=st.runState==='running'
-  ?(workerAlive
-   ?'<span class="st ok">SỐNG</span> ('+hbText+') · '+esc(st.liveTitle||'phiên live')
-   :'<span class="st err">CHẾT / MẤT KẾT NỐI</span> ('+hbText+(st.workerLastSeenAt?' · lúc '+new Date(st.workerLastSeenAt).toLocaleString('vi-VN'):'')+')'+(stale180?' · <b style="color:#b91c1c">Cảnh báo: heartbeat cũ hơn 180s!</b>':''))
-  :st.runState==='paused'
-   ?(workerAlive?'<span class="st ok">SỐNG</span> (tạm dừng gửi, vẫn lấy CC · '+hbText+')':'<span class="st wait">CHẾT</span> (tạm dừng · '+hbText+')')
-   :'Chưa chạy ('+(workerAlive?'<span class="st ok">worker SỐNG</span> · '+hbText:'<span class="st off">worker CHẾT</span> · '+hbText)+') — bấm Chạy toàn bộ để bắt đầu nghe host';
- $('dashMode').textContent='Chế độ: '+(st.mode==='eaa_live'?(isFb?'EAA (gửi thật bằng token từng Page)':'gửi thật qua worker trình duyệt TikTok'):'dry-run mô phỏng')+((st.serviceFocus&&st.serviceFocus.name&&st.serviceFocus.enabled!==false)?' · dịch vụ ghim: '+st.serviceFocus.name:'')+' · kho '+st.bank.length+' câu · tỉ lệ kho '+st.bankRatio+'% / host '+(100-st.bankRatio)+'% · giãn '+st.spacingMin+'–'+st.spacingMax+'s · giới hạn '+st.hourlyLimit+'/giờ'
-  +(st.coordination?' · Điều phối cùng live: '+st.coordination.activeParticipants+'/'+st.coordination.participants+' tài khoản đang chạy · giãn toàn cục '+st.coordination.globalSpacingSec+'s · trần toàn cục '+st.coordination.globalHourlyLimit+'/giờ (đã gửi '+st.coordination.sentHourGlobal+')'+(st.coordination.leases.length?' · '+(isFb?'Page':'Tài khoản TikTok')+' đang giữ: '+st.coordination.leases.map(x=>leaseTargetLabel(x)+' → '+x.ownerLabel+(x.mine?' (mình)':'')).join(', '):' · chưa giữ đích'):'');
+ $('dashWorker').innerHTML=(workerAlive?'<span class="st ok">SỐNG</span>':'<span class="st err">CHẾT</span>')+(hbAgeSec!=null?' <span class="dashshort">'+hbAgeSec+'s trước</span>':'');
  const tr=st.transcripts[0];
- $('dashTr').textContent=tr?('Lúc '+new Date(tr.at).toLocaleString('vi-VN')+' ('+Math.max(0,Math.round((Date.now()-tr.at)/1000))+'s trước) · '+tr.source+' · “'+tr.text+'”'):'Chưa có transcript — worker auto sẽ tự đẩy vào đây khi chạy.';
+ const trText=tr?String(tr.text||''):'';
+ $('dashTr').textContent=tr?('“'+(trText.length>140?trText.slice(0,140)+'…':trText)+'” · '+Math.max(0,Math.round((Date.now()-tr.at)/1000))+'s trước'):'Chưa có transcript.';
  const nx=nextPending(st);
- $('dashNext').innerHTML=nx?esc((nx.pageName||'chưa gán Page')+' · '+(nx.source==='bank'?'Kho':'Theo host')+' · “'+nx.text+'”'):'Không có comment chờ gửi.';
+ $('dashNext').innerHTML=nx?esc((nx.pageName||'chưa gán Page')+' · “'+nx.text+'”'):'Không có comment chờ.';
  $('dashCd').textContent=nx?fmtCountdown((nx.scheduledAt||0)-Date.now()):'—';
- const pendQ=st.queue.filter(q=>q.status==='pending').sort((a,b)=>(a.createdAt||0)-(b.createdAt||0));
- const oldestAge=pendQ.length?Math.max(0,Math.round((Date.now()-(pendQ[0].createdAt||Date.now()))/1000)):0;
- const errInfo=lastErr
-  ?('Lỗi gửi gần nhất ('+new Date(lastErr.at).toLocaleString('vi-VN')+')'+(lastErr.pageName?' · Page '+lastErr.pageName:'')+(lastErr.kindLabel?' · '+lastErr.kindLabel:'')+': '+(lastErr.code!=null?'['+lastErr.code+(lastErr.subcode!=null?'/'+lastErr.subcode:'')+'] ':'')+lastErr.message+(lastErr.triedPages&&lastErr.triedPages.length?' · Đã thử Page: '+lastErr.triedPages.join(', '):'')+(lastErr.configError&&!lastErr.exhausted?' · Đang thử Page tiếp theo, chưa dừng phiên':''))
-  :(()=>{const f=st.queue.slice().reverse().find(q=>(q.status==='failed'||q.status==='cancelled')&&q.error);return f?'Lỗi gần nhất ('+new Date(f.failedAt||f.createdAt||Date.now()).toLocaleString('vi-VN')+'): '+f.error:'Chưa ghi nhận lỗi gửi'})();
- $('dashQueue').innerHTML='Chờ gửi: '+pendQ.length+'/5'+(pendQ.length?' · comment chờ lâu nhất '+oldestAge+'s (tự hủy sau tối đa 300s)':'')+' · Đã gửi: '+st.queue.filter(q=>q.status==='sent').length+'<br><span class="'+(lastErr?'log-error':'muted')+'">'+esc(errInfo)+'</span>'+(st.logs[0]?'<br>Log mới nhất: '+esc(st.logs[0].message):'');
+ const pendQ=st.queue.filter(q=>q.status==='pending');
+ $('dashQueue').textContent='Chờ '+pendQ.length+'/5 · Đã gửi '+st.queue.filter(q=>q.status==='sent').length;
  $('stats').innerHTML=statsHtml(st);
- $('btnRun').disabled=st.runState==='running';$('btnPause').disabled=st.runState!=='running';$('btnStop').disabled=st.runState==='stopped';$('btnReset').disabled=!st.liveUrl}
+ $('btnRun').disabled=st.runState==='running';$('btnPause').disabled=st.runState!=='running';$('btnStop').disabled=st.runState==='stopped';$('btnReset').disabled=!st.liveUrl;
+ updateNotifBadges();
+ if(screen==='notifications')renderNotifications();
+}
 function render(opts){opts=opts||{};if(!DATA)return;
  if(opts.soft&&(modalOpen()||typingNow())){updateLiveBits();return}
  const snap=snapshotUi();const st=DATA[cur],isFb=cur==='fb';
  $('screen-overview').hidden=screen!=='overview';
  $('screen-run').hidden=screen!=='run';
+ $('screen-notifications').hidden=screen!=='notifications';
  $('screen-stream').hidden=!(screen==='fb'||screen==='tiktok');$('screen-admin').hidden=screen!=='admin';
- document.title=(screen==='overview'?'Tổng quan':screen==='run'?'Chạy tool':screen==='admin'?'Quản trị':isFb?'Auto cmt fb':'Auto cmt tiktok')+' · Auto Comment Livestream';
+ document.title=(screen==='overview'?'Tổng quan':screen==='run'?'Chạy tool':screen==='notifications'?'Thông báo':screen==='admin'?'Quản trị':isFb?'Auto cmt fb':'Auto cmt tiktok')+' · Auto Comment Livestream';
  $('streamBadge').textContent=isFb?'AUTO CMT FB':'AUTO CMT TIKTOK';
  $('streamTitle').textContent=isFb?'Auto cmt fb — workflow 5 bước':'Auto cmt tiktok — workflow 5 bước';
  $('streamDesc').textContent=(isFb?'Luồng Facebook gửi bằng token EAA từng Page, không VIA. ':'Luồng TikTok gửi thật qua worker trình duyệt (profile đăng nhập sẵn từng tài khoản). ')+'Mỗi bước hiện riêng một màn — chuyển bước ở thanh bên trái, hoặc nút Bước trước / Bước sau.';
