@@ -551,7 +551,7 @@ test('handler: TikTok poll/ack trọn vòng với item tới giờ', async () =>
   assert.equal(ack2.json.duplicate, true, 'ack trùng idempotent');
   // ack lỗi -> retry backoff
   const st2 = store.state.data['admin@test.vn'].tiktok;
-  st2.queue.push(mkItem({ id: 'qfail' }));
+  st2.queue.push(mkItem({ id: 'qfail', text: 'đặt lịch cuối tuần còn suất không.' }));
   const poll2 = await call({ action: 'workerPoll', key: 'worker-secret', email: 'admin@test.vn', stream: 'tiktok' });
   const got2 = poll2.json.items.find(i => i.id === 'qfail');
   const ack3 = await call({ action: 'workerAck', key: 'worker-secret', email: 'admin@test.vn', stream: 'tiktok', id: 'qfail', claimId: got2.claimId, ok: false, error: 'mất mạng' });
@@ -1044,12 +1044,12 @@ test('coordination: dispatch chống trùng nội dung, giãn toàn cục và tr
   const dupItem = mkItem({ id: 'qb-dup', pageId: 'bp2', pageName: 'Page Hai', text: 'cau trung giua hai tai khoan' });
   dup.fbB.queue = [dupItem];
   const dupResult = await T.dispatch(dup.fbB, dupItem, { save: async () => {}, ...dup.ctxB });
-  assert.equal(dupResult.cancelled, true); assert.match(dupItem.error, /Trùng nội dung/);
+  assert.equal(dupResult.cancelled, true); assert.match(dupItem.error, /Chống lặp|Trùng nội dung/);
 
   const rate = coordFixture();
   rate.fbA.queue = [mkItem({ id: 'qa-rate', pageId: 'ap1', text: 'câu vừa gửi của tài khoản một.', status: 'sent',
     sentAt: Date.now() - 1000, sentMode: 'eaa_live' })];
-  const rateItem = mkItem({ id: 'qb-rate', pageId: 'bp2', pageName: 'Page Hai', text: 'câu khác của tài khoản hai.' });
+  const rateItem = mkItem({ id: 'qb-rate', pageId: 'bp2', pageName: 'Page Hai', text: 'đặt lịch cuối tuần còn suất không.' });
   rate.fbB.queue = [rateItem];
   const rateResult = await T.dispatch(rate.fbB, rateItem, { save: async () => {}, ...rate.ctxB });
   assert.equal(rateResult.postponed, true); assert.match(rateItem.error, /giãn cách toàn cục 45s/);
@@ -1058,7 +1058,7 @@ test('coordination: dispatch chống trùng nội dung, giãn toàn cục và tr
   const hourly = coordFixture({ hourlyLimit: 1 }, { hourlyLimit: 1 });
   hourly.fbA.queue = [mkItem({ id: 'qa-hour', pageId: 'ap1', text: 'câu đã gửi trong giờ này.', status: 'sent',
     sentAt: Date.now() - 10 * 60e3, sentMode: 'eaa_live' })];
-  const hourItem = mkItem({ id: 'qb-hour', pageId: 'bp2', pageName: 'Page Hai', text: 'câu chờ trần giờ toàn cục.' });
+  const hourItem = mkItem({ id: 'qb-hour', pageId: 'bp2', pageName: 'Page Hai', text: 'đặt lịch cuối tuần còn suất không.' });
   hourly.fbB.queue = [hourItem];
   const hourResult = await T.dispatch(hourly.fbB, hourItem, { save: async () => {}, ...hourly.ctxB });
   assert.equal(hourResult.postponed, true); assert.match(hourItem.error, /giới hạn toàn cục 1\/giờ/);
@@ -1107,16 +1107,14 @@ test('postgres coordination: app_meta là bản ghi chung, blob_migration không
     'chỉ coordination vào baseline; blob_migration giữ nguyên ngoài diff');
 });
 
-test('coordination: transcript dài sinh 2 vẫn bám một Page đích/tài khoản, tài khoản kia còn Page riêng', async () => {
+test('coordination: transcript dài, 2 tài khoản/2 Page mỗi lượt 1 comment để không lặp Page liên tiếp', async () => {
   const { fbA, fbB, ctxA, ctxB } = coordFixture();
   const transcript = 'host nói ưu đãi hôm nay giảm giá, cách dùng mỗi ngày và ship về tỉnh mất mấy ngày vậy chị';
   const madeA = await T.genQueue(fbA, transcript, 'auto-stt', { count: 2, ...ctxA });
   const madeB = await T.genQueue(fbB, transcript, 'auto-stt', { count: 2, ...ctxB });
-  assert.equal(madeA.length, 2); assert.equal(madeB.length, 2);
-  assert.equal(new Set(madeA.map(x => x.coordination.graphId)).size, 1);
-  assert.equal(new Set(madeB.map(x => x.coordination.graphId)).size, 1);
+  assert.equal(madeA.length, 1); assert.equal(madeB.length, 1);
   assert.notEqual(madeA[0].coordination.graphId, madeB[0].coordination.graphId);
-  assert.equal(new Set([...madeA, ...madeB].map(x => T.textKey(x.text))).size, 4);
+  assert.equal(new Set([...madeA, ...madeB].map(x => T.textKey(x.text))).size, 2);
 });
 
 /* ----- điều phối TikTok: 2 tài khoản tool cùng live, pool username giống nhau ----- */
@@ -1188,16 +1186,14 @@ test('tiktok coordination: 2 tài khoản cùng live + pool giống nhau nhận 
     'worker lặp transcript cho chính tài khoản A bị SKIP');
   assert.ok(state.coordination.revision >= 2);
 });
-test('tiktok coordination: transcript dài sinh 2 vẫn bám một username/tài khoản', async () => {
+test('tiktok coordination: transcript dài, 2 tài khoản/2 username mỗi lượt 1 comment để không lặp liên tiếp', async () => {
   const { ttA, ttB, ctxA, ctxB } = tiktokCoordFixture();
   const transcript = 'host nói ưu đãi hôm nay giảm giá, cách dùng mỗi ngày và ship về tỉnh mất mấy ngày vậy chị';
   const madeA = await T.genQueue(ttA, transcript, 'auto-stt', { count: 2, ...ctxA });
   const madeB = await T.genQueue(ttB, transcript, 'auto-stt', { count: 2, ...ctxB });
-  assert.equal(madeA.length, 2); assert.equal(madeB.length, 2);
-  assert.equal(new Set(madeA.map(x => x.coordination.username)).size, 1);
-  assert.equal(new Set(madeB.map(x => x.coordination.username)).size, 1);
+  assert.equal(madeA.length, 1); assert.equal(madeB.length, 1);
   assert.notEqual(madeA[0].coordination.username, madeB[0].coordination.username);
-  assert.equal(new Set([...madeA, ...madeB].map(x => T.textKey(x.text))).size, 4);
+  assert.equal(new Set([...madeA, ...madeB].map(x => T.textKey(x.text))).size, 2);
 });
 test('tiktok coordination claim: trùng username gán lại, hết đích hoãn, lease hết hạn/dừng nhả', () => {
   const { ttA, ttB, ctxA, ctxB } = tiktokCoordFixture({ spacingMin: 5 }, { spacingMin: 5 });
@@ -1236,13 +1232,13 @@ test('tiktok coordination claim: chống trùng nội dung, giãn và trần gi�
     text: 'cau trung tiktok giua hai tai khoan' });
   dup.ttB.queue = [dupItem];
   assert.equal(T.claimTikTokJob(dup.ttB, dup.ctxB).items.length, 0);
-  assert.equal(dupItem.status, 'cancelled'); assert.match(dupItem.error, /Trùng nội dung/);
+  assert.equal(dupItem.status, 'cancelled'); assert.match(dupItem.error, /Chống lặp|Trùng nội dung/);
 
   const rate = tiktokCoordFixture();
   rate.ttA.queue = [mkItem({ id: 'tqa-rate', pageId: 'ap1', text: 'câu tiktok vừa gửi của tài khoản một.',
     status: 'sent', sentAt: Date.now() - 1000, sentMode: 'eaa_live' })];
   const rateItem = mkItem({ id: 'tqb-rate', pageId: 'bp2', pageName: rate.ttB.pages[1].name,
-    text: 'câu tiktok khác của tài khoản hai.' });
+    text: 'đặt lịch cuối tuần còn suất không.' });
   rate.ttB.queue = [rateItem];
   assert.equal(T.claimTikTokJob(rate.ttB, rate.ctxB).items.length, 0);
   assert.match(rateItem.error, /giãn cách toàn cục 45s/);
@@ -1252,7 +1248,7 @@ test('tiktok coordination claim: chống trùng nội dung, giãn và trần gi�
   hourly.ttA.queue = [mkItem({ id: 'tqa-hour', pageId: 'ap1', text: 'câu tiktok đã gửi trong giờ này.',
     status: 'sent', sentAt: Date.now() - 10 * 60e3, sentMode: 'eaa_live' })];
   const hourItem = mkItem({ id: 'tqb-hour', pageId: 'bp2', pageName: hourly.ttB.pages[1].name,
-    text: 'câu tiktok chờ trần giờ toàn cục.' });
+    text: 'đặt lịch cuối tuần còn suất không.' });
   hourly.ttB.queue = [hourItem];
   assert.equal(T.claimTikTokJob(hourly.ttB, hourly.ctxB).items.length, 0);
   assert.match(hourItem.error, /giới hạn toàn cục 1\/giờ/);
@@ -2302,4 +2298,116 @@ test('nhiều dịch vụ ghim: lưu danh sách, dịch vụ chính, tỉ lệ, 
   assert.match(html, /Lưu danh sách dịch vụ/);
   assert.match(html, /svc-primary/);
   assert.match(html, /Prompt Gemini/);
+});
+
+/* ----- chống lặp Page/ý 29/12/2026 (Hương Lan 2 comment liên tiếp) ----- */
+test('chống lặp: genQueue giãn Page, không Page nào 2 comment liên tiếp khi còn Page khác', async () => {
+  const pages = [
+    mkPage({ id: 'huong-lan', name: 'Hương Lan', graphId: '111111', lastAssignedAt: Date.now(), lastUsedAt: Date.now() }),
+    mkPage({ id: 'lan-nguyen', name: 'Lan Nguyen Tran', graphId: '222222' }),
+    mkPage({ id: 'trinh-tu-uyen', name: 'Trịnh Tú Uyên', graphId: '333333' }),
+    mkPage({ id: 'thu-ha', name: 'Thu Hà', graphId: '444444' }),
+  ];
+  const bank = [
+    { id: 'nb1', text: 'làm mày quy trình mấy bước vậy.', enabled: true, used: false },
+    { id: 'nb2', text: 'sau làm kiêng makeup mấy ngày vậy.', enabled: true, used: false },
+    { id: 'nb3', text: 'đặt lịch cuối tuần còn suất không.', enabled: true, used: false },
+    { id: 'nb4', text: 'chi nhánh nào gần nhà nhất vậy.', enabled: true, used: false },
+  ];
+  const st = mkStream({ pages, bank, bankRatio: 100, spacingMin: 45, spacingMax: 45,
+    queue: [mkItem({ id: 'sent-huong-lan', pageId: 'huong-lan', pageName: 'Hương Lan',
+      text: 'làm mày bao lâu thì bong vậy.', status: 'sent', sentAt: Date.now() - 60e3,
+      createdAt: Date.now() - 120e3, scheduledAt: Date.now() - 60e3 })] });
+  const made = await T.genQueue(st, 'host nói ưu đãi phun xăm mày hôm nay, cách chăm sóc mỗi ngày và đặt lịch cuối tuần', 'auto-stt', { count: 2 });
+  assert.equal(made.length, 2);
+  assert.notEqual(made[0].pageId, 'huong-lan', 'Page vừa gửi không gửi tiếp ngay');
+  assert.notEqual(made[0].pageId, made[1].pageId, 'hai comment trong lô khác Page');
+  const more = await T.genQueue(st, 'host nói tiếp chăm sóc sau phun xăm mày, kiêng makeup và đặt lịch cuối tuần', 'auto-stt', { count: 1 });
+  assert.equal(more.length, 1);
+  assert.ok(![made[0].pageId, made[1].pageId].includes(more[0].pageId),
+    'giãn vòng qua Page chưa dùng gần đây trước khi quay lại');
+  const sequence = ['huong-lan', ...made.map(x => x.pageId), more[0].pageId];
+  for (let i = 1; i < sequence.length; i++) assert.notEqual(sequence[i], sequence[i - 1]);
+});
+test('chống lặp ý: câu diễn đạt khác nhưng cùng ý/dịch vụ trong cửa sổ gần bị chặn', () => {
+  assert.equal(T.isRecentDuplicateText('phun mày đau nhiều không e.',
+    ['làm mày có đau không chị.']), true);
+  assert.equal(T.isRecentDuplicateText('làm mày bao lâu thì bong vậy.',
+    ['làm mày có đau không chị.']), false, 'khác ý định vẫn được hỏi tiếp');
+  assert.match(T.recentDuplicateError('deal này trả góp được không chị.',
+    ['ưu đãi hôm nay còn bao nhiêu vậy chị.']), /lặp|giá/);
+});
+test('chống lặp: dispatch kiểm tra lại trùng ý dù QC lúc sinh đã đạt, không gọi Graph', async () => {
+  let fetchCalls = 0;
+  T.setFetch(async () => { fetchCalls++; return { ok: true, json: async () => ({ id: 'x' }) }; });
+  const pages = [mkPage({ id: 'p1', name: 'Hương Lan' }), mkPage({ id: 'p2', name: 'Thu Hà' })];
+  const price = mkStream({ mode: 'eaa_live', liveObjectId: '123456789', pages,
+    queue: [mkItem({ id: 'sent-price', pageId: 'p2', pageName: 'Thu Hà',
+      text: 'ưu đãi hôm nay còn bao nhiêu vậy chị.', status: 'sent',
+      sentAt: Date.now() - 60e3, createdAt: Date.now() - 120e3 })] });
+  const priceItem = mkItem({ id: 'pending-price', text: 'deal này trả góp được không chị.' });
+  price.queue.push(priceItem);
+  const r1 = await T.dispatch(price, priceItem, { save: async () => {} });
+  assert.equal(r1.cancelled, true); assert.equal(priceItem.status, 'cancelled');
+  assert.match(priceItem.error, /Chống lặp/);
+
+  const pain = mkStream({ mode: 'eaa_live', liveObjectId: '123456789', pages,
+    queue: [mkItem({ id: 'sent-pain', pageId: 'p2', pageName: 'Thu Hà',
+      text: 'làm mày có đau không chị.', status: 'sent',
+      sentAt: Date.now() - 60e3, createdAt: Date.now() - 120e3 })] });
+  const painItem = mkItem({ id: 'pending-pain', text: 'phun mày đau nhiều không e.' });
+  pain.queue.push(painItem);
+  const r2 = await T.dispatch(pain, painItem, { save: async () => {} });
+  assert.equal(r2.cancelled, true); assert.equal(painItem.status, 'cancelled');
+  assert.equal(fetchCalls, 0, 'comment trùng bị huỷ trước Graph, không gửi thừa');
+});
+test('chống lặp Page: dispatch gán Page khác nếu Page được gán vừa gửi comment trước', async () => {
+  const pages = [
+    mkPage({ id: 'huong-lan', name: 'Hương Lan', graphId: '111111' }),
+    mkPage({ id: 'thu-ha', name: 'Thu Hà', graphId: '444444' }),
+    mkPage({ id: 'lan-nguyen', name: 'Lan Nguyen Tran', graphId: '222222' }),
+  ];
+  const st = mkStream({ pages, queue: [mkItem({ id: 'sent-1', pageId: 'huong-lan',
+    pageName: 'Hương Lan', text: 'chi nhánh nào gần nhà nhất vậy.', status: 'sent',
+    sentAt: Date.now() - 60e3, createdAt: Date.now() - 120e3 })] });
+  const item = mkItem({ id: 'pending-1', pageId: 'huong-lan', pageName: 'Hương Lan',
+    text: 'đặt lịch cuối tuần còn suất không.' });
+  st.queue.push(item);
+  const r = await T.dispatch(st, item, { save: async () => {} });
+  assert.equal(r.ok, true); assert.equal(item.status, 'sent');
+  assert.notEqual(item.pageId, 'huong-lan');
+});
+test('chống lặp: dispatchDue huỷ item trùng rồi gửi item hợp lệ tiếp theo cùng lượt', async () => {
+  const pages = [mkPage({ id: 'p1', name: 'Hương Lan' }), mkPage({ id: 'p2', name: 'Thu Hà' })];
+  const st = mkStream({ runState: 'running', pages, spacingMin: 45, spacingMax: 45,
+    queue: [mkItem({ id: 'sent-price', pageId: 'p2', pageName: 'Thu Hà',
+      text: 'ưu đãi hôm nay còn bao nhiêu vậy chị.', status: 'sent',
+      sentAt: Date.now() - 60e3, createdAt: Date.now() - 120e3 })] });
+  const dup = mkItem({ id: 'due-dup', text: 'deal này trả góp được không chị.',
+    scheduledAt: Date.now() - 2000, createdAt: Date.now() - 3000 });
+  const ok = mkItem({ id: 'due-ok', pageId: 'p2', pageName: 'Thu Hà',
+    text: 'đặt lịch cuối tuần còn suất không.',
+    scheduledAt: Date.now() - 1000, createdAt: Date.now() - 2000 });
+  st.queue.push(dup, ok);
+  const r = await T.dispatchDue(st, { save: async () => {} });
+  assert.equal(dup.status, 'cancelled');
+  assert.equal(ok.status, 'sent');
+  assert.equal(r.dispatched, 1);
+});
+test('chống lặp TikTok: claim gán username khác nếu username vừa gửi comment trước', () => {
+  const st = Object.assign(T.streamDef('tiktok'), { runState: 'running', mode: 'dry_run',
+    liveUrl: 'https://www.tiktok.com/@shop.live/live', spacingMin: 45, spacingMax: 45,
+    pages: [
+      mkPage({ id: 'tt1', name: 'Acc One', username: 'acc.one', url: 'https://www.tiktok.com/@acc.one', token: '', graphId: '' }),
+      mkPage({ id: 'tt2', name: 'Acc Two', username: 'acc.two', url: 'https://www.tiktok.com/@acc.two', token: '', graphId: '' }),
+    ],
+    queue: [mkItem({ id: 'tt-sent', pageId: 'tt1', pageName: 'Acc One',
+      text: 'chi nhánh nào gần nhà nhất vậy.', status: 'sent',
+      sentAt: Date.now() - 60e3, createdAt: Date.now() - 120e3 })] });
+  const item = mkItem({ id: 'tt-pending', pageId: 'tt1', pageName: 'Acc One',
+    text: 'đặt lịch cuối tuần còn suất không.' });
+  st.queue.push(item);
+  const claim = T.claimTikTokJob(st, {});
+  assert.equal(claim.items.length, 1);
+  assert.equal(item.pageId, 'tt2');
 });

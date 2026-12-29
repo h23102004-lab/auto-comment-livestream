@@ -1012,6 +1012,165 @@ function coordinationRecentTexts(ctx, at = now()) {
         && ['sent', 'dry_run', 'needs_review'].includes(q.status)))
     .slice(-480).map(q => q.text).filter(Boolean);
 }
+/* ---------- chống lặp Page + trùng ý (29/12/2026: Hương Lan 2 comment liền) ----------
+   Áp ở MỌI nguồn (kho/host/Gemini/fallback) lúc sinh và kiểm tra lại ngay
+   trước dispatch/claim, vì hàng đợi có thể đổi thứ tự/Page sau khi sinh:
+   - Không cùng Page gửi 2 comment liên tiếp nếu còn Page khả dụng khác;
+     chọn Page giãn vòng theo lịch sử gửi/chờ gần nhất, không chỉ LRU gán.
+   - Trùng/gần trùng câu xét cửa sổ 40 comment; cùng ý định + gần giống
+     xét cửa sổ 12 comment gần nhất. */
+const RECENT_DUPLICATE_WINDOW = 40;
+const RECENT_IDEA_WINDOW = 12;
+const SERVICE_IDENTITY_TOKENS = new Set(['may', 'moi', 'da', 'toc', 'rang', 'combo',
+  'phun', 'xam', 'filler', 'botox', 'meso', 'peel', 'laser', 'rejuran', 'healer',
+  'mun', 'nam', 'nang', 'cang', 'bong', 'tham', 'seo', 'nach', 'bikini']);
+function isRecentDuplicateText(text, recentTexts = []) {
+  const recent = (recentTexts || []).filter(Boolean).slice(-RECENT_DUPLICATE_WINDOW);
+  if (recent.some(old => isNearDuplicateText(text, old))) return true;
+  const aspect = commentAspect(text);
+  if (aspect === 'service') return false;
+  const tokens = new Set(commentIntentTokens(text));
+  return recent.slice(-RECENT_IDEA_WINDOW).some(old => {
+    if (commentAspect(old) !== aspect) return false;
+    const oldTokens = new Set(commentIntentTokens(old));
+    const sharedService = [...tokens].some(w => SERVICE_IDENTITY_TOKENS.has(w) && oldTokens.has(w));
+    const sim = commentSimilarity(text, old);
+    return sim >= 0.5 || (sharedService && sim >= 0.34);
+  });
+}
+function recentDuplicateError(text, recentTexts = []) {
+  const recent = (recentTexts || []).filter(Boolean);
+  if (isRecentDuplicateText(text, recent))
+    return 'trùng/gần trùng ý hoặc câu với comment gần đây';
+  return intentGateError(text, recent);
+}
+function pageIdentityKeys(page, platform = 'facebook') {
+  const keys = new Set();
+  if (!page) return keys;
+  const coordKey = pageCoordKey(page, platform);
+  if (coordKey) keys.add(coordKey);
+  if (page.id) keys.add('id:' + page.id);
+  if (page.graphId) keys.add(String(page.graphId));
+  const username = platform === 'tiktok' ? tiktokUsername(page) : '';
+  if (username) keys.add('username:' + username);
+  if (page.name) keys.add('name:' + textKey(page.name));
+  return keys;
+}
+function itemIdentityKeys(st, item) {
+  const keys = new Set();
+  if (!item) return keys;
+  const platform = item.coordination?.platform || st?.platform || 'facebook';
+  if (item.coordination?.targetKey) keys.add(item.coordination.targetKey);
+  if (item.coordination?.graphId) keys.add(String(item.coordination.graphId));
+  if (item.coordination?.username) keys.add('username:' + item.coordination.username);
+  if (item.pageId) keys.add('id:' + item.pageId);
+  if (item.pageName) keys.add('name:' + textKey(item.pageName));
+  const stream = item._stream || st;
+  const mapped = (stream?.pages || []).find(p => p.id === item.pageId);
+  for (const key of pageIdentityKeys(mapped, platform)) keys.add(key);
+  return keys;
+}
+const identityOverlap = (a, b) => [...a].some(key => b.has(key));
+function queueSequenceItems(st, ctx = null, { excludeId = '' } = {}) {
+  const items = (ctx ? coordinationQueue(ctx) : (st.queue || []))
+    .filter(q => q.id !== excludeId && q.text
+      && ['pending', 'dispatching', 'sent', 'dry_run', 'needs_review'].includes(q.status));
+  const group = q => q.status === 'pending' ? 1 : 0;
+  const at = q => q.status === 'pending' ? (q.scheduledAt || q.createdAt || 0)
+    : (q.sentAt || q.claimedAt || q.failedAt || q.createdAt || 0);
+  return items.sort((a, b) => group(a) - group(b) || at(a) - at(b)
+    || (a.createdAt || 0) - (b.createdAt || 0) || String(a.id).localeCompare(String(b.id)));
+}
+function precedingSentItems(st, item, ctx = null) {
+  return queueSequenceItems(st, ctx, { excludeId: item?.id || '' })
+    .filter(q => q.status !== 'pending');
+}
+function choosePageForComment(st, candidates, sequenceItems = []) {
+  const pool = [...new Map((candidates || []).filter(Boolean)
+    .map(page => [page.id || pageCoordKey(page, st.platform) || page.name, page])).values()];
+  if (!pool.length) return null;
+  if (pool.length === 1) return pool[0];
+  const sequence = (sequenceItems || []).filter(Boolean);
+  const lastKeys = sequence.length ? itemIdentityKeys(st, sequence[sequence.length - 1]) : new Set();
+  const notLast = pool.filter(page => !identityOverlap(pageIdentityKeys(page, st.platform), lastKeys));
+  const usable = notLast.length ? notLast : pool;
+  const recent = sequence.slice(-Math.max(8, Math.min(24, pool.length * 3)));
+  const penalty = page => {
+    const keys = pageIdentityKeys(page, st.platform);
+    let score = 0;
+    recent.forEach((item, i) => {
+      if (identityOverlap(keys, itemIdentityKeys(st, item)))
+        score += (i + 1) * (i + 1);
+    });
+    return score;
+  };
+  return usable.sort((a, b) => penalty(a) - penalty(b)
+    || Math.max(a.lastAssignedAt || 0, a.lastUsedAt || 0) - Math.max(b.lastAssignedAt || 0, b.lastUsedAt || 0)
+    || (a.sentCount || 0) - (b.sentCount || 0)
+    || String(a.name || '').localeCompare(String(b.name || '')))[0];
+}
+function availablePagesForItem(st, item, ctx = null, { excludePageIds = [] } = {}) {
+  return (st.pages || []).filter(page => page.enabled
+    && (st.platform === 'tiktok' || page.token)
+    && !(page.cooldownUntil > now())
+    && !excludePageIds.includes(page.id)
+    && (!ctx || !activeLease(ctx, pageCoordKey(page, ctx.platform))
+      || activeLease(ctx, pageCoordKey(page, ctx.platform)).ownerId === ctx.ownerId));
+}
+function recheckBeforeDispatch(st, item, ctx = null) {
+  const preceding = precedingSentItems(st, item, ctx);
+  const precedingTexts = preceding.map(q => q.text);
+  const itemAt = item.scheduledAt || item.createdAt || 0;
+  const pendingOthers = queueSequenceItems(st, ctx, { excludeId: item.id })
+    .filter(q => q.status === 'pending'
+      && ((q.scheduledAt || q.createdAt || 0) < itemAt
+        || ((q.scheduledAt || q.createdAt || 0) === itemAt
+          && (q.createdAt || 0) < (item.createdAt || 0))));
+  // Câu/ý đã gửi gần đây hoặc đang chờ gửi: huỷ bản sau, không pump trùng.
+  if (isRecentDuplicateText(item.text, precedingTexts)
+    || pendingOthers.slice(-RECENT_DUPLICATE_WINDOW)
+      .some(q => isRecentDuplicateText(item.text, [q.text]))) {
+    item.status = 'cancelled'; item.failedAt = now(); item.claimedAt = 0; item.retryAt = 0;
+    item.error = 'Chống lặp: trùng/gần trùng ý hoặc câu với comment gần đây/đang chờ — huỷ trước khi gửi';
+    log(st, 'warn', `${item.error}: “${item.text}”`);
+    return { cancelled: true, duplicateContent: true, error: item.error };
+  }
+  const intentError = intentGateError(item.text, precedingTexts);
+  if (intentError) {
+    item.status = 'cancelled'; item.failedAt = now(); item.claimedAt = 0; item.retryAt = 0;
+    item.error = `Chống lặp ý trước khi gửi: ${intentError}`;
+    log(st, 'warn', `${item.error}: “${item.text}”`);
+    return { cancelled: true, duplicateContent: true, error: item.error };
+  }
+  return null;
+}
+function avoidRepeatPageBeforeDispatch(st, item, assignedPage, ctx = null) {
+  if (!assignedPage) return { page: null };
+  const preceding = precedingSentItems(st, item, ctx);
+  const last = preceding[preceding.length - 1];
+  if (!last) return { page: assignedPage };
+  const assignedKeys = pageIdentityKeys(assignedPage, st.platform);
+  if (!identityOverlap(assignedKeys, itemIdentityKeys(st, last)))
+    return { page: assignedPage };
+  const alternatives = availablePagesForItem(st, item, ctx)
+    .filter(page => !identityOverlap(pageIdentityKeys(page, st.platform), itemIdentityKeys(st, last)));
+  if (!alternatives.length) return { page: assignedPage }; // không còn Page khả dụng khác
+  const compatible = alternatives.filter(page => !pronounRoleError(item.text, page));
+  if (!compatible.length) {
+    item.status = 'cancelled'; item.failedAt = now(); item.claimedAt = 0; item.retryAt = 0;
+    item.error = `Chống lặp Page: ${assignedPage.name} vừa gửi comment trước, Page khác không hợp xưng hô của câu này — huỷ để không gửi 2 comment liên tiếp cùng Page`;
+    log(st, 'warn', `${item.error}: “${item.text}”`);
+    return { cancelled: true, duplicatePage: true, error: item.error };
+  }
+  const nextPage = choosePageForComment(st, compatible, preceding);
+  item.triedPageIds = [...new Set([...(item.triedPageIds || []), assignedPage.id].filter(Boolean))];
+  if (ctx) releaseCoordinationLease(ctx, assignedPage);
+  item.pageId = nextPage.id; item.pageName = nextPage.name;
+  nextPage.lastAssignedAt = now();
+  item.error = '';
+  log(st, 'info', `Chống lặp Page: ${assignedPage.name} vừa gửi comment trước, gán lại ${nextPage.name}.`);
+  return { page: nextPage, reassigned: true };
+}
 function coordinationStatus(ctx) {
   const limits = coordinationLimits(ctx);
   const at = now();
@@ -2071,7 +2230,7 @@ function qcComment(text, { transcript = '', recentTranscripts = [], recentCommen
   if (termError) hard.push(termError);
   const intentError = intentGateError(raw, recentComments);
   if (intentError) hard.push(intentError);
-  if (recentComments.some(old => old && isNearDuplicateText(raw, old)))
+  if (isRecentDuplicateText(raw, recentComments))
     hard.push('trùng/gần trùng cấu trúc hoặc ý comment gần đây');
   const pass = hard.length === 0;
   return {
@@ -2139,8 +2298,7 @@ function validateAiComments(raw, { text, count, recentKeys = new Set(), recentCo
       return { ok: false, error: 'comment teencode quá dày/khó đọc, chỉ giữ khoảng 1–3 viết tắt nhẹ và viết phần còn lại gần đúng chính tả' };
     const key = textKey(normalized);
     if (!key || seen.has(key) || recentKeys.has(key)
-      || comments.some(old => isNearDuplicateText(normalized, old))
-      || recentComments.some(old => isNearDuplicateText(normalized, old)))
+      || isRecentDuplicateText(normalized, [...recentComments, ...comments]))
       return { ok: false, error: 'comment trùng hoặc gần trùng ý gần đây' };
     const commentWords = significantWords(normalized);
     const overlap = [...commentWords].filter(w => transcriptWords.has(w));
@@ -2230,7 +2388,7 @@ function buildGeminiPrompt({ text, count, recentTranscripts = [], recentComments
     (() => { const { profile, examples } = pickBankStructureExamples(bank, recentComments, 6);
       return examples.length ? `Mẫu cấu trúc học từ kho comment (${profile.total} câu, dài TB ${profile.avgWords} từ, teencode TB ${profile.avgTeencode}/câu): chỉ học cấu trúc câu/mở đầu/độ dài/cách hỏi, KHÔNG chép nguyên văn, đổi nội dung theo host và xưng hô/kiểu gõ của Page, không lặp cấu trúc/mở đầu của mẫu hay comment gần đây:\n${examples.map(ex => `- [${INTENT_LABELS[ex.intent] || ex.intent}] ${String(ex.text).slice(0, 140)}`).join('\n')}` : ''; })(),
     recentTranscripts.length ? `Transcript gần đây:\n${recentTranscripts.slice(0, 4).map(x => '- ' + String(x).slice(0, 500)).join('\n')}` : '',
-    recentComments.length ? `Comment gần đây, không lặp lại:\n${recentComments.slice(0, 12).map(x => '- ' + String(x).slice(0, 180)).join('\n')}` : '',
+    recentComments.length ? `Comment gần đây, không lặp lại ý/cấu trúc/câu gần giống trong 12 comment gần nhất:\n${recentComments.slice(0, 12).map(x => '- ' + String(x).slice(0, 180)).join('\n')}` : '',
     `Transcript mới nhất:\n${String(text || '').slice(0, 1600)}`,
     repairError ? `Output trước bị loại vì: ${repairError}. Hãy sửa và trả lại JSON đúng schema. Output trước: ${String(previous).slice(0, 500)}` : '',
   ].filter(Boolean).join('\n\n');
@@ -2437,7 +2595,7 @@ async function generateHostComments(st, { text, count, recentTranscripts = [], r
     let qcAttempts = 0;
     for (const { text: c } of candidates) {
       if (qcAttempts >= 80) break; // đủ ứng viên tốt nhất; không chấm cả pool hàng nghìn câu
-      if ([...recentComments, ...out].some(old => isNearDuplicateText(c, old))) continue;
+      if (isRecentDuplicateText(c, [...recentComments, ...out])) continue;
       qcAttempts++;
       const qc = qcComment(c, { transcript: text, recentTranscripts, recentComments: [...recentComments, ...out], page, source: 'fallback-host' });
       if (!qc.pass) continue; // QC chặn trước hàng đợi, chọn ứng viên khác thay vì pump câu yếu
@@ -2503,7 +2661,7 @@ async function genQueue(st, text, source, opts = {}) {
     }
   }
   const ceiling = opts.count ?? (source === 'auto-stt' ? st.autoCommentsPerChunk : st.commentsPerTranscript);
-  const count = transcriptCommentCount(text, ceiling, opts.recentTranscripts || []);
+  let count = transcriptCommentCount(text, ceiling, opts.recentTranscripts || []);
   pruneStream(st);
   const pendingNow = st.queue.filter(q => q.status === 'pending' || q.status === 'dispatching');
   const horizon = Math.max(0, ...pendingNow.map(q => q.scheduledAt || 0));
@@ -2525,16 +2683,23 @@ async function genQueue(st, text, source, opts = {}) {
     && !(p.cooldownUntil > now()));
   // Cùng live + pool Page giống nhau: Page đang được tài khoản khác giữ thì
   // không chọn nữa. Page của chính mình vẫn dùng tiếp được.
-  let pages = ctx ? allPages.filter(page => {
+  const leaseFreePages = () => ctx ? allPages.filter(page => {
     const lease = activeLease(ctx, pageCoordKey(page, ctx.platform));
     return !lease || lease.ownerId === ctx.ownerId;
   }) : allPages;
-  if (ctx && coordinationLimits(ctx).participants.filter(x => x.stream.runState === 'running').length > 1) {
-    // Đang có từ 2 tài khoản cùng live: mỗi tài khoản bám Page đích đã giữ
-    // của mình (kể cả transcript sinh 2 comment) để không chiếm hết pool
-    // giống nhau và luôn chừa Page khác cho tài khoản còn lại.
-    const ownLeased = pages.filter(page => activeLease(ctx, pageCoordKey(page, ctx.platform))?.ownerId === ctx.ownerId);
-    if (ownLeased.length) pages = ownLeased;
+  let pages = leaseFreePages();
+  if (ctx) {
+    // Nhiều tài khoản cùng live: chia pool Page cho các tài khoản đang chạy
+    // thay vì mỗi tài khoản bám một Page sinh cả lô (gây 2 comment liên tiếp
+    // cùng Page). Pool 2 Page/2 tài khoản -> mỗi lượt 1 comment/tài khoản,
+    // comment của tài khoản kia chen giữa; pool 4 Page -> 2/tài khoản, mỗi
+    // comment một Page khác nhau trong lô.
+    const activeCount = Math.max(1, coordinationLimits(ctx).participants
+      .filter(x => x.email === ctx.email || x.stream.runState === 'running').length);
+    if (activeCount > 1) {
+      const distinctPages = new Set(allPages.map(page => pageCoordKey(page, ctx.platform) || page.id)).size;
+      count = Math.min(count, Math.max(1, Math.floor(distinctPages / activeCount)));
+    }
   }
   const recentWindow = Math.min(240, Math.max(60, pages.length * 2));
   if (ctx && allPages.length && !pages.length) {
@@ -2542,25 +2707,26 @@ async function genQueue(st, text, source, opts = {}) {
     return [];
   }
   if (ctx) registerCoordinationTranscript(ctx, text);
-  const recentTexts = ctx ? coordinationRecentTexts(ctx) : st.queue.slice(-recentWindow).map(q => q.text);
+  const recentTexts = queueSequenceItems(st, ctx).slice(-recentWindow).map(q => q.text);
   const recentKeys = new Set(recentTexts.map(q => textKey(q)));
   const made = [];
   const lo = Math.min(st.spacingMin || 45, st.spacingMax || 90);
   const hi = Math.max(st.spacingMin || 45, st.spacingMax || 90);
   for (let n = 0; n < count; n++) {
-    // Chọn Page lâu chưa được gán nhất (LRU) thay round-robin theo index:
-    // thêm/tắt/xoá Page giữa chừng không làm lệch vòng, 80 Page chia đều,
-    // Page đang cooldown (rate-limit) tự bị loại ở filter trên.
-    const candidatePages = ctx && made.length
-      && coordinationLimits(ctx).participants.filter(x => x.stream.runState === 'running').length > 1
-      ? pages.filter(page => pageCoordKey(page, ctx.platform)
-          === (made[0].coordination?.targetKey || pageCoordKey(pages.find(x => x.id === made[0].pageId), ctx.platform)))
-      : pages;
-    const page = candidatePages.length
-      ? [...candidatePages].sort((a, b) => (a.lastAssignedAt || a.lastUsedAt || 0) - (b.lastAssignedAt || b.lastUsedAt || 0)
-          || (a.sentCount || 0) - (b.sentCount || 0))[0]
+    // Chọn Page giãn vòng theo chuỗi đã gửi + đang chờ (kể cả comment vừa
+    // sinh trong lô): không Page nào gửi 2 comment liên tiếp nếu còn Page
+    // khả dụng khác, và Page vừa dùng gần đây bị phạt điểm để xoay đều.
+    pages = leaseFreePages();
+    if (ctx && allPages.length && !pages.length) break;
+    const page = pages.length
+      ? choosePageForComment(st, pages, queueSequenceItems(st, ctx))
       : null;
-    if (page) { page.lastAssignedAt = now() + n; st.lastPageIdx = st.pages.indexOf(page); }
+    if (page) {
+      page.lastAssignedAt = now() + n; st.lastPageIdx = st.pages.indexOf(page);
+      // Giữ lease ngay trước khi sinh (Gemini async) để tài khoản kia không
+      // giành Page này giữa chừng; hạn lease cập nhật lại khi xếp hàng.
+      if (ctx && !reserveCoordinationPage(ctx, page, {})) continue;
+    }
     let txt = '', src = '', generationSource = '', qc = null;
     if (!hostAnalysis.hasCta && shouldUseBank(st)) {
       const avail = st.bank.filter(b => b.enabled && !b.used)
@@ -2570,7 +2736,7 @@ async function genQueue(st, text, source, opts = {}) {
         })
         .filter(x => x.qc.pass && !isCtaNonsenseComment(x.candidate)
           && !pronounRoleError(x.candidate, page)
-          && !recentTexts.some(old => isNearDuplicateText(x.candidate, old)));
+          && !isRecentDuplicateText(x.candidate, recentTexts));
       if (avail.length) {
         // Ưu tiên ý định chưa xuất hiện trong 2 comment gần nhất để kho
         // không dồn một ý (vd toàn hỏi giá); QC đã chặn trần 1/5 giá.
@@ -2601,7 +2767,7 @@ async function genQueue(st, text, source, opts = {}) {
       log(st, 'warn', `QC ${qc.score}/${QC_THRESHOLD} chặn comment trước hàng đợi: “${txt}” · ${qc.reasons.join('; ')}`);
       continue;
     }
-    if (isCtaNonsenseComment(txt) || pronounRoleError(txt, page) || recentTexts.some(old => isNearDuplicateText(txt, old))) continue;
+    if (isCtaNonsenseComment(txt) || pronounRoleError(txt, page) || isRecentDuplicateText(txt, recentTexts)) continue;
     recentTexts.push(txt); recentKeys.add(textKey(txt));
     const rawGap = lo + Math.floor(Math.random() * (hi - lo + 1));
     const gap = Math.max(5, Math.round(rawGap / (st.speed > 0 ? st.speed : 1)));
@@ -2686,11 +2852,15 @@ async function dispatch(st, item, opts = {}) {
     item.error = pronounRoleError(item.text, assignedPage);
     return { cancelled: true, error: item.error };
   }
+  // Kiểm tra lại trùng ý/câu ngay trước dispatch, kể cả QC lúc sinh đã đạt:
+  // comment khác có thể đã gửi chen vào sau khi item này vào hàng đợi.
+  const duplicateRecheck = recheckBeforeDispatch(st, item, ctx);
+  if (duplicateRecheck) return duplicateRecheck;
   // Comment pending cũ (trước QC) hoặc vừa sửa tay: chấm lại trước khi gửi.
   if (!item.qc?.pass) {
     const qc = qcComment(item.text, {
       transcript: item.transcript || '', page: assignedPage, source: item.source || 'host',
-      recentComments: st.queue.filter(q => q.id !== item.id && ['pending','dispatching','sent'].includes(q.status)).map(q => q.text),
+      recentComments: precedingSentItems(st, item, ctx).map(q => q.text),
     });
     item.qc = qc;
     if (!qc.pass) {
@@ -2705,10 +2875,10 @@ async function dispatch(st, item, opts = {}) {
     if (lease && lease.ownerId !== ctx.ownerId) {
       // Lease của mình đã hết hạn và tài khoản kia đã giữ Page này: gán lại
       // Page khác trong pool, không claim/gửi trùng Graph Page ID.
-      const replacement = st.pages.filter(p => p.enabled && p.token && !(p.cooldownUntil > now())
-        && p.id !== assignedPage.id
-        && (!activeLease(ctx, pageCoordKey(p, ctx.platform)) || activeLease(ctx, pageCoordKey(p, ctx.platform)).ownerId === ctx.ownerId))
-        .sort((a, b) => (a.lastAssignedAt || a.lastUsedAt || 0) - (b.lastAssignedAt || b.lastUsedAt || 0))[0];
+      const replacement = choosePageForComment(st,
+        availablePagesForItem(st, item, ctx, { excludePageIds: [assignedPage.id] })
+          .filter(p => !pronounRoleError(item.text, p)),
+        precedingSentItems(st, item, ctx));
       if (!replacement) {
         item.scheduledAt = now() + 30e3; item.retryAt = item.scheduledAt;
         item.error = `Page ${assignedPage.name} đang được ${lease.ownerLabel} giữ trên cùng live — chờ lease hết hạn hoặc bật thêm Page`;
@@ -2717,16 +2887,28 @@ async function dispatch(st, item, opts = {}) {
       }
       log(st, 'info', `Điều phối cùng live: ${assignedPage.name} đang do ${lease.ownerLabel} giữ, gán lại ${replacement.name} cho ${ctx.ownerLabel}`);
       assignedPage = replacement; item.pageId = replacement.id; item.pageName = replacement.name;
+      replacement.lastAssignedAt = now();
     }
   }
   if (!assignedPage) {
-    assignedPage = st.pages.filter(p => p.enabled && (st.platform === 'tiktok' || p.token) && !(p.cooldownUntil > now())
-      && (!ctx || !activeLease(ctx, pageCoordKey(p, ctx.platform)) || activeLease(ctx, pageCoordKey(p, ctx.platform)).ownerId === ctx.ownerId))
-      .sort((a, b) => (a.lastAssignedAt || a.lastUsedAt || 0) - (b.lastAssignedAt || b.lastUsedAt || 0))[0];
+    const available = availablePagesForItem(st, item, ctx);
+    assignedPage = choosePageForComment(st,
+      available.filter(p => !pronounRoleError(item.text, p)),
+      precedingSentItems(st, item, ctx));
     if (!assignedPage && st.mode === 'eaa_live' && st.platform === 'facebook')
-      return { postponed: true, error: 'Chưa có Page bật để gán' }; // không đốt attempts
-    if (assignedPage) { item.pageId = assignedPage.id; item.pageName = assignedPage.name; }
+      return { postponed: true, error: available.length
+        ? 'Chưa có Page khả dụng hợp xưng hô của comment để gán'
+        : 'Chưa có Page bật để gán' }; // không đốt attempts
+    if (assignedPage) {
+      item.pageId = assignedPage.id; item.pageName = assignedPage.name;
+      assignedPage.lastAssignedAt = now();
+    }
   }
+  // Page vừa gửi comment ngay trước thì gán Page khác (nếu còn Page khả
+  // dụng hợp xưng hô), không để một Page xuất hiện 2 lần liên tiếp.
+  const repeatCheck = avoidRepeatPageBeforeDispatch(st, item, assignedPage, ctx);
+  if (repeatCheck.cancelled) return repeatCheck;
+  assignedPage = repeatCheck.page;
   const sentHour = st.queue.filter(q => q.status === 'sent' && q.sentMode !== 'dry_run'
     && q.sentAt > now() - 3600e3).length;
   if (sentHour >= st.hourlyLimit) { item.error = 'Đạt giới hạn/giờ'; return { postponed: true }; }
@@ -2807,7 +2989,7 @@ async function dispatch(st, item, opts = {}) {
       itemId: item.id, expiresAt: now() + Math.max(60e3, coordinationLimits(ctx).spacingSec * 1000),
     });
     const pg = st.pages.find(p => p.id === item.pageId);
-    if (pg) { pg.sentCount = (pg.sentCount || 0) + 1; pg.lastUsedAt = now(); }
+    if (pg) { pg.sentCount = (pg.sentCount || 0) + 1; pg.lastUsedAt = now(); pg.lastAssignedAt = Math.max(pg.lastAssignedAt || 0, pg.lastUsedAt); }
     log(st, 'ok', `${st.mode === 'eaa_live' ? 'THẬT' : 'DRY-RUN'} · ${item.pageName || st.platform}: “${item.text}” ${item.externalId ? '· ' + item.externalId : ''}`);
     return { ok: true, externalId: item.externalId };
   } catch (e) {
@@ -2853,11 +3035,11 @@ async function dispatch(st, item, opts = {}) {
       configError: !!isObjectConfigError,
     };
     if (isObjectConfigError && untriedPages.length) {
-      const nextPage = untriedPages.sort((a, b) => (a.lastAssignedAt || a.lastUsedAt || 0) - (b.lastAssignedAt || b.lastUsedAt || 0))[0];
+      const nextPage = choosePageForComment(st, untriedPages, precedingSentItems(st, item, ctx));
       if (ctx && pg) releaseCoordinationLease(ctx, pg);
       item.status = 'pending'; item.claimedAt = 0;
       item.attempts = Math.max(0, (item.attempts || 1) - 1);
-      item.pageId = nextPage.id; item.pageName = nextPage.name;
+      item.pageId = nextPage.id; item.pageName = nextPage.name; nextPage.lastAssignedAt = now();
       item.retryAt = now() + 1000;
       item.scheduledAt = Math.max(item.scheduledAt || 0, item.retryAt);
       item.error = `Page ${pg?.name || ''} bị Graph từ chối (${GRAPH_KIND_LABEL[kind]}) — đang thử Page ${nextPage.name} (đã thử: ${st.lastDispatchError.triedPages.join(', ')})`;
@@ -2909,16 +3091,23 @@ async function dispatchDue(st, opts = {}) {
       && (q.scheduledAt || 0) <= now() && (!q.retryAt || q.retryAt <= now()))
     .sort((a, b) => (a.scheduledAt || 0) - (b.scheduledAt || 0));
   const results = [];
-  // Chống burst: mỗi lượt chỉ gửi 1 comment tới giờ, số còn lại giãn lại theo spacing
-  const [first, ...rest] = due;
   const ctx = coordinationContext(st, opts);
   const restSpacingSec = ctx ? coordinationLimits(ctx).spacingSec : (st.spacingMin || 45);
+  // Chống burst: mỗi lượt chỉ gửi 1 comment. Item đầu bị huỷ vì trùng ý/lặp
+  // Page thì xét item tới giờ tiếp theo ngay, không để lượt gửi trống.
+  let attempted = 0;
+  for (const item of due) {
+    attempted++;
+    const result = await dispatch(st, item, opts);
+    results.push({ id: item.id, ...result });
+    if (!result.cancelled) break;
+  }
+  const rest = due.slice(attempted).filter(item => item.status === 'pending');
   rest.forEach((item, i) => {
     item.scheduledAt = now() + restSpacingSec * 1000 * (i + 1);
     item.retryAt = 0;
   });
   if (rest.length) st.lastScheduledAt = Math.max(st.lastScheduledAt || 0, rest[rest.length - 1].scheduledAt);
-  if (first) results.push({ id: first.id, ...(await dispatch(st, first, opts)) });
   pruneStream(st);
   return { results, dispatched: results.filter(r => r.ok).length };
 }
@@ -2956,10 +3145,16 @@ function claimTikTokJob(st, opts = {}) {
   let claimed = null;
   for (const item of due) {
     let assignedPage = st.pages.find(pg => pg.id === item.pageId);
+    if (assignedPage && pronounRoleError(item.text, assignedPage)) {
+      item.status = 'cancelled'; item.failedAt = now();
+      item.error = pronounRoleError(item.text, assignedPage);
+      continue;
+    }
+    if (recheckBeforeDispatch(st, item, ctx)) continue;
     if (!item.qc?.pass) {
       const qc = qcComment(item.text, {
         transcript: item.transcript || '', page: assignedPage, source: item.source || 'host',
-        recentComments: st.queue.filter(q => q.id !== item.id && ['pending','dispatching','sent'].includes(q.status)).map(q => q.text),
+        recentComments: precedingSentItems(st, item, ctx).map(q => q.text),
       });
       item.qc = qc;
       if (!qc.pass) {
@@ -3003,11 +3198,10 @@ function claimTikTokJob(st, opts = {}) {
     if (assignedPage && ctx) {
       const lease = activeLease(ctx, pageCoordKey(assignedPage, ctx.platform));
       if (lease && lease.ownerId !== ctx.ownerId) {
-        const replacement = st.pages.filter(pg => pg.enabled && !(pg.cooldownUntil > now())
-          && pg.id !== assignedPage.id
-          && (!activeLease(ctx, pageCoordKey(pg, ctx.platform))
-            || activeLease(ctx, pageCoordKey(pg, ctx.platform)).ownerId === ctx.ownerId))
-          .sort((a, b) => (a.lastAssignedAt || a.lastUsedAt || 0) - (b.lastAssignedAt || b.lastUsedAt || 0))[0];
+        const replacement = choosePageForComment(st,
+          availablePagesForItem(st, item, ctx, { excludePageIds: [assignedPage.id] })
+            .filter(pg => !pronounRoleError(item.text, pg)),
+          precedingSentItems(st, item, ctx));
         if (!replacement) {
           item.scheduledAt = now() + 30e3; item.retryAt = item.scheduledAt;
           item.error = `Tài khoản TikTok ${tiktokUsername(assignedPage) ? '@' + tiktokUsername(assignedPage) : assignedPage.name} đang được ${lease.ownerLabel} giữ trên cùng live — chờ lease hết hạn hoặc bật thêm tài khoản`;
@@ -3016,13 +3210,14 @@ function claimTikTokJob(st, opts = {}) {
         }
         log(st, 'info', `Điều phối TikTok cùng live: ${assignedPage.name} đang do ${lease.ownerLabel} giữ, gán lại ${replacement.name} cho ${ctx.ownerLabel}`);
         assignedPage = replacement; item.pageId = replacement.id; item.pageName = replacement.name;
+        replacement.lastAssignedAt = now();
       }
     }
     if (!assignedPage) {
-      assignedPage = st.pages.filter(pg => pg.enabled && !(pg.cooldownUntil > now())
-        && (!ctx || !activeLease(ctx, pageCoordKey(pg, ctx.platform))
-          || activeLease(ctx, pageCoordKey(pg, ctx.platform)).ownerId === ctx.ownerId))
-        .sort((a, b) => (a.lastAssignedAt || a.lastUsedAt || 0) - (b.lastAssignedAt || b.lastUsedAt || 0))[0];
+      assignedPage = choosePageForComment(st,
+        availablePagesForItem(st, item, ctx)
+          .filter(pg => !pronounRoleError(item.text, pg)),
+        precedingSentItems(st, item, ctx));
       if (!assignedPage) {
         item.scheduledAt = now() + 30e3; item.retryAt = item.scheduledAt;
         item.error = ctx
@@ -3032,7 +3227,11 @@ function claimTikTokJob(st, opts = {}) {
         continue;
       }
       item.pageId = assignedPage.id; item.pageName = assignedPage.name;
+      assignedPage.lastAssignedAt = now();
     }
+    const repeatCheck = avoidRepeatPageBeforeDispatch(st, item, assignedPage, ctx);
+    if (repeatCheck.cancelled) continue;
+    assignedPage = repeatCheck.page;
     if (ctx && !reserveCoordinationPage(ctx, assignedPage, {
       itemId: item.id, expiresAt: now() + Math.max(COORD_PAGE_LEASE_MS, WORKER_LEASE_MS),
     })) {
@@ -3855,7 +4054,7 @@ async function runHandler(req, res, parsedBody) {
         item.status = 'sent'; item.sentAt = now(); item.sentMode = st.mode; item.externalId = String(b.externalId || '');
         item.error = ''; item.claimedAt = 0; item.retryAt = 0;
         const pg = st.pages.find(p => p.id === item.pageId);
-        if (pg) { pg.sentCount = (pg.sentCount || 0) + 1; pg.lastUsedAt = now(); }
+        if (pg) { pg.sentCount = (pg.sentCount || 0) + 1; pg.lastUsedAt = now(); pg.lastAssignedAt = Math.max(pg.lastAssignedAt || 0, pg.lastUsedAt); }
         log(st, 'ok', `${st.mode === 'eaa_live' ? 'THẬT' : 'DRY-RUN'} · TikTok worker · ${item.pageName}: “${item.text}”`);
         result = { ok: true };
       } else {
@@ -4546,7 +4745,7 @@ export const _test = {
   analyzeHostTranscript, isCtaOnlyTranscript, isCtaNonsenseComment,
   MIN_COMMENTS_PER_TRANSCRIPT, MAX_COMMENTS_PER_TRANSCRIPT,
   geminiKeyInfo, validGeminiModel, markSaved, buildGeminiPrompt, normalizeServiceFocus, normalizeGeminiPrompt, DEFAULT_GEMINI_PROMPT, activeServiceFocus, normalizeServiceFocusList, activeServiceFocusList, primaryServiceFocus, pickServiceFocus, syncServiceFocus, serviceFocusComments, validateAiComments,
-  generateAiHostComments, generateHostComments, pronounRoleError, qcComment, QC_THRESHOLD, DEFAULT_GEMINI_MODEL, pagePersonaStyle, hasTeencode, teencodeDensity, COMMON_ABBREVIATIONS, commentStructureKey, commentAspect, intentGateError, suggestedIntents, canonicalizeServiceTerms, strangeServiceTermError, bankStructureProfile, pickBankStructureExamples, structureSkeleton, isNearDuplicateStructure, isNearDuplicateText,
+  generateAiHostComments, generateHostComments, pronounRoleError, qcComment, QC_THRESHOLD, DEFAULT_GEMINI_MODEL, pagePersonaStyle, hasTeencode, teencodeDensity, COMMON_ABBREVIATIONS, commentStructureKey, commentAspect, intentGateError, suggestedIntents, canonicalizeServiceTerms, strangeServiceTermError, bankStructureProfile, pickBankStructureExamples, structureSkeleton, isNearDuplicateStructure, isNearDuplicateText, isRecentDuplicateText, recentDuplicateError, choosePageForComment, queueSequenceItems, recheckBeforeDispatch, avoidRepeatPageBeforeDispatch,
   listGeminiModels, geminiFlashCandidates, testGemini,
   coordinationContext, coordinationStatus, coordinationLimits, activeLease,
   reserveCoordinationPage, releaseCoordinationLease, releaseCoordinationForAccount, pruneCoordination,
